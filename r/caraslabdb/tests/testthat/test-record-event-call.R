@@ -133,6 +133,25 @@ test_that("the function's own errors become the client's, with the database's re
   expect_caras(record_event_failure(withdrawn), "fileWithdrawn")
 })
 
+test_that("a driver that gives the SQLSTATE is believed, whatever the words", {
+  coded <- function(state, ...) {
+    structure(class = c(paste0("RPostgres_error_", state), "RPostgres_error", "error", "condition"),
+              list(message = paste0("Failed to fetch row : ", ...), call = NULL))
+  }
+  invalid <- coded("CLB02", "the record cannot be stored: detail.status: bad\n",
+                   "i SQLSTATE: CLB02\n",
+                   'i Detail: [{"field": "detail.status", "problem": "bad"}]\n',
+                   "i Context: PL/pgSQL function lab.fn_record_event line 1")
+  caught <- tryCatch(record_event_failure(invalid), error = function(e) e)
+  expect_s3_class(caught, "CarasLabDB_invalidValue")
+  expect_match(conditionMessage(caught), '"problem": "bad"', fixed = TRUE)
+  expect_no_match(conditionMessage(caught), "SQLSTATE|Context")
+  expect_caras(record_event_failure(coded("CLB01", "worded otherwise")), "idConflict")
+  expect_caras(record_event_failure(coded("CLB04", "worded otherwise")), "fileWithdrawn")
+  other <- coded("23503", "the record cannot be stored: not the function's")
+  expect_identical(tryCatch(record_event_failure(other), error = function(e) e), other)
+})
+
 test_that("every other database error is left as it is", {
   for (text in c('insert or update on table "event_input" violates foreign key constraint',
                  "deadlock detected", "permission denied for table event",

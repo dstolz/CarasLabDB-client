@@ -480,27 +480,27 @@ CarasLabDB$set("public", "supersede_event", function(
 
 # The errors lab.fn_record_event raises itself (SQLSTATE CLB01, CLB02, CLB04)
 # as this client's idConflict, invalidValue and fileWithdrawn, with the
-# database's reason in the message; any other error is passed on as it is.
-# RPostgres does not give the SQLSTATE, only the message ("... ERROR:  <reason>
-# DETAIL: ..."), so the three are told apart by the start of the reason, which
-# the function writes for these three errors only.
+# database's reason and detail in the message; any other error is passed on as
+# it is. A recent RPostgres gives the SQLSTATE in the condition's class
+# (RPostgres_error_CLB01) and one fact per line in the message ("SQLSTATE: ",
+# "Detail: "). An older one gives only the server's text ("ERROR:  <reason>",
+# "DETAIL:  "): there the three are told apart by how the reason begins, which
+# the function writes for these three errors only (docs/architecture.md
+# section 5).
 record_event_failure <- function(error) {
-  text <- conditionMessage(error)
-  start <- regexpr("ERROR:  ", text, fixed = TRUE)
-  if (start < 0L) stop(error)
-  body <- substring(text, start + 8L)
-  identifier <- if (grepl("^the record cannot be stored: ", body)) {
-    "invalidValue"
-  } else if (grepl("^event [0-9a-f-]{36} is in the database already as a different record",
-                   body)) {
-    "idConflict"
-  } else if (grepl("^outputs\\[[0-9]+\\]: no active row describes the file ", body)) {
-    "fileWithdrawn"
-  } else {
-    stop(error)
-  }
-  body <- sub("\n(HINT|CONTEXT|LOCATION):.*$", "", body)
-  caras_stop(identifier, trimws(gsub("\n", " ", body)))
+  lines <- strsplit(conditionMessage(error), "\n", fixed = TRUE)[[1]]
+  reason <- sub("^Failed to [a-z ]+ : ", "", lines[1])
+  reason <- sub("^ERROR: +", "", reason)
+  starts <- c(CLB01 = "^event [0-9a-f-]{36} is in the database already as a different record",
+              CLB02 = "^the record cannot be stored: ",
+              CLB04 = "^outputs\\[[0-9]+\\]: no active row describes the file ")
+  state <- sub("^RPostgres_error_", "", grep("^RPostgres_error_[0-9A-Z]{5}$", class(error), value = TRUE))
+  if (!length(state)) state <- names(starts)[vapply(starts, grepl, logical(1), x = reason)]
+  identifier <- c(CLB01 = "idConflict", CLB02 = "invalidValue", CLB04 = "fileWithdrawn")[state[1]]
+  if (is.na(identifier)) stop(error)
+  detail <- grep("^(\\S )?(DETAIL|Detail): ", lines, value = TRUE)
+  if (length(detail)) reason <- paste(reason, sub("^(\\S )?(DETAIL|Detail): +", "", detail[1]))
+  caras_stop(unname(identifier), trimws(reason))
 }
 
 # Write an event, its input edges and its output files once, as one transaction.
