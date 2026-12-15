@@ -125,6 +125,15 @@ simulation is never recorded.
   use it again for the same event. Sending a record twice writes it once.
 - **A file written again** is a new file that replaces the earlier one
   (`Replaces=` on the item), never an edit of the record.
+- **Inputs.** Name the files the event was made from
+  (`Inputs=`, each a `labclient.Bundles.item`), so that a result leads back to
+  its raw data. Give each one its `artifact_id`, when the program recorded the
+  file itself and kept the id, or its `sha256`. An input with neither cannot be
+  found in the database: it is only listed in the event's attributes
+  (`unresolved_inputs`) and links to nothing.
+- **A file that grows or is rewritten** (a log, a notes file) is not an output of
+  several events: the same path would be registered again with other contents.
+  Record it once, when it is final, or with `Replaces=`.
 - **Files.** Name the files the program wrote. One that lies under no storage
   root of the lab holds the record, with the reason, until a person sorts it
   out.
@@ -183,7 +192,8 @@ server, a login and a storage root) and the rows a record names
 (`tests/matlab/GuideTests.m` here is a complete small example). Cover at least: a record goes to the outbox and
 is sent once; the server out of reach costs nothing and loses nothing; **the
 program's own results are the same with and without the client**; a missing
-submodule turns recording off with a sentence. Tests never use the lab's real
+submodule turns recording off with a sentence; **an analysis sent after its
+recording has an input edge to it** (`fake.Inputs`). Tests never use the lab's real
 server, and never a person's settings.
 
 ### Step 9: check, and keep checking
@@ -192,7 +202,8 @@ server, and never a person's settings.
 python external/CarasLabDB-client/tools/check_integration.py .
 ```
 
-It needs Python 3 and nothing else. It fails when the program has crossed one of the lines above, or calls
+It needs Python 3 and nothing else, and reads the files git tracks (`git add` new
+ones first). It fails when the program has crossed one of the lines above, or calls
 something its pinned client does not have. Add it to the program's CI or test
 runner.
 
