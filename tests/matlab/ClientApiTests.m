@@ -5,10 +5,12 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
 %   results = runtests("tests/matlab", Tag="NoDatabase")  % no server needed
 %
 %   Covered: ids minted by the caller (EventId=, ArtifactId=, SessionId=),
-%   recordEvent (one transaction, safe to send again, an id reused for
-%   another record refused, a file already registered not registered twice,
-%   inputs the database does not have yet skipped and added later with
-%   addEventInput(IfExists="skip")), JSON text sent as written
+%   recordEvent (its arguments checked, then one statement, the server's
+%   lab.fn_record_event, in one transaction: the record as JSON with every
+%   number's digits, its answer returned, its refusals named; against the
+%   database safe to send again, an id reused for another record refused, a
+%   file already registered not registered twice, inputs the database does
+%   not have yet skipped and added later with addEventInput(IfExists="skip")), JSON text sent as written
 %   (CarasLabDB.jsonText, CarasLabDBJson.withMember), the file-location
 %   filters of getArtifacts / getSessions, file dispositions and
 %   recordArtifactMove (a file found at another path), the checks of a
@@ -229,8 +231,7 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
 
             % What is not a list still passes: a char row, a struct for a
             % jsonb column (with an array in it), JSON text, an empty value.
-            conn.Results("RETURNING event_id") = table(ClientApiTests.EventId, 'VariableNames', {'event_id'});
-            conn.Results("RETURNING artifact_id") = table(ClientApiTests.OutputId, 'VariableNames', {'artifact_id'});
+            conn.Results("fn_record_event") = ClientApiTests.answer("inserted", ClientApiTests.OutputId);
             fine = ok;
             fine.Detail = struct("pipeline_name", 'test/run', "code_version", [], ...
                 "parameters", struct("th", [9 3]), ...
@@ -238,11 +239,11 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             args = namedargs2cell(fine);
             out = db.recordEvent("analysis", args{:});
             tc.verifyEqual(out.Outcome, "inserted");
-            row = conn.Log(find(contains(conn.Log, "INSERT INTO lab.analysis_event"), 1));
-            tc.verifySubstring(row, "'test/run'");
-            tc.verifySubstring(row, "'{""th"":[9,3]}'::jsonb");
-            tc.verifySubstring(row, "'{""os"": ""linux""}'::jsonb");
-            tc.verifyFalse(contains(row, "code_version"), "an empty value is not given");
+            [rec, text] = ClientApiTests.sentRecord(conn);
+            tc.verifyEqual(string(rec.detail.pipeline_name), "test/run");
+            tc.verifySubstring(text, '"parameters":{"th":[9,3]}');
+            tc.verifySubstring(text, '"environment":{"os": "linux"}', "JSON text goes in as written");
+            tc.verifyFalse(isfield(rec.detail, "code_version"), "an empty value is not given");
         end
 
         function recordEventHusbandryChecksItsColumns(tc)
@@ -255,27 +256,20 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             tc.verifyError(@() db.recordEvent("husbandry", base{:}, "Detail", struct("task", "x")), ...
                 "CarasLabDB:invalidValue", "a behavior column");
             tc.verifyEmpty(conn.Log, "nothing is sent for a record that fails its checks");
-            conn.Results("RETURNING event_id") = table(ClientApiTests.EventId, 'VariableNames', {'event_id'});
+            conn.Results("fn_record_event") = ClientApiTests.answer("inserted");
             out = db.recordEvent("husbandry", base{:}, "Detail", ...
                 struct("measure", "weight", "weight_g", 24.5, "water_ml", 1.25, "health_status", "good"));
             tc.verifyEqual(out.Outcome, "inserted");
-            first = @(pattern) find(contains(conn.Log, pattern), 1);
-            tc.assertNotEmpty(first("INSERT INTO lab.husbandry_event"), "the husbandry detail row");
-            row = conn.Log(first("INSERT INTO lab.husbandry_event"));
-            tc.verifySubstring(row, "'weight'");
-            tc.verifySubstring(row, "24.5");
-            tc.verifySubstring(row, "1.25");
-            tc.verifySubstring(row, "'good'");
-            ev = conn.Log(first("INSERT INTO lab.event "));
-            tc.verifySubstring(ev, "'husbandry'");
-            tc.verifySubstring(ev, "'MT-1'");
-            tc.verifySubstring(ev, """client_digest"":""" + ClientApiTests.Digest + """");
+            [rec, text] = ClientApiTests.sentRecord(conn);
+            tc.verifyEqual(string(rec.event_type), "husbandry");
+            tc.verifyEqual(string(rec.subject_id), "MT-1");
+            tc.verifySubstring(text, '"detail":{"measure":"weight","weight_g":24.5,"water_ml":1.25,"health_status":"good"}');
         end
 
-        function recordEventWritesInOneTransaction(tc)
+        function recordEventSendsOneStatementInOneTransaction(tc)
+            % The writing is the server's: lab.fn_record_event, one statement, one transaction.
             [db, conn] = ClientApiTests.recordingDb();
-            conn.Results("RETURNING event_id") = table(ClientApiTests.EventId, 'VariableNames', {'event_id'});
-            conn.Results("RETURNING artifact_id") = table(ClientApiTests.OutputId, 'VariableNames', {'artifact_id'});
+            conn.Results("fn_record_event") = ClientApiTests.answer("inserted", ClientApiTests.OutputId);
             t = datetime(2026, 11, 14, 9, 0, 0, "TimeZone", "UTC");
             args = namedargs2cell(ClientApiTests.goodArgs(t));
             out = db.recordEvent("analysis", args{:});
@@ -284,189 +278,172 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             tc.verifyEqual(out.EventId, ClientApiTests.EventId);
             tc.verifyEqual(out.OutputIds, ClientApiTests.OutputId);
             tc.verifyEqual(out.Unchanged, false);
-            tc.verifyTrue(all(conn.LogInTransaction), "every statement inside the transaction");
+            tc.assertSize(conn.Log, [1 1]);
+            tc.verifyTrue(contains(conn.Log(1), "lab.fn_record_event("), "the one statement");
+            tc.verifyTrue(all(conn.LogInTransaction), "inside the transaction");
             tc.verifyEqual(conn.Commits, 1);
             tc.verifyEqual(conn.Rollbacks, 0);
-            first = @(pattern) find(contains(conn.Log, pattern), 1);
-            order = [first("AS client_digest"), first("AS state"), ...
-                     first("INSERT INTO lab.event "), first("INSERT INTO lab.analysis_event"), ...
-                     first("INSERT INTO lab.event_input"), first("INSERT INTO lab.artifact ")];
-            tc.assertNumElements(order, 6, "every step was sent");
-            tc.verifyTrue(issorted(order), "replay check, file lookup, event, detail, input, output");
-            ev = conn.Log(first("INSERT INTO lab.event "));
-            tc.verifySubstring(ev, """client_digest"":""" + ClientApiTests.Digest + """");
-            tc.verifySubstring(ev, "'" + ClientApiTests.EventId + "'");
-            tc.verifyFalse(contains(ev, "unchanged_outputs"));
-            par = conn.Log(first("INSERT INTO lab.analysis_event"));
-            tc.verifySubstring(par, "'{""fs"": 30000.0}'::jsonb", "parameters sent as written");
-            art = conn.Log(first("INSERT INTO lab.artifact "));
-            tc.verifySubstring(art, "'" + ClientApiTests.OutputId + "'");
-            tc.verifySubstring(art, "'" + ClientApiTests.Hash + "'");
+            [rec, text, digest, skip] = ClientApiTests.sentRecord(conn);
+            tc.verifyEqual(digest, ClientApiTests.Digest);
+            tc.verifyFalse(skip);
+            tc.verifyEqual(string(rec.event_id), ClientApiTests.EventId);
+            tc.verifyEqual(string(rec.event_type), "analysis");
+            tc.verifyEqual(string(rec.occurred_at), "2026-11-14T09:00:00.000000+00:00", "a time states its offset");
+            tc.verifyEqual(string(rec.detail.finished_at), "2026-11-14T09:01:00.000000+00:00");
+            tc.verifyEqual(string(rec.recorded_by), ClientApiTests.PersonId, "the current person");
+            tc.verifySubstring(text, '"parameters":{"fs": 30000.0}', "parameters sent as written");
+            tc.verifyEqual(string(rec.inputs.artifact_id), ClientApiTests.InputId);
+            tc.verifyEqual(string(rec.outputs.artifact_id), ClientApiTests.OutputId);
+            tc.verifyEqual(string(rec.outputs.checksum), ClientApiTests.Hash);
+            tc.verifyEqual(rec.outputs.size_bytes, 3);
+            tc.verifyFalse(isfield(rec, "attributes"), "none given: none sent (the digest is a parameter)");
+            tc.verifyFalse(contains(text, "client_digest"));
+
+            % MissingInputs="skip" is the function's third argument
+            conn.clearLog();
+            db.recordEvent("analysis", args{:}, MissingInputs="skip");
+            [~, ~, ~, skip] = ClientApiTests.sentRecord(conn);
+            tc.verifyTrue(skip);
         end
 
-        function recordEventSentAgainWritesNothing(tc)
+        function recordEventReturnsWhatTheFunctionAnswers(tc)
+            % existing: the file's row in order given, what the first send left out said again
             [db, conn] = ClientApiTests.recordingDb();
-            conn.Results("AS client_digest") = table(ClientApiTests.Digest, "[]", ...
-                'VariableNames', {'client_digest', 'unchanged_outputs'});
-            conn.Results("AS state") = ClientApiTests.fileRow("S-1/s/f.mat", ClientApiTests.OutputId, "active");
-            conn.Results("FROM lab.event_input") = table(ClientApiTests.InputId, 'VariableNames', {'artifact_id'});
-            t = datetime(2026, 11, 14, 9, 0, 0, "TimeZone", "UTC");
-            args = namedargs2cell(ClientApiTests.goodArgs(t));
-            out = db.recordEvent("analysis", args{:});
-            tc.verifyEqual(out.Outcome, "existing");
-            tc.verifyEqual(out.OutputIds, ClientApiTests.OutputId);
-            tc.verifyEqual(out.Unchanged, false);
-            tc.verifyEmpty(out.SkippedInputs, "the input has its edge");
-            tc.verifyFalse(any(contains(conn.Log, "INSERT")), "nothing is written again");
-        end
-
-        function recordEventSentAgainSaysWhatTheFirstSendLeftOut(tc)
-            % The first send committed, its answer was lost: sent again, the
-            % record is "existing", and the input it left out (no edge) and
-            % the replaced file it could not record are reported again.
-            [db, conn] = ClientApiTests.recordingDb();
-            conn.Results("AS client_digest") = table(ClientApiTests.Digest, "[]", ...
-                'VariableNames', {'client_digest', 'unchanged_outputs'});
-            conn.Results("AS state") = ClientApiTests.fileRow("S-1/s/f.mat", ClientApiTests.OutputId, "active");
-            conn.Results("FROM lab.event_input") = table(strings(0, 1), 'VariableNames', {'artifact_id'});
-            conn.Results("AS recorded") = table(zeros(0, 1), 'VariableNames', {'recorded'});
+            other = "0f8a2a5e-6c1b-4c1e-9d0e-3a1b2c3d4eff";
+            old = "0f8a2a5e-6c1b-4c1e-9d0e-3a1b2c3d4e10";
+            conn.Results("fn_record_event") = ClientApiTests.answer("existing", [ClientApiTests.OutputId, other], ...
+                [false true], ClientApiTests.InputId, old);
             t = datetime(2026, 11, 14, 9, 0, 0, "TimeZone", "UTC");
             a = ClientApiTests.goodArgs(t);
-            old = "0f8a2a5e-6c1b-4c1e-9d0e-3a1b2c3d4e10";
-            a.Outputs.replaces = old;
+            a.Outputs(2) = struct("artifact_id", other, "storage_root_id", 1, "relative_path", "S-1/s/g.mat", ...
+                "checksum", string(repmat('b', 1, 64)), "size_bytes", 4, "role", "derived", "format", "mat");
+            a.Outputs(1).replaces = old;
             args = namedargs2cell(a);
             out = db.recordEvent("analysis", args{:}, MissingInputs="skip");
             tc.verifyEqual(out.Outcome, "existing");
+            tc.verifyEqual(out.OutputIds, [ClientApiTests.OutputId; other]);
+            tc.verifyEqual(out.Unchanged, [false; true]);
             tc.verifyEqual(out.SkippedInputs, ClientApiTests.InputId);
             tc.verifyEqual(out.SkippedReplaces, old);
-            tc.verifyFalse(any(contains(conn.Log, "INSERT")), "nothing is written again");
-            asked = conn.Log(find(contains(conn.Log, "AS recorded"), 1));
-            tc.verifySubstring(asked, "'" + old + "'");
-            tc.verifySubstring(asked, "successor_artifact_id IN (SELECT lab.fn_artifact_versions('" + ...
-                ClientApiTests.OutputId + "'::uuid))", "any version of the output's row");
+            [rec, ~, ~, skip] = ClientApiTests.sentRecord(conn);
+            tc.verifyTrue(skip);
+            tc.verifyEqual(string(rec.outputs{1}.replaces), old, "replaces is a member of the output");
 
-            % Once the edge is there and the replacement recorded, nothing is left out.
-            conn.Results("FROM lab.event_input") = table(ClientApiTests.InputId, 'VariableNames', {'artifact_id'});
-            conn.Results("AS recorded") = table(1, 'VariableNames', {'recorded'});
-            out = db.recordEvent("analysis", args{:}, MissingInputs="skip");
+            % nothing left out, and a file with no row in force (an empty list, a null)
+            conn.Results("fn_record_event") = ClientApiTests.answer("existing", ClientApiTests.OutputId);
+            out = ClientApiTests.send(db, ClientApiTests.goodArgs(t));
             tc.verifyEmpty(out.SkippedInputs);
             tc.verifyEmpty(out.SkippedReplaces);
+            conn.Results("fn_record_event") = table('{"event_id":"' + ClientApiTests.EventId + ...
+                '","outcome":"existing","outputs":[{"artifact_id":null,"unchanged":false}],"skipped_inputs":[],"skipped_replaces":[]}', ...
+                'VariableNames', {'answer'});
+            out = ClientApiTests.send(db, ClientApiTests.goodArgs(t));
+            tc.verifyEqual(out.OutputIds, "");
         end
 
-        function recordEventRefusesAFileWhoseRowsAreWithdrawn(tc)
-            % The file's only row was retracted (or corrected to describe
-            % another file): it is not reused, and nothing is written.
+        function recordEventSendsEveryNumberWithAllItsDigits(tc)
+            [db, conn] = ClientApiTests.recordingDb();
+            conn.Results("fn_record_event") = ClientApiTests.answer("inserted", ClientApiTests.OutputId);
+            t = datetime(2026, 11, 14, 9, 0, 0, "TimeZone", "UTC");
+            a = ClientApiTests.goodArgs(t);
+            a.Detail = struct("pipeline_name", "p", ...
+                "parameters", struct("small", 1e-7, "third", 0.1 + 0.2, "whole", 72, "neg", -3.5, ...
+                    "big", int64(9007199254740993), "huge", uint64(18446744073709551615), "list", [0.1 + 0.2 2]));
+            a.Outputs.size_bytes = int64(9007199254740993);
+            a.Outputs.storage_root_id = uint8(7);
+            args = namedargs2cell(a);
+            db.recordEvent("analysis", args{:});
+            [~, text] = ClientApiTests.sentRecord(conn);
+            tc.verifySubstring(text, '"third":0.30000000000000004', "17 digits where the double needs them");
+            tc.verifySubstring(text, '"big":9007199254740993', "an int64 from its own class, not through a double");
+            tc.verifySubstring(text, '"huge":18446744073709551615', "a uint64 above intmax(int64)");
+            tc.verifySubstring(text, '"whole":72,', "72, not 72.0");
+            tc.verifySubstring(text, '"neg":-3.5');
+            tc.verifySubstring(text, '"list":[0.30000000000000004,2]');
+            tc.verifySubstring(text, '"size_bytes":9007199254740993');
+            tc.verifySubstring(text, '"storage_root_id":7');
+            tc.verifyTrue(contains(text, '"small":1e-07') || contains(text, '"small":1e-7'), "a small number as a number");
+            tc.verifyEqual(str2double(extractBetween(text, '"small":', ',')), 1e-7);
+        end
+
+        function recordEventNamesTheServersRefusalsAndKeepsItsReason(tc)
             t = datetime(2026, 11, 14, 9, 0, 0, "TimeZone", "UTC");
             args = namedargs2cell(ClientApiTests.goodArgs(t));
-            old = "0f8a2a5e-6c1b-4c1e-9d0e-3a1b2c3d4e11";
-            for state = ["retracted", "superseded"]
-                [db, conn] = ClientApiTests.recordingDb();
-                conn.Results("AS state") = ClientApiTests.fileRow("S-1/s/f.mat", old, state, ...
-                    "0f8a2a5e-6c1b-4c1e-9d0e-3a1b2c3d4e12");
-                err = [];
-                try
-                    db.recordEvent("analysis", args{:});
-                catch err
+            id = ClientApiTests.EventId;
+            cases = {
+                "the record cannot be stored: detail.pipeline_id: must be a uuid", "CLB02", "CarasLabDB:invalidValue"
+                "event " + id + " is in the database already as a different record (digest 00, not 11)", "CLB01", "CarasLabDB:idConflict"
+                "outputs[0]: no active row describes the file S-1/s/f.mat (storage root 1)", "CLB04", "CarasLabDB:fileWithdrawn"
+                };
+            for k = 1:size(cases, 1)
+                % the identifier carries the SQLSTATE, or only the message tells (as with the driver)
+                for withCode = [true false]
+                    [db, conn] = ClientApiTests.recordingDb();
+                    code = "";
+                    if withCode; code = ":" + cases{k, 2}; end
+                    conn.Errors("fn_record_event") = MException("MATLAB:database:" + "error" + code, "%s", ...
+                        "ERROR: " + cases{k, 1});
+                    err = [];
+                    try
+                        db.recordEvent("analysis", args{:});
+                    catch err
+                    end
+                    tc.assertNotEmpty(err, cases{k, 2});
+                    tc.verifyEqual(string(err.identifier), cases{k, 3}, cases{k, 2} + " " + withCode);
+                    tc.verifySubstring(string(err.message), cases{k, 1}, "the database's reason stays");
+                    tc.verifyEqual(conn.Commits, 0);
+                    tc.verifyEqual(conn.Rollbacks, 1);
                 end
-                tc.assertNotEmpty(err, state);
-                tc.verifyEqual(string(err.identifier), "CarasLabDB:fileWithdrawn", state);
-                tc.verifySubstring(string(err.message), old, state);
-                tc.verifyFalse(any(contains(conn.Log, "INSERT")), "nothing is written: " + state);
-                tc.verifyEqual(conn.Commits, 0);
             end
+            % any other error reaches the caller as it is
+            [db, conn] = ClientApiTests.recordingDb();
+            conn.Errors("fn_record_event") = MException("MATLAB:database:error", "%s", ...
+                'ERROR: insert or update on table "event" violates foreign key constraint');
+            err = [];
+            try
+                db.recordEvent("analysis", args{:});
+            catch err
+            end
+            tc.assertNotEmpty(err);
+            tc.verifyEqual(string(err.identifier), "MATLAB:database:error");
+            tc.verifySubstring(string(err.message), "violates foreign key constraint");
         end
 
-        function recordEventComparesPathsAsTheDatabaseWritesThem(tc)
-            % The lookup sends the path as given into lab.fn_normalized_path;
-            % two outputs the database writes as one path are refused.
+        function recordEventSendsThePathAsGiven(tc)
+            % the function compares paths as lab.fn_normalized_path writes them; the client does not rewrite one
             [db, conn] = ClientApiTests.recordingDb();
+            conn.Results("fn_record_event") = ClientApiTests.answer("inserted", ClientApiTests.OutputId);
             t = datetime(2026, 11, 14, 9, 0, 0, "TimeZone", "UTC");
             a = ClientApiTests.goodArgs(t);
             a.Outputs.relative_path = "S-1\s\f.mat";
             args = namedargs2cell(a);
-            conn.Results("RETURNING event_id") = table(ClientApiTests.EventId, 'VariableNames', {'event_id'});
-            conn.Results("RETURNING artifact_id") = table(ClientApiTests.OutputId, 'VariableNames', {'artifact_id'});
             db.recordEvent("analysis", args{:});
-            look = conn.Log(find(contains(conn.Log, "AS state"), 1));
-            tc.verifySubstring(look, "lab.fn_normalized_path(E'S-1\\s\\f.mat')");
-
-            conn.clearLog();
+            rec = ClientApiTests.sentRecord(conn);
+            tc.verifyEqual(string(rec.outputs.relative_path), "S-1\s\f.mat");
+            % two outputs the database writes as one path are refused by the function; the client refuses
+            % the same two spelled alike
             two = a;
-            two.Outputs = struct("storage_root_id", {1, 1}, "relative_path", {"S-1\s\f.mat", "S-1/s/f.mat"}, ...
+            two.Outputs = struct("storage_root_id", {1, 1}, "relative_path", {"S-1/s/f.mat", "S-1/s/f.mat"}, ...
                 "checksum", {ClientApiTests.Hash, string(repmat('b', 1, 64))});
-            conn.Results("AS state") = ClientApiTests.fileRow("S-1/s/f.mat", "", "none");
             args = namedargs2cell(two);
+            conn.clearLog();
             tc.verifyError(@() db.recordEvent("analysis", args{:}), "CarasLabDB:invalidValue");
-            tc.verifyFalse(any(contains(conn.Log, "INSERT")), "nothing is written");
+            tc.verifyEmpty(conn.Log);
         end
 
-        function recordEventRefusesAnotherRecordUnderTheSameId(tc)
+        function recordEventHoldsAttributesToWhatTheDatabaseDoesNotSet(tc)
             [db, conn] = ClientApiTests.recordingDb();
-            conn.Results("AS client_digest") = table(string(repmat('0', 1, 64)), "[]", ...
-                'VariableNames', {'client_digest', 'unchanged_outputs'});
-            t = datetime(2026, 11, 14, 9, 0, 0, "TimeZone", "UTC");
-            args = namedargs2cell(ClientApiTests.goodArgs(t));
-            tc.verifyError(@() db.recordEvent("analysis", args{:}), "CarasLabDB:idConflict");
-            tc.verifyFalse(any(contains(conn.Log, "INSERT")));
-            tc.verifyEqual(conn.Commits, 0);
-            tc.verifyEqual(conn.Rollbacks, 1);
-        end
-
-        function recordEventKeepsAFileRegisteredAlready(tc)
-            % The same bytes at the same path: no second row; the event
-            % lists the existing one.
-            [db, conn] = ClientApiTests.recordingDb();
-            existing = "0f8a2a5e-6c1b-4c1e-9d0e-3a1b2c3d4eff";
-            conn.Results("AS state") = ClientApiTests.fileRow("S-1/s/f.mat", existing, "active");
-            conn.Results("RETURNING event_id") = table(ClientApiTests.EventId, 'VariableNames', {'event_id'});
-            t = datetime(2026, 11, 14, 9, 0, 0, "TimeZone", "UTC");
-            args = namedargs2cell(ClientApiTests.goodArgs(t));
-            out = db.recordEvent("analysis", args{:});
-            tc.verifyEqual(out.OutputIds, existing);
-            tc.verifyEqual(out.Unchanged, true);
-            tc.verifyFalse(any(contains(conn.Log, "INSERT INTO lab.artifact ")));
-            ev = conn.Log(find(contains(conn.Log, "INSERT INTO lab.event "), 1));
-            tc.verifySubstring(ev, """unchanged_outputs"":[""" + existing + """]");
-        end
-
-        function recordEventCanSkipMissingInputs(tc)
-            [db, conn] = ClientApiTests.recordingDb();
-            conn.Results("RETURNING event_id") = table(ClientApiTests.EventId, 'VariableNames', {'event_id'});
-            conn.Results("RETURNING artifact_id") = table(ClientApiTests.OutputId, 'VariableNames', {'artifact_id'});
-            t = datetime(2026, 11, 14, 9, 0, 0, "TimeZone", "UTC");
-            args = namedargs2cell(ClientApiTests.goodArgs(t));
-            out = db.recordEvent("analysis", args{:}, MissingInputs="skip");
-            tc.verifyEqual(out.SkippedInputs, ClientApiTests.InputId);
-            tc.verifyFalse(any(contains(conn.Log, "INSERT INTO lab.event_input")));
-            tc.verifyTrue(any(contains(conn.Log, "INSERT INTO lab.artifact ")));
-        end
-
-        function recordEventRecordsTheFileItReplaced(tc)
-            [db, conn] = ClientApiTests.recordingDb();
-            conn.Results("RETURNING event_id") = table(ClientApiTests.EventId, 'VariableNames', {'event_id'});
-            conn.Results("RETURNING artifact_id") = table(ClientApiTests.OutputId, 'VariableNames', {'artifact_id'});
+            conn.Results("fn_record_event") = ClientApiTests.answer("inserted", ClientApiTests.OutputId);
             t = datetime(2026, 11, 14, 9, 0, 0, "TimeZone", "UTC");
             a = ClientApiTests.goodArgs(t);
-            old = "0f8a2a5e-6c1b-4c1e-9d0e-3a1b2c3d4e10";
-            a.Outputs.replaces = old;
-            args = namedargs2cell(a);
-            db.recordEvent("analysis", args{:});
-            at = find(contains(conn.Log, "INSERT INTO lab.artifact_disposition"));
-            tc.assertNumElements(at, 1);
-            tc.verifyGreaterThan(at, find(contains(conn.Log, "INSERT INTO lab.artifact "), 1));
-            d = conn.Log(at);
-            tc.verifySubstring(d, "'replaced'");
-            tc.verifySubstring(d, "'" + old + "'");
-            tc.verifySubstring(d, "'" + ClientApiTests.OutputId + "'");
-            tc.verifySubstring(d, "2026-11-14 09:01:00", "when the run finished");
-            tc.verifyFalse(contains(conn.Log(find(contains(conn.Log, "INSERT INTO lab.artifact "), 1)), ...
-                "replaces"), "replaces is not an artifact column");
-
-            % A replaced row the database does not have: skipped with MissingInputs="skip".
-            conn.clearLog();
-            out = db.recordEvent("analysis", args{:}, MissingInputs="skip");
-            tc.verifyEqual(out.SkippedReplaces, old);
-            tc.verifyFalse(any(contains(conn.Log, "INSERT INTO lab.artifact_disposition")));
+            a.Attributes = struct("step", "spikes", "n", 3);
+            ClientApiTests.send(db, a);
+            rec = ClientApiTests.sentRecord(conn);
+            tc.verifyEqual(string(rec.attributes.step), "spikes");
+            a.Attributes = struct("unchanged_outputs", "x");
+            tc.verifyError(@() ClientApiTests.send(db, a), "CarasLabDB:invalidValue");
+            a.Attributes = 5;
+            tc.verifyError(@() ClientApiTests.send(db, a), "CarasLabDB:invalidValue");
         end
 
         function recordArtifactMoveChecksItsArgumentsFirst(tc)
@@ -938,16 +915,40 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             conn.clearLog();
         end
 
-        function T = fileRow(path, id, state, supersededBy)
-            %FILEROW What recordEvent's file lookup reads: the path as stored, a row and its state.
+        function out = send(db, a)
+            %SEND db.recordEvent("analysis", ...) with the fields of struct A as Name=Value arguments.
+            args = namedargs2cell(a);
+            out = db.recordEvent("analysis", args{:});
+        end
+
+        function T = answer(outcome, outputs, unchanged, skippedInputs, skippedReplaces)
+            %ANSWER What lab.fn_record_event answers, as the fetch of its one statement returns it.
             arguments
-                path (1,1) string
-                id (1,1) string
-                state (1,1) string
-                supersededBy (1,1) string = ""
+                outcome (1,1) string
+                outputs (1,:) string = strings(1, 0)
+                unchanged (1,:) logical = false(1, numel(outputs))
+                skippedInputs (1,:) string = strings(1, 0)
+                skippedReplaces (1,:) string = strings(1, 0)
             end
-            T = table(path, id, state, supersededBy, 'VariableNames', ...
-                {'relative_path', 'artifact_id', 'state', 'superseded_by'});
+            o = cell(1, numel(outputs));
+            for k = 1:numel(outputs)
+                o{k} = struct("artifact_id", outputs(k), "unchanged", unchanged(k));
+            end
+            txt = string(jsonencode(struct("event_id", ClientApiTests.EventId, "outcome", outcome, "outputs", {o}, ...
+                "skipped_inputs", {cellstr(skippedInputs)}, "skipped_replaces", {cellstr(skippedReplaces)})));
+            T = table(txt, 'VariableNames', {'answer'});
+        end
+
+        function [rec, text, digest, skip] = sentRecord(conn)
+            %SENTRECORD The record, digest and skip flag of the lab.fn_record_event statement a connection was sent last.
+            stmt = conn.Log(find(contains(conn.Log, "lab.fn_record_event("), 1, "last"));
+            tok = regexp(char(stmt), "fn_record_event\((E?)'(.*)'::jsonb, '([0-9a-f]*)', (true|false)\)", "tokens", "once");
+            assert(~isempty(tok), "no lab.fn_record_event statement was sent");
+            text = replace(string(tok{2}), "''", "'");
+            if tok{1} == "E"; text = replace(text, "\\", "\"); end
+            rec = jsondecode(char(text));
+            digest = string(tok{3});
+            skip = string(tok{4}) == "true";
         end
 
         function s = goodArgs(t)

@@ -108,7 +108,8 @@ classdef FakeBackend < labclient.Backend
 
     properties (SetAccess = private)
         Events struct = struct("event_id", {}, "event_type", {}, "occurred_at", {}, "subject_id", {}, ...
-            "session_id", {}, "digest", {}, "recorded_by", {}, "notes", {}, "attributes", {}, "detail", {})
+            "session_id", {}, "digest", {}, "recorded_by", {}, "notes", {}, "attributes", {}, "detail", {}, ...
+            "unchanged", {})
         Inputs table = table(strings(0, 1), strings(0, 1), strings(0, 1), ...
             'VariableNames', {'event_id', 'artifact_id', 'role'})
         Dispositions table = table(strings(0, 1), strings(0, 1), strings(0, 1), NaT(0, 1, "TimeZone", "UTC"), ...
@@ -320,6 +321,33 @@ classdef FakeBackend < labclient.Backend
                 where(j) = string(req.Outputs(j).storage_root_id) + ":" + string(req.Outputs(j).relative_path);
             end
             labclient.FakeBackend.refuseOneFileTwice(where);
+            % as lab.fn_record_event: the record's shape is judged before anything is looked up
+            if isempty(regexp(char(lower(string(req.Digest))), '^[0-9a-f]{32,128}$', 'once'))
+                error("CarasLabDB:invalidValue", "digest must be 32 to 128 hexadecimal digits (fake).");
+            end
+            inIds = strings(1, numel(req.Inputs));
+            for j = 1:numel(req.Inputs); inIds(j) = lower(string(req.Inputs(j).artifact_id)); end
+            if numel(unique(inIds)) < numel(inIds)
+                error("CarasLabDB:invalidValue", "inputs names an artifact the inputs name already (fake).");
+            end
+            reserved = jsondecode(char(req.AttributesJson));
+            if isstruct(reserved) && any(isfield(reserved, ["client_digest" "unchanged_outputs"]))
+                error("CarasLabDB:invalidValue", ...
+                    "attributes: client_digest and unchanged_outputs are set by the database, not given (fake).");
+            end
+            whole = {req.Detail, ["n_channels" "trials_completed"]; ...
+                req.Outputs, ["storage_root_id" "size_bytes"]};
+            for w = 1:size(whole, 1)
+                for item = reshape(whole{w, 1}, 1, [])
+                    for col = whole{w, 2}
+                        if isfield(item, col) && isnumeric(item.(col)) && isscalar(item.(col)) ...
+                                && ~isnan(item.(col)) && item.(col) ~= fix(item.(col))
+                            error("CarasLabDB:invalidValue", "%s must be a whole number (got %s) (fake).", ...
+                                col, string(item.(col)));
+                        end
+                    end
+                end
+            end
             out = struct("EventId", req.EventId, "Outcome", "existing", "OutputIds", strings(0, 1), ...
                 "Unchanged", false(0, 1), "SkippedInputs", strings(0, 1), "SkippedReplaces", strings(0, 1));
             k = find(string({obj.Events.event_id}) == req.EventId, 1);
@@ -328,8 +356,21 @@ classdef FakeBackend < labclient.Backend
                     error("CarasLabDB:idConflict", ...
                         "Event %s was recorded before with other content (fake).", req.EventId);
                 end
-                mine = obj.Artifacts.produced_by_event_id == req.EventId;
-                out.OutputIds = obj.Artifacts.artifact_id(mine);
+                % as lab.fn_record_event: each output as given, by the file's row in force
+                withdrawnNow = ismember(obj.Artifacts.artifact_id, obj.RetractedArtifacts) | ...
+                    ismember(obj.Artifacts.artifact_id, obj.SupersededArtifacts.artifact_id);
+                out.OutputIds = strings(numel(req.Outputs), 1);
+                out.Unchanged = false(numel(req.Outputs), 1);
+                for j = 1:numel(req.Outputs)
+                    o = req.Outputs(j);
+                    row = find(obj.Artifacts.storage_root_id == o.storage_root_id & ...
+                        obj.Artifacts.relative_path == labclient.FakeBackend.normalizedPath(o.relative_path) & ...
+                        obj.Artifacts.checksum == lower(o.checksum) & ~withdrawnNow, 1);
+                    if ~isempty(row)
+                        out.OutputIds(j) = obj.Artifacts.artifact_id(row);
+                        out.Unchanged(j) = any(obj.Events(k).unchanged == out.OutputIds(j));
+                    end
+                end
                 % as CarasLabDB.recordEvent: what the first send left out is said again,
                 % so a sender whose answer was lost still adds it -- an input the event
                 % has no edge to, a "replaces" row not recorded as replaced by the file
@@ -344,11 +385,10 @@ classdef FakeBackend < labclient.Backend
                     o = req.Outputs(j);
                     r = string(o.replaces);
                     if r == ""; continue; end
-                    file = obj.Artifacts.artifact_id(mine & obj.Artifacts.storage_root_id == o.storage_root_id & ...
-                        obj.Artifacts.relative_path == labclient.FakeBackend.normalizedPath(o.relative_path) & obj.Artifacts.checksum == lower(o.checksum));
-                    if isempty(file); continue; end   % the file was registered already: nothing was to be recorded
-                    if ~any(obj.Dispositions.artifact_id == r & obj.Dispositions.disposition == "replaced" & ...
-                            obj.Dispositions.successor_artifact_id == file(1))
+                    file = out.OutputIds(j);
+                    if r == file; continue; end
+                    if file == "" || ~any(obj.Dispositions.artifact_id == r & obj.Dispositions.disposition == "replaced" & ...
+                            obj.Dispositions.successor_artifact_id == file)
                         out.SkippedReplaces(end + 1, 1) = r;
                     end
                 end
@@ -443,7 +483,7 @@ classdef FakeBackend < labclient.Backend
             obj.Events(end + 1) = struct("event_id", string(req.EventId), "event_type", string(req.EventType), ...
                 "occurred_at", req.OccurredAt, "subject_id", subject, "session_id", string(req.SessionId), ...
                 "digest", string(req.Digest), "recorded_by", string(req.RecordedBy), "notes", string(req.Notes), ...
-                "attributes", string(req.AttributesJson), "detail", req.Detail);
+                "attributes", string(req.AttributesJson), "detail", req.Detail, "unchanged", ids(unchanged));
             obj.Artifacts = [obj.Artifacts; newRows];
             obj.Inputs = [obj.Inputs; edges];
             obj.Dispositions = [obj.Dispositions; dsp];

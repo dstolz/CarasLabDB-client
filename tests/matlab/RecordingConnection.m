@@ -26,7 +26,8 @@ classdef RecordingConnection < handle
 %   Rollbacks count the calls. Results maps a piece of SQL text to the table
 %   a fetch containing it returns. Set LoseTransaction to make the mark read
 %   back empty, as it does when the driver has rolled the transaction back
-%   part-way.
+%   part-way. Errors maps a piece of SQL text to an MException that a fetch
+%   containing it throws, as the server's refusal reaches the class.
 %
 %   See also TAGTESTS, VARIABLETESTS.
 
@@ -38,6 +39,7 @@ classdef RecordingConnection < handle
         LoginPersonId (1,1) string = string(missing)   % reported by lab.fn_current_person()
         Results                         % containers.Map: SQL fragment -> table a fetch containing it returns
         LoseTransaction (1,1) logical = false   % the transaction mark reads back empty
+        Errors                          % containers.Map: SQL fragment -> the MException a fetch containing it throws
     end
 
     properties (SetAccess = private)
@@ -58,6 +60,7 @@ classdef RecordingConnection < handle
             % A containers.Map written as a property default would be one
             % map shared by every instance.
             obj.Results = containers.Map();
+            obj.Errors = containers.Map();
         end
 
         function tf = isopen(~)
@@ -75,6 +78,11 @@ classdef RecordingConnection < handle
                 return
             end
             obj.record(sql, "fetch");
+            for key = string(keys(obj.Errors))
+                if contains(sql, key)
+                    throw(obj.Errors(char(key)));
+                end
+            end
             for key = string(keys(obj.Results))
                 if contains(sql, key)
                     T = obj.Results(char(key));
