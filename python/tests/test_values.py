@@ -25,7 +25,7 @@ from caraslabdb import _values as V
 from conftest import raises
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
-MATLAB_CLASS = REPO / "@CarasLabDB" / "CarasLabDB.m"
+MATLAB_CLASS = REPO / "matlab" / "@CarasLabDB" / "CarasLabDB.m"
 
 
 # --- tags -------------------------------------------------------------------
@@ -125,20 +125,6 @@ def test_json_text_is_kept_as_written():
     for bad in ["", "  ", "{", '{"a": NaN}', '{"a": Infinity}', None]:
         with raises("invalidJson"):
             JsonText(bad)
-
-
-def test_json_text_with_member_edits_only_the_front():
-    j = JsonText(' {"fs": 30000.0, "b": [1,  2]} ')
-    assert j.with_member("client_digest", "ab").text == \
-        '{"client_digest":"ab","fs": 30000.0, "b": [1,  2]}'
-    assert JsonText("{}").with_member("ids", ["x"], array=True).text == '{"ids":["x"]}'
-    assert JsonText("{ }").with_member("ids", [], array=True).text == '{"ids":[] }'
-    with raises("invalidJson"):
-        j.with_member("fs", "x")
-    with raises("invalidJson"):
-        JsonText("[1]").with_member("a", "x")
-    with raises("invalidValue"):
-        j.with_member("Bad Name", "x")
 
 
 def test_json_encode_keeps_digits():

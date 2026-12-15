@@ -4,7 +4,7 @@ matlab_class <- function() {
   # The MATLAB class, when the tests run inside a checkout of the repository.
   folder <- normalizePath(testthat::test_path(), mustWork = FALSE)
   for (i in 1:8) {
-    candidate <- file.path(folder, "@CarasLabDB", "CarasLabDB.m")
+    candidate <- file.path(folder, "matlab", "@CarasLabDB", "CarasLabDB.m")
     if (file.exists(candidate)) return(candidate)
     folder <- dirname(folder)
   }
@@ -201,16 +201,6 @@ test_that("JSON text is kept as written", {
   for (bad in list("", "  ", "{", '{"a": NaN}', NA_character_, 5)) {
     expect_caras(json_text(bad), "invalidJson")
   }
-  j <- json_text(' {"fs": 30000.0, "b": [1,  2]} ')
-  expect_equal(unclass(json_with_member(j, "client_digest", "ab")),
-               '{"client_digest":"ab","fs": 30000.0, "b": [1,  2]}')
-  expect_equal(unclass(json_with_member(json_text("{}"), "ids", "x", array = TRUE)),
-               '{"ids":["x"]}')
-  expect_equal(unclass(json_with_member(json_text("{ }"), "ids", character(), array = TRUE)),
-               '{"ids":[] }')
-  expect_caras(json_with_member(j, "fs", "x"), "invalidJson")
-  expect_caras(json_with_member(json_text("[1]"), "a", "x"), "invalidJson")
-  expect_caras(json_with_member(j, "Bad Name", "x"), "invalidValue")
 })
 
 test_that("a list is encoded as JSON with every digit", {

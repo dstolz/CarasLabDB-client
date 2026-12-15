@@ -1476,6 +1476,49 @@ test_that("record_event checks everything before it writes", {
   }
 })
 
+test_that("record_event stores every digit it is given", {
+  skip_without_db()
+  skip_if_not_installed("bit64")
+  w <- new_world()
+  db <- w$db
+  big <- bit64::as.integer64("4611686018427387905")           # 2^62 + 1
+  event <- new_id()
+  out <- send_record(
+    w, event, sha("digits"),
+    attributes = list(gain = 0.1 + 0.2, big = big, third = 1 / 3),
+    detail = list(parameters = json_text('{"Th": [9, 3], "fs": 30000.0, "gain": 0.19500}')),
+    outputs = list(list(storage_root_id = w$root, relative_path = "digits/a.mat",
+                        checksum = sha("digits"), size_bytes = big)))
+  stored <- w$text("SELECT attributes::text AS v FROM lab.event WHERE event_id = $1", event)
+  expect_match(stored, '"big": 4611686018427387905', fixed = TRUE)
+  expect_match(stored, '"gain": 0.30000000000000004', fixed = TRUE)
+  expect_match(stored, '"third": 0.3333333333333333', fixed = TRUE)
+  expect_equal(w$text("SELECT parameters::text AS v FROM lab.analysis_event WHERE event_id = $1",
+                      event), '{"Th": [9, 3], "fs": 30000.0, "gain": 0.19500}')
+  expect_equal(w$text("SELECT size_bytes::text AS v FROM lab.artifact WHERE artifact_id = $1",
+                      out$output_ids), "4611686018427387905")
+})
+
+test_that("record_event errors carry the database's reason", {
+  skip_without_db()
+  w <- new_world()
+  event <- new_id()
+  send_record(w, event, sha("reasons"))
+  conflict <- tryCatch(send_record(w, event, sha("another")), error = function(e) e)
+  expect_s3_class(conflict, "CarasLabDB_idConflict")
+  expect_match(conditionMessage(conflict), event, fixed = TRUE)
+  expect_match(conditionMessage(conflict), "different record", fixed = TRUE)
+  invalid <- tryCatch(
+    send_record(w, new_id(), sha("bad"), attributes = json_text('{"client_digest": "mine"}')),
+    error = function(e) e)
+  expect_s3_class(invalid, "CarasLabDB_invalidValue")
+  expect_match(conditionMessage(invalid), "the record cannot be stored", fixed = TRUE)
+  expect_match(conditionMessage(invalid), "client_digest", fixed = TRUE)
+  # Any other error of the database is the driver's own.
+  expect_db_error(send_record(
+    w, new_id(), sha("fk"), inputs = list(list(artifact_id = new_id()))), "foreign key")
+})
+
 # ---------------------------------------------------------------------------
 # Directory searches
 # ---------------------------------------------------------------------------
