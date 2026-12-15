@@ -1,0 +1,167 @@
+# Architecture: the server, the client, the app and the programs
+
+Decided by the lab on 2026-12-15. This is the contract the repositories are
+built to. Where another document disagrees with it, this one is right.
+
+## 1. The repositories
+
+| Repository | Holds | Is used by others as |
+|---|---|---|
+| `CarasLabDB` | The **server**: schema, grants, web pages, MCP server, NAS importer, backup tools | **Nothing.** Never a submodule, never a folder on a path, never copied, never looked for beside a program |
+| `CarasLabDB-client` (this one) | The **client**: `@CarasLabDB` and `+labclient` for MATLAB, the Python and R packages | A git submodule at `external/CarasLabDB-client`; for Python and R also an installed package |
+| `CarasLabDB-app` | The MATLAB desktop app `@CarasLabDBApp` | Nothing; a person starts it. It has this repository as a submodule |
+| A **program** (ephys_analysis, epsych2, MABR, NEM, histology_analysis, counting_perineuronal_nets, ...) | Its own code, and one small *door* to `+labclient` | - |
+
+```
+CarasLabDB (PostgreSQL) <--- network, SQL ---> CarasLabDB-client <--- submodule --- programs, CarasLabDB-app
+```
+
+- The server repository names no client and no program, beyond data (a row of
+  `lab.acquisition_system`). It has no client code and no test that needs one.
+- The client names no program: not its classes, files or folders, in code or
+  in comments. A program is a *tool* that registers itself by name (§4).
+- A program holds no SQL, no connection code and no table or column name. It
+  builds records with `labclient.Bundles` and reads through a backend.
+- The server's and the client's agreement is the **schema version**
+  (`lab.schema_version`, checked at connection) and the functions and views
+  the client calls. Tests of the client against a database take `schema.sql`
+  and `grants.sql` from a CarasLabDB checkout named by
+  `CARASLABDB_SERVER_DIR` (default: a folder `CarasLabDB` beside this one).
+  That is a test input only: nothing that ships reads it.
+
+The server is not live (2026-12-15), so nothing here keeps compatibility with
+earlier record formats, outbox folders, settings or interface versions. There
+is no migration code.
+
+## 2. Layout of this repository
+
+```
+useLabClient.m     the one function a program calls to put the client on the path
+matlab/            the only folder that goes on the MATLAB path
+  @CarasLabDB/  CarasLabDBJson.m  +labclient/
+python/  r/caraslabdb/
+docs/  examples/  tests/
+tools/check_integration.py   checks a program's checkout (§6)
+INTEGRATING.md     how to connect a program, for a person or a coding agent
+```
+
+## 3. One copy at a time on the MATLAB path
+
+Each program pins its own copy of the client, and two programs can run in one
+MATLAB. Two copies of a package on the path would be mixed file by file, so:
+
+- A program never adds `external/CarasLabDB-client` with `genpath`, and leaves
+  it out of any `genpath` of its own root. It adds only the folder itself
+  (which holds `useLabClient.m` and no other MATLAB code) and calls
+  `[ok, why] = useLabClient(N)`.
+- `useLabClient` adds `matlab/` of its copy only when no `+labclient` is on
+  the path yet. When one is, that copy is used if its interface version is N
+  or later. Otherwise `ok` is false and `why` names both folders. It never
+  puts a second copy on the path and never throws.
+- `labclient.Api.Version` is a whole number that goes up by one in every pull
+  request that changes what a program can call. It continues from 9, so that
+  a package from before the split (9 or less) is refused: this contract is
+  version **10**.
+
+## 4. Per computer and per program
+
+In `labclient.DB.folder()` (`%LOCALAPPDATA%\caraslabdb\client`, or
+`CARASLABDB_CLIENT_DIR`):
+
+| What | Scope | Where |
+|---|---|---|
+| Server, login, storage roots, options | computer | MATLAB preference group `CarasLabDBClient` |
+| Password | computer | MATLAB vault |
+| Subject cache | computer | `subject_cache.json` |
+| **Outbox** | **program** | `tools/<tool>/outbox/<state>/` |
+| **Hash jobs** | **program** | `tools/<tool>/hashing/` |
+
+- A tool's name matches `^[a-z][a-z0-9_]*$` (it is a folder name).
+- Every record names its tool in a top-level member `tool`
+  (`Bundles.event/files/edges(Tool=...)`, required). There is no untagged
+  record and no `dataset.tool`.
+- `Sync.registerTool(name, hooks)` makes a tool known to this MATLAB. Hooks
+  (`readSession`, `copyOfSession`, `assignSubject`) are needed only by a tool
+  whose records name a dataset folder; `hooks` may be left out otherwise.
+- A MATLAB looks at, counts and sends only the outboxes of the tools
+  registered in it. `Outbox.put` writes to the folder of the record's tool
+  whether or not it is registered. A record made while sending (an `edges`
+  record) has the tool of the record it came from.
+- Two MATLABs running the same program share its outbox: the claim by rename,
+  the heartbeat and `recoverStale` stay.
+- The record format is `caraslabdb-bundle/2`. A record of a format the loaded
+  client does not know is left where it is, counted as waiting, never
+  changed, failed or deleted.
+
+## 5. Recording an event is one server function
+
+`lab.fn_record_event` is the write path for an event with its detail row,
+inputs and output files. `CarasLabDB.recordEvent` (MATLAB), `record_event`
+(Python, R) and so `+labclient` check their arguments, call it, and return
+its answer. They hold none of its rules about tables.
+
+```sql
+lab.fn_record_event(p_record jsonb, p_digest text, p_skip_missing boolean DEFAULT false) RETURNS jsonb
+```
+
+`p_record`:
+
+```json
+{
+  "event_id": "uuid, minted by the caller",
+  "event_type": "analysis | recording | behavior | husbandry",
+  "occurred_at": "2026-11-14T09:30:00.000000-05:00",
+  "recorded_at": "optional, same form",
+  "subject_id": "optional", "session_id": "optional uuid",
+  "recorded_by": "optional person_id uuid; default lab.fn_current_person()",
+  "notes": "optional",
+  "attributes": { },
+  "detail": { "<column of lab.<type>_event>": "value" },
+  "inputs":  [ { "artifact_id": "uuid", "role": "optional" } ],
+  "outputs": [ { "storage_root_id": 1, "relative_path": "...", "checksum": "...",
+                 "artifact_id": "optional uuid", "checksum_algo": "optional", "size_bytes": 0,
+                 "role": "optional", "format": "optional", "subject_id": "optional",
+                 "session_id": "optional", "attributes": { }, "replaces": "optional uuid" } ]
+}
+```
+
+A member that is absent or JSON `null` is "not given" (the column's default
+applies). `p_digest` is 32 to 128 hexadecimal digits, stored in lower case as
+`attributes.client_digest`. The answer:
+
+```json
+{ "event_id": "uuid", "outcome": "inserted | existing",
+  "outputs": [ { "artifact_id": "uuid", "unchanged": false } ],
+  "skipped_inputs": ["uuid"], "skipped_replaces": ["uuid"] }
+```
+
+`outputs` is in the order given. The behavior is that of
+`CarasLabDB.recordEvent` before the split, steps 1 to 6 of its help, with
+these points fixed:
+
+- Two senders of one id at once: the second waits for the first and gets
+  `existing` (an advisory lock per event id), never a key violation.
+- A time must state its offset; text without one is refused. A whole-number
+  column refuses a fraction (never rounds). Numbers keep every digit.
+- An unknown member, at any level outside `attributes` and the jsonb detail
+  columns, is refused by name.
+- Errors the function raises itself, with the reason as the message:
+  `CLB01` the id is another record's (the clients' `idConflict`); `CLB02` the
+  record is not valid (`invalidValue`), DETAIL a JSON array of
+  `{"field": ..., "problem": ...}`; `CLB04` an output's file is registered
+  only by withdrawn rows (`fileWithdrawn`). Everything else is the
+  constraint's or trigger's own error.
+- `SECURITY INVOKER`, pinned `search_path`, all or nothing.
+
+The other writes of a client (a session, a subject, a storage root, a later
+input edge, a later file, a disposition) are single statements or existing
+functions and stay in the client.
+
+## 6. Keeping the boundary
+
+`python external/CarasLabDB-client/tools/check_integration.py .`, run in a
+program's checkout, fails when the program names the server repository as a
+submodule or looks for a checkout of it, holds a copy of the client, takes
+the client from another path than `external/CarasLabDB-client`, calls
+something of `+labclient` that its pinned copy does not have, or sends SQL to
+schema `lab`.
