@@ -4,8 +4,9 @@
 #   R CMD INSTALL r/caraslabdb
 #   CARASLABDB_TEST_DB=lab_rclient Rscript tests/run_r_client_tests.R
 #
-# CARASLABDB_TEST_DB names a scratch database that has design_docs/schema.sql
-# and design_docs/grants.sql applied; the rest of the connection comes from
+# CARASLABDB_TEST_DB names a scratch database that has the server repository's
+# design_docs/schema.sql and design_docs/grants.sql applied
+# (CARASLABDB_SERVER_DIR names that checkout); the rest of the connection comes from
 # the PG* environment (see r/caraslabdb/tests/testthat/helper-db.R). Without
 # it only the tests that need no database run.
 #

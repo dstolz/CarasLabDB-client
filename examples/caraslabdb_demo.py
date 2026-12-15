@@ -4,7 +4,7 @@ The Python counterpart of examples/carasLabDB_demo.m: connect, reference
 data, a subject and a session, a recording and its file, tags, variables, an
 analysis that consumes the file, retrieval, lineage, a correction and a
 retraction. A script for reading and adapting. It assumes a reachable
-database whose schema was created from design_docs/schema.sql, and writes to
+database whose schema was created from the server repository's design_docs/schema.sql, and writes to
 it: point it at a scratch database, not at the lab's.
 
     pip install -e python            # from a checkout of the repository

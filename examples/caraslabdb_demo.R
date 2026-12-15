@@ -4,7 +4,7 @@
 # subject and a session, a recording and its file, tags, variables, an
 # analysis that consumes the file, retrieval, lineage, a correction and a
 # retraction. A script for reading and adapting. It assumes a reachable
-# database whose schema was created from design_docs/schema.sql, and writes
+# database whose schema was created from the server repository's design_docs/schema.sql, and writes
 # to it: point it at a scratch database, not at the lab's.
 #
 #   R CMD INSTALL r/caraslabdb        # from a checkout of the repository

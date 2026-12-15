@@ -9,6 +9,8 @@ Description: A client for the Caras Lab metadata database (PostgreSQL schema
     writes through the same paths as the MATLAB class and the Python client
     (corrections by superseding rows, 'lab.fn_tag', 'lab.fn_set_variable',
     'lab.fn_retract').
+URL: https://github.com/dstolz/CarasLabDB-client
+BugReports: https://github.com/dstolz/CarasLabDB-client/issues
 License: BSD_3_clause + file LICENSE
 Encoding: UTF-8
 Depends: R (>= 4.1)
