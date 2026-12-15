@@ -151,6 +151,12 @@ these points fixed:
   `{"field": ..., "problem": ...}`; `CLB04` an output's file is registered
   only by withdrawn rows (`fileWithdrawn`). Everything else is the
   constraint's or trigger's own error.
+  A driver may hide the SQLSTATE (an older RPostgres does), so the messages begin, word for
+  word and no other error of the function does:
+  `CLB01` "event <uuid> is in the database already as a different record",
+  `CLB02` "the record cannot be stored: ",
+  `CLB04` "outputs[N]: no active row describes the file ". The server's tests
+  hold them.
 - `SECURITY INVOKER`, pinned `search_path`, all or nothing.
 
 The other writes of a client (a session, a subject, a storage root, a later

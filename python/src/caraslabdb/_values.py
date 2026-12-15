@@ -232,37 +232,6 @@ class JsonText:
         """True if the text is a JSON object ({...})."""
         return isinstance(_json_loads(self.text), dict)
 
-    def with_member(self, name: str, value: str | Sequence[str], *, array: bool = False) -> JsonText:
-        """The object with member NAME = VALUE added at the front.
-
-        VALUE is a string, sent as a JSON string, or with array=True a
-        sequence of strings sent as a JSON array. Only the text is edited:
-        the member goes in after the opening brace and the rest is kept
-        character for character. The text must be an object that does not
-        have the member already.
-        """
-        if not _IDENTIFIER_RE.fullmatch(name):
-            raise invalid(f"A member name must be a lower-case identifier, not '{name}'.")
-        if array:
-            if isinstance(value, str) or not all(isinstance(v, str) for v in value):
-                raise invalid(f"Member {name} takes a list of strings with array=True.")
-            value_text = json.dumps(list(value), ensure_ascii=False)
-        else:
-            if not isinstance(value, str):
-                raise invalid(f"Member {name} takes one string; pass array=True for a list.")
-            value_text = json.dumps(value, ensure_ascii=False)
-        text = self.text.strip()
-        decoded = _json_loads(text)
-        if not isinstance(decoded, dict):
-            raise CarasLabDBError(
-                "invalidJson", f"Member {name} can only be added to a JSON object.")
-        if name in decoded:
-            raise CarasLabDBError(
-                "invalidJson", f"The JSON object already has a member {name}.")
-        member = json.dumps(name) + ":" + value_text
-        rest = text[1:]                           # everything after the "{"
-        return JsonText("{" + member + ("" if not decoded else ",") + rest)
-
     def __eq__(self, other: object) -> bool:
         return isinstance(other, JsonText) and other.text == self.text
 

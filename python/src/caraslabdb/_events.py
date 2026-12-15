@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import datetime
 import decimal
-import json
 import math
 import numbers
 from typing import Any, Iterable, Mapping, Sequence
+
+import psycopg
 
 from . import _values as V
 from ._errors import CarasLabDBError, warn
@@ -26,25 +27,20 @@ def _only_keys(mapping: Mapping, allowed: Sequence[str], what: str) -> None:
         raise V.invalid(f"{what} cannot set {', '.join(bad)} (allowed: {', '.join(allowed)}).")
 
 
-def _add_json_member(attributes: Any, name: str, value: Any, as_array: bool) -> Any:
-    """A jsonb object value with member NAME = VALUE added.
+_RECORD_EVENT_ERRORS = {"CLB01": "idConflict", "CLB02": "invalidValue",
+                        "CLB04": "fileWithdrawn"}
 
-    ATTRIBUTES is None (none yet), a dict or JsonText. A dict gains a key;
-    JSON text is edited, the rest kept as written. A member that is there
-    already is an error: only record_event sets it.
-    """
-    if attributes is None:
-        attributes = {}
-    if isinstance(attributes, Mapping):
-        if name in attributes:
-            raise V.invalid(f"attributes cannot set {name}: record_event sets it.")
-        out = dict(attributes)
-        out[name] = list(value) if as_array else value
-        return out
-    if isinstance(attributes, V.JsonText):
-        return attributes.with_member(name, value, array=as_array)
-    raise V.invalid(
-        f"attributes must be a dict or JsonText, not a {type(attributes).__name__}.")
+
+def _record_event_error(exc: Exception) -> Exception:
+    """lab.fn_record_event's own errors as this client's; any other error as it is."""
+    identifier = _RECORD_EVENT_ERRORS.get(getattr(exc, "sqlstate", None))
+    if identifier is None:
+        return exc
+    diag = exc.diag
+    message = diag.message_primary or str(exc)
+    if diag.message_detail:
+        message += " " + diag.message_detail
+    return CarasLabDBError(identifier, message)
 
 
 class Events:
@@ -615,36 +611,26 @@ class Events:
 
         For a client that records work while the database may be out of
         reach: it mints the event's id (and its files' ids) itself and sends
-        the record when it can, possibly more than once. In one transaction:
-          1. An event with id event_id whose attributes.client_digest equals
-             digest is this same record, sent before: nothing is written
-             (outcome "existing"), and what that send left out is reported
-             again: "skipped_inputs" lists the inputs the event still has no
-             edge to, "skipped_replaces" the "replaces" rows still not
-             recorded as replaced by the output (so a caller that lost the
-             first answer can still add them). One with another digest is a
-             different record under that id: CarasLabDBError "idConflict".
-          2. An output file already registered with exactly those bytes at
-             that path (storage root, relative path, checksum; the path
-             compared as lab.fn_normalized_path writes it, so 'S1\\s1\\a.mat'
-             is 'S1/s1/a.mat') is not registered again: the output keeps the
-             file's active row, "unchanged" says so and the event lists it in
-             attributes.unchanged_outputs. A file whose rows are all withdrawn
-             (retracted, or corrected to describe another file) is refused
-             (CarasLabDBError "fileWithdrawn").
-          3. The event (attributes gain client_digest) and its detail row.
-          4. Its input edges. An input artifact the database does not have
-             is an error, or with missing_inputs="skip" it is left out and
-             listed in "skipped_inputs", to be added later with
-             add_event_input(..., if_exists="skip").
-          5. The new output files, produced by this event. An output that
-             names no subject or session is filed under the event's.
-          6. What became of the files the outputs took the place of: an
-             output whose "replaces" names the row of the bytes it overwrote
-             at the same path records that row as 'replaced' by it; a file
-             already registered (step 2) that had been recorded as gone is
-             'restored'. Both as of detail.finished_at, else occurred_at.
-        Any failure rolls the whole transaction back.
+        the record when it can, possibly more than once. This method checks
+        its arguments and makes one call of lab.fn_record_event, which holds
+        the rules (docs/architecture.md section 5):
+          * An event with id event_id whose digest is this one is this same
+            record, sent before: nothing is written (outcome "existing"), and
+            what that send left out is reported again ("skipped_inputs",
+            "skipped_replaces"). One with another digest is a different
+            record under that id: CarasLabDBError "idConflict".
+          * An output file already registered with exactly those bytes at
+            that path is not registered again ("unchanged"). A file whose
+            rows are all withdrawn is refused (CarasLabDBError
+            "fileWithdrawn").
+          * A record the database finds not valid is CarasLabDBError
+            "invalidValue", with the database's reasons in the message.
+          * An input artifact the database does not have is an error, or with
+            missing_inputs="skip" it is left out and listed in
+            "skipped_inputs", to be added later with
+            add_event_input(..., if_exists="skip").
+        Any other database error reaches the caller as it is. Nothing is
+        written unless everything is.
 
         event_type is "analysis", "recording", "behavior" or "husbandry";
         detail holds that type's detail columns (record_event_columns).
@@ -688,7 +674,7 @@ class Events:
         if len({e["artifact_id"] for e in edges}) < len(edges):
             raise V.invalid("inputs names an artifact more than once.")
 
-        files, replaces = [], []
+        files = []
         for index, item in enumerate(outputs, start=1):
             _only_keys(item, _OUTPUT_COLUMNS + ("replaces",), "outputs")
             row = {k: V.column_value(k, v, "outputs") for k, v in item.items()
@@ -696,222 +682,46 @@ class Events:
             for required in ("storage_root_id", "relative_path", "checksum"):
                 if required not in row:
                     raise V.invalid(f"outputs[{index}] has no {required}.")
-            if "artifact_id" in row:
-                row["artifact_id"] = V.check_uuid(row["artifact_id"], "outputs.artifact_id")
-            replaces.append(V.check_uuid(row.pop("replaces", None), "outputs.replaces"))
+            for key in ("artifact_id", "replaces"):
+                if key in row:
+                    row[key] = V.check_uuid(row[key], f"outputs.{key}")
             V.check_member(row.get("checksum_algo"), ("sha256", "md5", "blake3"),
                            "outputs.checksum_algo")
             row["storage_root_id"] = V.as_integer(row["storage_root_id"],
                                                   "outputs.storage_root_id")
             row["relative_path"] = V.as_text(row["relative_path"], "outputs.relative_path")
-            # As the database stores it (trg_artifact_normalize).
-            row["checksum"] = V.as_text(row["checksum"], "outputs.checksum").strip().lower()
+            row["checksum"] = V.as_text(row["checksum"], "outputs.checksum")
             files.append(row)
-        places = [(f["storage_root_id"], f["relative_path"]) for f in files]
-        if len(set(places)) < len(places):
-            raise V.invalid("outputs names one file (root and path) more than once.")
 
-        # The digest goes into the event's attributes, where step 1 of a
-        # later send finds it.
-        attributes = _add_json_member(attributes, "client_digest", cleaned, False)
-        base = self._event_base(
-            event_type, occurred_at=occurred_at, event_id=event_id, subject_id=subject_id,
-            session_id=session_id, notes=notes, recorded_by=recorded_by,
-            recorded_at=recorded_at)
-        # Bound here, so a value that cannot be written fails before any statement.
-        self._columns(detail)
-        for row in files:
-            self._columns(row)
+        record: dict = {"event_id": event_id, "event_type": event_type,
+                        "occurred_at": V.zoned(occurred_at, "occurred_at")}
+        _set(record, "subject_id", V.as_text(subject_id, "subject_id"))
+        _set(record, "session_id", V.check_uuid(session_id, "session_id"))
+        _set(record, "notes", V.as_text(notes, "notes"))
+        _set(record, "attributes", attributes)
+        _set(record, "recorded_by", self._by(recorded_by, "recorded_by"))
+        _set(record, "recorded_at", V.as_time(recorded_at, "recorded_at"))
+        record["detail"] = detail
+        record["inputs"] = edges
+        record["outputs"] = files
+        # Every number keeps its digits, a JsonText goes in as written, a
+        # time carries its offset: json_encode is this package's encoder.
+        text = V.json_encode(record)
 
-        with self._transaction():
-            return self._record_event_rows(event_type, base, detail, cleaned, attributes,
-                                           edges, files, replaces, missing_inputs == "skip")
-
-    def _record_event_rows(self, event_type: str, base: dict, detail: dict, digest: str,
-                           attributes: Any, inputs: list[dict], outputs: list[dict],
-                           replaces: list, skip_missing: bool) -> dict:
-        """The writes of record_event. Run only inside a transaction."""
-        event_id = base["event_id"]
-        count = len(outputs)
-        out = {"event_id": event_id, "outcome": "inserted", "output_ids": [None] * count,
-               "unchanged": [False] * count, "skipped_inputs": [], "skipped_replaces": []}
-
-        # 1. This record sent before, or another record under this id.
-        found = self._fetch(
-            "SELECT coalesce(attributes->>'client_digest', '') AS client_digest, "
-            "coalesce(attributes->'unchanged_outputs', '[]'::jsonb)::text AS unchanged_outputs "
-            f"FROM {self._t('event')} WHERE event_id = %s::uuid", [event_id])
-        if found:
-            stored = found[0]["client_digest"]
-            if stored != digest:
-                raise CarasLabDBError(
-                    "idConflict",
-                    f"Event {event_id} is in the database already as a different record "
-                    f"(digest '{stored}', not {digest}). Nothing was written.")
-            out["outcome"] = "existing"
-            listed = json.loads(found[0]["unchanged_outputs"])
-            for k, row in enumerate(outputs):
-                out["output_ids"][k] = self._current_file_row(row)[0]
-                out["unchanged"][k] = out["output_ids"][k] in listed
-            # What the first send left out (missing_inputs="skip") stays out
-            # until it is added: it is reported again, so a caller that lost
-            # the answer to that send can still add it later. An input is left
-            # out while the event has no edge to it; a "replaces" row while it
-            # has no 'replaced' disposition naming a version of the output's
-            # row (a correction of the event since gives the file a new row).
-            if inputs:
-                have = set(self._fetch(
-                    f"SELECT artifact_id::text AS artifact_id FROM {self._t('event_input')} "
-                    "WHERE event_id = %s::uuid", [event_id]).column("artifact_id"))
-                out["skipped_inputs"] = [e["artifact_id"] for e in inputs
-                                         if e["artifact_id"] not in have]
-            for k in range(count):
-                replaced, output_id = replaces[k], out["output_ids"][k]
-                if replaced is None or replaced == output_id:
-                    continue
-                if output_id is None or not self._fetch(
-                        f"SELECT 1 AS recorded FROM {self._t('artifact_disposition')} "
-                        "WHERE artifact_id = %s::uuid AND disposition = 'replaced' "
-                        "AND successor_artifact_id IN "
-                        f"(SELECT {self._t('fn_artifact_versions')}(%s::uuid))",
-                        [replaced, output_id]):
-                    out["skipped_replaces"].append(replaced)
-            return out
-
-        # 2. Output files registered already with these bytes at this path:
-        # the file's active row is reused. A file whose rows have all been
-        # withdrawn (retracted, or corrected to describe another file) is
-        # refused: its row must not be reused, and a second original row for
-        # it cannot be registered. The paths are compared as the database
-        # writes them, here too: two outputs that are one file ('S1\\a.mat',
-        # 'S1/a.mat') are refused.
-        looked_up = [self._current_file_row(row) for row in outputs]
-        places = [(row["storage_root_id"], path) for row, (_, _, path) in zip(outputs, looked_up)]
-        if len(set(places)) < len(places):
-            raise V.invalid("outputs names one file (root and path) more than once.")
-        for k, (current, gone, _) in enumerate(looked_up):
-            if current is not None:
-                out["output_ids"][k] = current
-                out["unchanged"][k] = True
-            elif gone is not None:
-                row = outputs[k]
-                raise CarasLabDBError(
-                    "fileWithdrawn",
-                    f"outputs[{k + 1}]: no active row describes the file {row['relative_path']} "
-                    f"(storage root {row['storage_root_id']}, checksum {row['checksum']}); it is "
-                    f"registered only by {gone}. Nothing was written: a withdrawn row is not "
-                    "reused, and the file cannot be registered a second time. To register it "
-                    "again, supersede that row's current version (supersede_artifact).")
-        if any(out["unchanged"]):
-            attributes = _add_json_member(
-                attributes, "unchanged_outputs",
-                [i for i, same in zip(out["output_ids"], out["unchanged"]) if same], True)
-        base = dict(base)
-        base["attributes"] = attributes
-
-        # 3. The event and its detail row.
-        self._insert_event_rows(base, V.detail_table(event_type), detail, [], [])
-
-        # 4. Its input edges.
-        if skip_missing and inputs:
-            present = set(self._fetch(
-                f"SELECT artifact_id FROM {self._t('artifact')} "
-                "WHERE artifact_id = ANY(%s::uuid[])",
-                [[e["artifact_id"] for e in inputs]]).column("artifact_id"))
-            out["skipped_inputs"] = [e["artifact_id"] for e in inputs
-                                     if e["artifact_id"] not in present]
-            inputs = [e for e in inputs if e["artifact_id"] in present]
-        for edge in inputs:
-            edge = dict(edge)
-            edge["event_id"] = event_id
-            self._insert("event_input", edge)
-
-        # 5. The new output files. One that names no subject or session takes
-        # the event's as stored (after the database derived the subject from
-        # the session); one that names others is left for the database to
-        # refuse -- it is never re-filed here.
-        by = self._by(base.get("recorded_by"), "recorded_by")
-        stored = []
-        if not all(out["unchanged"]):
-            stored = self._rows_as_text("event", "r.event_id = %s::uuid", [event_id],
-                                        "event_id")
-        for k, row in enumerate(outputs):
-            if out["unchanged"][k]:
-                continue
-            artifact = dict(row)
-            artifact["produced_by_event_id"] = event_id
-            for column in ("subject_id", "session_id"):
-                if column not in artifact and stored and stored[0].get(column) is not None:
-                    artifact[column] = stored[0][column]
-            _set(artifact, "created_by", by)
-            out["output_ids"][k] = self._insert_artifact(artifact)
-
-        # 6. What became of the files the outputs took the place of, as of
-        # when the run finished.
-        done_at = base["occurred_at"]
-        if isinstance(V.plain(detail.get("finished_at")), datetime.datetime):
-            done_at = detail["finished_at"]
-        for k in range(count):
-            if not out["unchanged"][k]:
-                continue
-            # The same bytes written again: if the file had been recorded
-            # as gone, it is back.
-            latest = self._fetch(
-                f"SELECT disposition FROM {self._t('artifact_disposition_latest')} "
-                "WHERE artifact_id = %s::uuid", [out["output_ids"][k]])
-            if latest and latest[0]["disposition"] != "restored":
-                values = {"artifact_id": out["output_ids"][k], "disposition": "restored",
-                          "occurred_at": done_at}
-                _set(values, "recorded_by", by)
-                self._insert("artifact_disposition", values)
-        for k in range(count):
-            replaced = replaces[k]
-            if replaced is None or replaced == out["output_ids"][k]:
-                continue
-            if skip_missing and not self._fetch(
-                    f"SELECT 1 AS present FROM {self._t('artifact')} "
-                    "WHERE artifact_id = %s::uuid", [replaced]):
-                out["skipped_replaces"].append(replaced)
-                continue
-            values = {"artifact_id": replaced, "disposition": "replaced",
-                      "successor_artifact_id": out["output_ids"][k], "occurred_at": done_at}
-            _set(values, "recorded_by", by)
-            self._insert("artifact_disposition", values)
-        return out
-
-    def _current_file_row(self, artifact: Mapping) -> tuple[str | None, str | None, str]:
-        """(active row, withdrawn row, path) of the file ARTIFACT describes.
-
-        The path is compared as the database writes it,
-        lab.fn_normalized_path(<given>), the one definition ('S1\\a.mat' is
-        'S1/a.mat'); the third item is that text. trg_artifact_unique_active
-        allows one active row per (root, path, checksum): that row (in
-        lab.artifact_active) is the first item, or None. When the file has
-        rows but none is active (retracted, or superseded by a correction
-        that describes another file), the second item names the last of them
-        and what became of it; otherwise it is None.
-        """
-        found = self._fetch(
-            "SELECT p.relative_path, coalesce(v.artifact_id::text, '') AS artifact_id, "
-            "CASE WHEN v.artifact_id IS NULL THEN 'none' WHEN v.is_current THEN 'active' "
-            "WHEN v.is_retracted THEN 'retracted' ELSE 'superseded' END AS state, "
-            "coalesce(v.superseded_by::text, '') AS superseded_by "
-            f"FROM (SELECT {self._t('fn_normalized_path')}(%s) AS relative_path) p "
-            f"LEFT JOIN {self._t('artifact_version')} v ON v.storage_root_id = %s "
-            "AND v.relative_path = p.relative_path AND v.checksum = %s "
-            "ORDER BY v.is_current DESC, (v.superseded_by IS NULL) DESC, "
-            "v.created_at DESC, v.artifact_id",
-            [artifact["relative_path"], artifact["storage_root_id"], artifact["checksum"]])
-        first = found[0]
-        path = first["relative_path"]
-        if first["state"] == "active":
-            return first["artifact_id"], None, path
-        if first["state"] == "retracted":
-            return None, f"artifact {first['artifact_id']}, which was retracted", path
-        if first["state"] == "superseded":
-            return None, (f"artifact {first['artifact_id']}, which was superseded by "
-                          f"artifact {first['superseded_by']}"), path
-        return None, None, path
+        try:
+            answer = self._fetch(
+                f"SELECT {self._t('fn_record_event')}(%s::jsonb, %s, %s) AS answer",
+                [text, cleaned, missing_inputs == "skip"])[0]["answer"]
+        except psycopg.Error as exc:
+            own = _record_event_error(exc)
+            if own is exc:
+                raise
+            raise own from None
+        return {"event_id": answer["event_id"], "outcome": answer["outcome"],
+                "output_ids": [o["artifact_id"] for o in answer["outputs"]],
+                "unchanged": [bool(o["unchanged"]) for o in answer["outputs"]],
+                "skipped_inputs": list(answer.get("skipped_inputs") or []),
+                "skipped_replaces": list(answer.get("skipped_replaces") or [])}
 
     # ------------------------------------------------------------------
     # Provenance edges

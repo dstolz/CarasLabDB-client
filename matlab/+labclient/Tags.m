@@ -2,8 +2,8 @@ classdef Tags
     % labclient.Tags  The lab database's tag syntax and filter grammar, for tags a toolbox holds on this computer.
     %   A toolbox that shows or filters by tags without the database at hand
     %   (the tags labclient.SubjectCache keeps) uses the same rules as the
-    %   database, the GUI and the dashboards (design_docs/tagging.md §1, §2
-    %   and §7). All static and pure: text in, text out, never the network.
+    %   database, the GUI and the dashboards (tagging.md §1, §2
+    %   and §7, in the server repository: https://github.com/dstolz/CarasLabDB/blob/master/design_docs/tagging.md). All static and pure: text in, text out, never the network.
     %
     %     [tag, ok] = labclient.Tags.canonical(" Stage:Raw ")   % "stage:raw", true
     %     [tag, ok] = labclient.Tags.canonical("Pilot")         % "tag:pilot", true (a bare tag)

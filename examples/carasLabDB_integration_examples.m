@@ -14,8 +14,13 @@
 % format instead of this plain .m.
 %
 % Requires MATLAB R2024b+, Database Toolbox, and a reachable Postgres
-% instance with design_docs/schema.sql applied.
-addpath("C:\src\CarasLabDB");
+% instance with design_docs/schema.sql of the server repository applied.
+% A program of the lab holds this client as its submodule
+% external/CarasLabDB-client and loads it with useLabClient (INTEGRATING.md);
+% here, a copy beside this one:
+addpath(fileparts(fileparts(mfilename("fullpath"))));   % the repository root: useLabClient.m only
+[ok, why] = useLabClient(10);
+assert(ok, "%s", why);
 
 %% 1. Connecting
 % Never hardcode credentials in a checked-in script. Pull them from

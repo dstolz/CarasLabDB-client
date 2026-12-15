@@ -3,7 +3,7 @@
 
     python tests/check_clients.py
 
-@CarasLabDB (MATLAB), python/src/caraslabdb (Python) and r/caraslabdb (R) are
+matlab/@CarasLabDB (MATLAB), python/src/caraslabdb (Python) and r/caraslabdb (R) are
 three clients of one schema. Each public method of the MATLAB class is in the
 other two under the same name in snake_case (addRecordingEvent ->
 add_recording_event) with the same arguments (SubjectId= -> subject_id), so
@@ -41,7 +41,7 @@ import re
 import sys
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
-MATLAB_DIR = REPO / "@CarasLabDB"
+MATLAB_DIR = REPO / "matlab" / "@CarasLabDB"
 PYTHON_DIR = REPO / "python" / "src" / "caraslabdb"
 R_PACKAGE = REPO / "r" / "caraslabdb"
 R_DIR = R_PACKAGE / "R"
@@ -304,7 +304,7 @@ def matlab_methods() -> dict[str, dict]:
             own = (MATLAB_DIR / (name + ".m")).read_text(encoding="utf-8").splitlines()
             first = _M_FUNCTION.match(own[0])
             if not first or first.group(1) != name:
-                raise SystemExit(f"@CarasLabDB/{name}.m does not start with function {name}")
+                raise SystemExit(f"matlab/@CarasLabDB/{name}.m does not start with function {name}")
             methods[snake(name)] = _matlab_method(name, first.group(2),
                                                   _matlab_arguments(own, 1))
     return methods

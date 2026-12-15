@@ -8,13 +8,16 @@ Windows only; CI runs the same tests on Linux through tests\run_matlab_tests.m.
 MATLAB (bin\matlab.exe -wait -batch) is started on a desktop that is never shown (Win32 CreateDesktop,
 "caraslabdb_tests"), so the app windows the GUI tests open are drawn there and never come over your
 windows or take the focus. -Visible runs it on your desktop instead, to watch. MATLAB keeps its
-preferences in %LOCALAPPDATA%\caraslabdb\test-prefdir, never in yours.
+preferences in -PrefDir (default %LOCALAPPDATA%\caraslabdb\test-prefdir), never in yours. Two runs that
+overlap each need a -PrefDir and, with the database tests, a -Database of their own.
 
 With no test named, tests\run_matlab_tests.m runs everything. Otherwise each name is a test class,
 optionally with a method pattern: TagGuiTests, VariableTests/project*, "TagGuiTests/projectEditor*".
 
-The database tests are opt-in (see tests\matlab\LabScratchDb.m): they create and drop the scratch
-database lab_mtest on a development server. -Admin names the login that may do so (it sets
+The database tests are opt-in (see tests\matlab\LabScratchDb.m): they create and drop a scratch
+database (lab_mtest, or -Database) on a development server, and take schema.sql and grants.sql from a
+checkout of the server repository (-ServerDir, else CARASLABDB_SERVER_DIR, else a folder CarasLabDB
+beside this repository). -Admin names the login that may do so (it sets
 CARASLABDB_MTEST_ADMIN for this run; its password comes from CARASLABDB_MTEST_ADMIN_PASSWORD or
 pgpass). Without it, and without that variable, only the database-free tests run.
 
@@ -39,14 +42,17 @@ param(
     [string] $PgBin = '',
     [ValidateRange(1, 600)] [int] $TimeoutMin = 30,
     [string] $MatlabRoot = '',
-    [string] $LogDir = ''
+    [string] $LogDir = '',
+    [string] $PrefDir = '',
+    [string] $Database = '',
+    [string] $ServerDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $appData = Join-Path $env:LOCALAPPDATA 'caraslabdb'
 if (-not $LogDir) { $LogDir = Join-Path $appData 'test-logs' }
-$prefDir = Join-Path $appData 'test-prefdir'
+if ($PrefDir) { $prefDir = $PrefDir } else { $prefDir = Join-Path $appData 'test-prefdir' }
 foreach ($d in @($LogDir, $prefDir)) { if (-not (Test-Path $d)) { New-Item -ItemType Directory -Force $d | Out-Null } }
 
 function Find-MatlabRoot {
@@ -179,7 +185,7 @@ if (-not ('CarasLabTestDesktop' -as [type])) { Add-Type -TypeDefinition $HiddenD
 # ---- what to run ---------------------------------------------------------------------------------------
 function ConvertTo-MatlabText([string] $s) { return "'" + $s.Replace("'", "''") + "'" }
 
-$code = "cd(" + (ConvertTo-MatlabText $repo) + "); addpath(pwd); addpath('tests'); "
+$code = "cd(" + (ConvertTo-MatlabText $repo) + "); addpath(pwd); addpath(fullfile(pwd, 'matlab')); addpath('tests'); "
 if ($Tests.Count -eq 0) {
     $code += 'run_matlab_tests'
 } else {
@@ -203,6 +209,8 @@ $matlabRoot = Find-MatlabRoot
 $exe = Join-Path $matlabRoot 'bin\matlab.exe'
 $env:MATLAB_PREFDIR = $prefDir
 if ($Admin) { $env:CARASLABDB_MTEST_ADMIN = $Admin }
+if ($Database) { $env:CARASLABDB_MTEST_DB = $Database }
+if ($ServerDir) { $env:CARASLABDB_SERVER_DIR = $ServerDir }
 if (-not $PgBin -and -not $env:CARASLABDB_MTEST_PGBIN -and -not (Get-Command psql -ErrorAction SilentlyContinue)) {
     $found = Get-ChildItem (Join-Path $env:ProgramFiles 'PostgreSQL') -Directory -ErrorAction SilentlyContinue |
         Sort-Object { [int]($_.Name -replace '\D', '0') } -Descending |
@@ -215,7 +223,7 @@ $log = Join-Path $LogDir ("matlab-tests-" + (Get-Date -Format 'yyyyMMdd-HHmmss')
 $argLine = "-wait -nosplash -logfile `"$log`" -batch `"$code`""
 Write-Host "MATLAB:   $matlabRoot"
 Write-Host ("Tests:    " + $(if ($Tests.Count) { $Tests -join ' ' } else { 'all (run_matlab_tests)' }))
-Write-Host ("Database: " + $(if ($env:CARASLABDB_MTEST_ADMIN) { "scratch database as $($env:CARASLABDB_MTEST_ADMIN)" } else { 'none: database tests are skipped (-Admin <login> to include them)' }))
+Write-Host ("Database: " + $(if ($env:CARASLABDB_MTEST_ADMIN) { "scratch database " + $(if ($env:CARASLABDB_MTEST_DB) { $env:CARASLABDB_MTEST_DB } else { 'lab_mtest' }) + " as $($env:CARASLABDB_MTEST_ADMIN)" } else { 'none: database tests are skipped (-Admin <login> to include them)' }))
 Write-Host ("Desktop:  " + $(if ($Visible) { 'yours (-Visible)' } else { 'hidden' }))
 Write-Host "Log:      $log"
 

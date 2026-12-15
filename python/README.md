@@ -17,17 +17,18 @@ files = db.get_artifacts(subject_id="G-0421", tags="stage:raw")    # a list of d
 frame = files.to_frame()                                            # a pandas DataFrame
 ```
 
-Install from a checkout of the repository with `pip install -e python`
-(add `[pandas]` for `to_frame()`). It needs Python 3.10 or later and
+Install from a checkout of this repository with `pip install -e python`
+(add `[pandas]` for `to_frame()`), or with
+`pip install "caraslabdb @ git+https://github.com/dstolz/CarasLabDB-client.git#subdirectory=python"`. It needs Python 3.10 or later and
 psycopg 3.
 
 The guide — connecting, the naming rule, what a read returns and a write
 takes, and what differs from the MATLAB class — is
-[design_docs/python-r-clients.md](../design_docs/python-r-clients.md). A
+[docs/python-r-clients.md](../docs/python-r-clients.md). A
 script that walks through the main paths is
 [examples/caraslabdb_demo.py](../examples/caraslabdb_demo.py).
 
 Tests (`python/tests`): `python -m pytest python/tests` runs the ones that
 need no database; set `CARASLABDB_TEST_DB` to a scratch database that has
-`design_docs/schema.sql` and `design_docs/grants.sql` applied to run the
-rest (see `python/tests/conftest.py`).
+`schema.sql` and `grants.sql` of the server repository ([CarasLabDB](https://github.com/dstolz/CarasLabDB)) applied to run the
+rest (`CARASLABDB_SERVER_DIR` names that checkout; see `python/tests/conftest.py`).

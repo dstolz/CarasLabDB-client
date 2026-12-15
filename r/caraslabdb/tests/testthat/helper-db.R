@@ -1,11 +1,14 @@
 # Helpers of the tests that need a database.
 #
 # Those tests are skipped unless CARASLABDB_TEST_DB names a scratch database
-# that already has design_docs/schema.sql and design_docs/grants.sql applied;
+# that already has the server repository's design_docs/schema.sql and
+# design_docs/grants.sql applied (CARASLABDB_SERVER_DIR names that checkout;
+# default: a folder CarasLabDB beside this repository);
 # the rest of the connection comes from the PG* environment:
 #
 #   createdb lab_rclient
-#   psql -X -q -v ON_ERROR_STOP=1 -d lab_rclient -f design_docs/schema.sql -f design_docs/grants.sql
+#   psql -X -q -v ON_ERROR_STOP=1 -d lab_rclient -f $CARASLABDB_SERVER_DIR/design_docs/schema.sql \
+#     -f $CARASLABDB_SERVER_DIR/design_docs/grants.sql
 #   CARASLABDB_TEST_DB=lab_rclient Rscript -e 'testthat::test_local("r/caraslabdb")'
 #
 # The tests commit what they write (each makes its own person, storage root,

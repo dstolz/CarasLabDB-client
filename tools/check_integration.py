@@ -1,14 +1,25 @@
 #!/usr/bin/env python3
-"""Check that the toolboxes that record through +labclient call it as it is.
+"""Check that a program uses the lab database client the way INTEGRATING.md says.
 
-    python tests/check_consumers.py CHECKOUT [CHECKOUT ...]
-    python tests/check_consumers.py --self-test
+    python external/CarasLabDB-client/tools/check_integration.py [CHECKOUT ...]
+    python external/CarasLabDB-client/tools/check_integration.py --self-test
 
-Each CHECKOUT is the folder of a toolbox that uses the labclient package (in
-CI: fresh clones of the lab's toolboxes). Every .m file under it is read, and
-every reference to the package in its code is compared with the package as it
-is in THIS repository:
+CHECKOUT is the root of a program's git checkout (default: the current
+folder). Two things are checked, on the files git tracks there, submodules
+left out. Nothing is run and nothing is written: this reads text.
 
+The boundary (docs/architecture.md):
+  * the server repository CarasLabDB is not a submodule, and neither is the
+    desktop app; the client is one only at external/CarasLabDB-client;
+  * the program holds no copy of the client (+labclient, @CarasLabDB, the
+    Python or the R package);
+  * no code or workflow looks for a checkout of the server repository: a
+    folder named CarasLabDB, CARASLABDB_DIR, a clone of dstolz/CarasLabDB;
+  * no code opens a PostgreSQL connection of its own or sends SQL to schema
+    lab.
+
+The calls. Every reference to the labclient package is compared with the copy
+of the package beside this script, which is the one the program pins:
   * `labclient.Name` must be a class or a function of the package (also where
     it is written as a whole string, as in exist("labclient.DB", "class"));
   * `labclient.Class.member` must be a member of that class that code outside
@@ -19,16 +30,12 @@ is in THIS repository:
     `arguments` block, and a call cannot pass more arguments than the method
     takes.
 
-Nothing is run: this reads text. It exists because the package and the
-toolboxes are separate repositories, so a member renamed here fails nowhere
-until a lab computer has both. It is not a test of behavior
-(tests/matlab/LabClientTests.m and BackendContractTests.m are).
-
 What it cannot see, and so does not check:
+  * whether the program puts the submodule on the path with genpath, which it
+    must not (INTEGRATING.md, step 2);
   * a method called on an OBJECT the package returned (`b =
     labclient.DB.connect(); b.subjects(f)`): the object's class is not known
-    from the text. What a backend's methods give is BackendContractTests' to
-    hold;
+    from the text;
   * options passed the old way, as `"Name", value` pairs, and the names in a
     struct handed to a method;
   * a class or member named in a string that is built at run time, and the
@@ -36,15 +43,16 @@ What it cannot see, and so does not check:
   * whether a value is of the type the method asks for.
 A method that takes `varargin` has its arguments left unchecked.
 
-Exit status: 0 when every reference fits, 1 when one does not (each is
-listed with its file and line), 2 for a wrong command line or a checkout that
-is not a folder. A checkout with no reference to the package at all is a
-warning, not an error: nothing of it was checked.
+Exit status: 0 when everything fits, 1 when something does not (each is
+listed with its file and line), 2 for a wrong command line or a folder that
+is not a git checkout. A checkout with no reference to the package at all is
+a warning, not an error.
 """
 import argparse
 import glob
 import os
 import re
+import subprocess
 import sys
 import tempfile
 
@@ -399,23 +407,119 @@ def _check_call(line, ref, signature, arguments):
     return problems
 
 
-def check_checkout(folder, package):
-    """(files with references, references, problems) of every .m file under FOLDER."""
-    files = 0
+def check_checkout(folder, package, files):
+    """(files with references, references, problems) of the tracked .m FILES of FOLDER."""
+    using = 0
     references = []
     problems = []
-    for root, dirs, names in os.walk(folder):
-        dirs[:] = sorted(d for d in dirs if d != ".git")
-        for name in sorted(names):
-            if not name.endswith(".m"):
-                continue
-            path = os.path.join(root, name)
-            refs, probs = check_file(path, package)
-            if refs:
-                files += 1
-            references += refs
-            problems += [(os.path.relpath(path, folder), line, ref, what) for line, ref, what in probs]
-    return files, references, problems
+    for name in files:
+        if not name.endswith(".m"):
+            continue
+        path = os.path.join(folder, name)
+        if not os.path.isfile(path):
+            continue            # deleted in the working tree
+        refs, probs = check_file(path, package)
+        if refs:
+            using += 1
+        references += refs
+        problems += [(name, line, ref, what) for line, ref, what in probs]
+    return using, references, problems
+
+
+# ---- the boundary -------------------------------------------------------------------------------
+
+CLIENT_PATH = "external/CarasLabDB-client"
+CLIENT_URL = re.compile(r"[/:]dstolz/CarasLabDB-client(?:\.git)?/?$", re.I)
+SERVER_URL = re.compile(r"[/:]CarasLabDB(?:\.git)?/?$", re.I)
+APP_URL = re.compile(r"[/:]CarasLabDB-app(?:\.git)?/?$", re.I)
+COPY = re.compile(r"(?:^|/)(?:\+labclient|@CarasLabDB|@CarasLabDBApp|caraslabdb)/[^/]+\.(?:m|py|R)$|(?:^|/)caraslabdb/R/[^/]+\.R$")
+SERVER_REPO = re.compile(r"dstolz/CarasLabDB(?![-\w])", re.I)
+SERVER_FOLDER = re.compile(r"(?:^|[\\/])CarasLabDB[\\/]?$", re.I)
+SERVER_VARIABLE = re.compile(r"\bCARASLABDB_DIR\b")
+LAB_SQL = re.compile(r"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|FROM|JOIN|SELECT)\s+lab\.[a-z_]+")   # upper case, as SQL is written
+QUOTED = re.compile(r"\"([^\"]*)\"|'([^']*)'")
+CODE = (".m", ".py", ".ps1", ".psm1", ".bat", ".cmd", ".sh", ".r", ".yml", ".yaml")
+
+
+def tracked_files(folder):
+    """The files git tracks in FOLDER, with / between folders, or None when it is no checkout's root."""
+    if not os.path.exists(os.path.join(folder, ".git")):
+        return None
+    # -s: a submodule is one entry of mode 160000, which is not a file of the program
+    done = subprocess.run(["git", "-C", folder, "ls-files", "-s", "-z"], stdout=subprocess.PIPE, check=False)
+    if done.returncode != 0:
+        return None
+    files = []
+    for entry in done.stdout.decode("utf-8", "replace").split("\0"):
+        if entry and not entry.startswith("160000"):
+            files.append(entry.split("\t", 1)[1])
+    return files
+
+
+def check_boundary(folder, files):
+    """What in FOLDER crosses the line between program, client and server: (file, line, what)."""
+    problems = check_submodules(os.path.join(folder, ".gitmodules"))
+    copies = set()
+    for name in files:
+        if COPY.search(name):
+            copies.add(os.path.dirname(name))
+        path = os.path.join(folder, name)
+        if name.lower().endswith(CODE) and os.path.isfile(path):
+            problems += [(name, line, what) for line, what in _crossings(path)]
+    for where in sorted(copies):
+        problems.append((where, 0, "a copy of the client: use the submodule %s" % CLIENT_PATH))
+    return problems
+
+
+def check_submodules(path):
+    """Problems of a .gitmodules file (none when there is no such file)."""
+    if not os.path.isfile(path):
+        return []
+    problems = []
+    modules = []            # [line, path, url]
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for number, raw in enumerate(fh, 1):
+            if raw.strip().startswith("["):
+                modules.append([number, "", ""])
+            found = re.match(r"\s*(path|url)\s*=\s*(.*?)\s*$", raw)
+            if found and modules:
+                modules[-1][1 if found.group(1) == "path" else 2] = found.group(2)
+    for number, where, url in modules:
+        if SERVER_URL.search(url):
+            problems.append((".gitmodules", number, "the server repository CarasLabDB is a submodule (%s): remove "
+                             "it; a program uses CarasLabDB-client" % where))
+        elif APP_URL.search(url):
+            problems.append((".gitmodules", number, "the desktop app CarasLabDB-app is a submodule (%s): remove it"
+                             % where))
+        elif CLIENT_URL.search(url) and where != CLIENT_PATH:
+            problems.append((".gitmodules", number, "the client is at %s: it belongs at %s" % (where, CLIENT_PATH)))
+    return problems
+
+
+def _crossings(path):
+    """(line, what) for each statement of a code file that reaches past the client."""
+    if path.endswith(".m"):
+        statements = read_statements(path)
+    else:
+        statements = []
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for number, raw in enumerate(fh, 1):
+                if not raw.lstrip().startswith(("#", "::", "REM ", "rem ")):
+                    statements.append((number, raw, [a or b for a, b in QUOTED.findall(raw)]))
+    found = []
+    for line, code, strings in statements:
+        text = code + " " + " ".join(strings)
+        if SERVER_VARIABLE.search(text):
+            found.append((line, "CARASLABDB_DIR: a program does not look for a checkout of the server repository"))
+        if SERVER_REPO.search(text):
+            found.append((line, "dstolz/CarasLabDB is the server repository: a program does not clone or install it"))
+        elif any(SERVER_FOLDER.search(s.strip()) for s in strings):
+            found.append((line, "a folder named CarasLabDB: a program does not look for the server repository"))
+        if any(LAB_SQL.search(s) for s in strings):
+            found.append((line, "SQL on schema lab: a program reads and records through the client"))
+        if path.endswith(".m") and re.search(r"(?<![\w.])postgresql\s*\(", code):
+            found.append((line, "a connection of its own (postgresql): a program connects through the client"))
+    return found
 
 
 # ---- command line -----------------------------------------------------------------------------
@@ -429,41 +533,44 @@ def _warn(text):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("checkouts", nargs="*", help="folders of the toolboxes that use the package")
-    parser.add_argument("--package", default=os.path.join(REPO, "+" + PACKAGE),
-                        help="the package folder (default: this repository's)")
+    parser.add_argument("checkouts", nargs="*", default=["."], help="root folders of programs (default: this one)")
+    parser.add_argument("--package", default=os.path.join(REPO, "matlab", "+" + PACKAGE),
+                        help="the package folder (default: the one beside this script)")
     parser.add_argument("--self-test", action="store_true", help="check this script against small made-up files")
     args = parser.parse_args(argv)
     if args.self_test:
         return self_test()
-    if not args.checkouts:
-        parser.print_usage(sys.stderr)
-        return 2
     if not os.path.isdir(args.package):
-        print("check_consumers: %s is not a folder" % args.package, file=sys.stderr)
+        print("check_integration: %s is not a folder" % args.package, file=sys.stderr)
         return 2
     package = read_package(args.package)
     failed = False
     for folder in args.checkouts:
-        if not os.path.isdir(folder):
-            print("check_consumers: %s is not a folder" % folder, file=sys.stderr)
+        files = tracked_files(folder)
+        if files is None:
+            print("check_integration: %s is not the root of a git checkout" % folder, file=sys.stderr)
             return 2
         name = os.path.basename(os.path.abspath(folder))
-        files, references, problems = check_checkout(folder, package)
-        print("%s: %d references to %d names of %s in %d files, %d problems"
-              % (name, len(references), len(set(references)), PACKAGE, files, len(problems)))
+        crossings = check_boundary(folder, files)
+        using, references, problems = check_checkout(folder, package, files)
+        print("%s: boundary: %d problems; %d references to %d names of %s in %d files, %d problems"
+              % (name, len(crossings), len(references), len(set(references)), PACKAGE, using, len(problems)))
         if not references:
-            _warn("%s has no reference to %s in its code: nothing of it was checked" % (name, PACKAGE))
+            _warn("%s has no reference to %s in its code: no call was checked" % (name, PACKAGE))
+        for path, line, what in crossings:
+            failed = True
+            print("  %s%s: %s" % (path, ":%d" % line if line else "", what))
         for path, line, ref, what in problems:
             failed = True
             print("  %s:%d: %s: %s" % (path, line, ref, what))
+    print("check_integration: " + ("FAILED" if failed else "OK"))
     return 1 if failed else 0
 
 
 # ---- the check, checked ------------------------------------------------------------------------
 
 SELF_TEST_CLASS = """classdef Thing
-    % labclient.Thing  made up, for check_consumers.py --self-test
+    % labclient.Thing  made up, for check_integration.py --self-test
     properties (Constant)
         Limit = 3   % a constant, with a comment that names labclient.Nothing
     end
@@ -514,7 +621,7 @@ end
 """
 
 SELF_TEST_FUNCTION = """function h = digest(file, opts)
-%digest  made up, for check_consumers.py --self-test
+%digest  made up, for check_integration.py --self-test
 arguments
     file (1,1) string
     opts.Text (1,1) logical = false
@@ -547,6 +654,55 @@ SELF_TEST_USES = [
     ('t = labclient.digest("f", Binary=true);', "no option Binary="),
     ("u = labclient.Thing.Changed;", "Changed is an event"),
 ]
+
+
+SELF_TEST_BOUNDARY = [
+    ("a.m", 'p = fullfile(root, "external", "CarasLabDB-client");', None),
+    ("a.m", "% put C:\\src\\CarasLabDB on the path", None),
+    ("a.m", 'p = fullfile(fileparts(root), "CarasLabDB");', "a folder named CarasLabDB"),
+    ("a.m", 'p = getenv("CARASLABDB_DIR");', "CARASLABDB_DIR"),
+    ("a.m", 'p = getenv("CARASLABDB_CLIENT_DIR");', None),
+    ("a.m", 'q = "SELECT * FROM lab.subject";', "SQL on schema lab"),
+    ("a.m", 't = "the labels come from lab.subject";', None),
+    ("a.m", 'c = postgresql("me", "pw");', "a connection of its own"),
+    ("a.m", 'm = "CarasLabDB is out of reach";', None),
+    ("w.yml", "      run: git clone https://github.com/dstolz/CarasLabDB ../CarasLabDB", "the server repository"),
+    ("w.yml", "      run: pip install ./external/CarasLabDB-client/python", None),
+    ("w.yml", "      # dstolz/CarasLabDB is not cloned", None),
+]
+SELF_TEST_MODULES = [
+    ("external/CarasLabDB", "git@github.com:dstolz/CarasLabDB.git", "server repository CarasLabDB is a submodule"),
+    ("external/db", "https://github.com/dstolz/CarasLabDB", "server repository CarasLabDB is a submodule"),
+    ("external/app", "https://github.com/dstolz/CarasLabDB-app.git", "desktop app"),
+    ("lib/client", "https://github.com/dstolz/CarasLabDB-client.git", "it belongs at"),
+    ("external/CarasLabDB-client", "https://github.com/dstolz/CarasLabDB-client.git", None),
+    ("external/stimgen", "https://github.com/dstolz/stimgen", None),
+]
+
+
+def self_test_boundary(top):
+    """What the boundary check gets wrong on made-up files, as sentences."""
+    failures = []
+    for name, code, expected in SELF_TEST_BOUNDARY:
+        path = os.path.join(top, name)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(code + "\n")
+        said = [what for _, what in _crossings(path)]
+        if (expected is None and said) or (expected is not None and not any(expected in s for s in said)):
+            failures.append("%s\n    should say %s, but said: %s" % (code, expected or "nothing", said))
+    for where, url, expected in SELF_TEST_MODULES:
+        path = os.path.join(top, "modules")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write('[submodule "x"]\n\tpath = %s\n\turl = %s\n' % (where, url))
+        said = [what for _, _, what in check_submodules(path)]
+        if (expected is None and said) or (expected is not None and not any(expected in s for s in said)):
+            failures.append("%s\n    should say %s, but said: %s" % (url, expected or "nothing", said))
+    for path, is_copy in (("lib/+labclient/DB.m", True), ("@CarasLabDB/CarasLabDB.m", True),
+                          ("src/caraslabdb/client.py", True), ("r/caraslabdb/R/client.R", True),
+                          ("+celldb/available.m", False), ("docs/caraslabdb.md", False)):
+        if bool(COPY.search(path)) != is_copy:
+            failures.append("%s: %s a copy of the client" % (path, "is" if is_copy else "is not"))
+    return failures
 
 
 def self_test():
@@ -583,11 +739,13 @@ def self_test():
             fh.write("function blockcomment()\n%{\nlabclient.Missing.make();\n%}\nx = 1;\nend\n")
         if check_file(block, package)[1]:
             failures.append("a reference inside a %{ %} comment was judged")
+        failures += self_test_boundary(top)
     for text in failures:
         print("self-test FAILED: " + text)
     if failures:
         return 1
-    print("check_consumers self-test: %d made-up uses judged as they should be" % len(SELF_TEST_USES))
+    print("check_integration self-test: %d made-up uses judged as they should be"
+          % (len(SELF_TEST_USES) + len(SELF_TEST_BOUNDARY) + len(SELF_TEST_MODULES)))
     return 0
 
 

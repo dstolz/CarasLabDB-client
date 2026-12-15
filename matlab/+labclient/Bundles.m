@@ -1,16 +1,18 @@
 classdef Bundles
-    % labclient.Bundles  What a toolbox records for the lab database, as files: building, sealing, reading.
+    % labclient.Bundles  What a program records for the lab database, as files: building, sealing, reading.
     %   A bundle is one record waiting in the outbox (labclient.Outbox) to be sent
     %   to the lab database: an event (an analysis step that wrote files, a
     %   recording, a behavior session, a weighing, ...) with the files it
     %   read and the files it wrote. It is a JSON file in the format
-    %   caraslabdb-bundle/1, which this class defines
-    %   (tests/matlab/testdata/bundle_event_v1.json is a complete example;
-    %   the members added since the first records are optional, so the
-    %   format stays /1):
+    %   caraslabdb-bundle/2, which this class defines
+    %   (tests/matlab/testdata/bundle_event_v2.json is a complete example):
     %
-    %     format       "caraslabdb-bundle/1"
-    %     bundle_id    the event's id (a uuid the toolbox minted)
+    %     format       "caraslabdb-bundle/2"
+    %     tool         the program that recorded it: a name matching
+    %                  ^[a-z][a-z0-9_]*$, the one it registers with
+    %                  labclient.Sync.registerTool; the record waits in that
+    %                  program's own outbox (labclient.Outbox)
+    %     bundle_id    the event's id (a uuid the program minted)
     %     type         "event"; "edges" (inputs of an event already sent,
     %                  whose files were not in the database yet); or "files"
     %                  (copies of files an event produced, and what became of
@@ -21,8 +23,8 @@ classdef Bundles
     %     digest       SHA-256 of the record's canonical JSON text; "" until
     %                  every output's SHA-256 is known (sealed)
     %     record       dataset (name, folder, session_id, subject_folder_id,
-    %                  recording_start, tool), subject_id (the subject of an event
-    %                  with no dataset; omitted when ""), event, inputs, outputs
+    %                  recording_start), subject_id (the subject of an event
+    %                  with no dataset), event, inputs, outputs
     %                  ("edges": event_id,
     %                  inputs; "files": event_id, artifacts, dispositions)
     %
@@ -32,7 +34,7 @@ classdef Bundles
     %   encoded again.
     %   Times are text with their zone offset and microseconds (timeText).
     %
-    %     b = labclient.Bundles.event(Name=Value)     % build a bundle
+    %     b = labclient.Bundles.event(Tool=, Name=Value)   % build a bundle (also edges, files)
     %     it = labclient.Bundles.item(path, Role=, Kind=, ...)   % an input or output file
     %     b = labclient.Bundles.seal(b)               % the digest, once complete
     %     p = labclient.Bundles.problems(b)           % what the database would refuse in it (none: "")
@@ -44,12 +46,12 @@ classdef Bundles
     %   See also labclient.Outbox, labclient.Sync, labclient.Hasher.
 
     properties (Constant)
-        Format = "caraslabdb-bundle/1"
+        Format = "caraslabdb-bundle/2"
+        ToolPattern = "^[a-z][a-z0-9_]*$"   % what a tool's name must match (it is a folder name)
         TimeFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSSSSxxx"
         MtimeFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSxxx"
         ItemFields = ["artifact_id" "path" "root" "rel" "bytes" "mtime" "sha256" "role" ...
             "format" "kind" "replaces" "attributes_json"]
-        Untagged = "(untagged)"   % what toolOf gives for a dataset record that names no tool; never a tool's name
         JsonDetail = ["parameters" "environment" "hardware_config"]   % detail columns that hold JSON: carried as text, as <name>_json
         Statuses = ["running" "succeeded" "failed"] % what an analysis event's status may be
     end
@@ -162,9 +164,12 @@ classdef Bundles
 
         function b = event(opts)
             %event  A bundle for one event (see the class help for the members).
-            %   B = labclient.Bundles.event(EventId=, EventType=, OccurredAt=,
+            %   B = labclient.Bundles.event(Tool=, EventId=, EventType=, OccurredAt=,
             %   Detail=, Attributes=, Notes=, Performer=, Dataset=, SubjectId=,
             %   Inputs=, Outputs=, CapturedAt=, CapturedBy=, After=).
+            %   Tool (required) is the name the program registers with
+            %   labclient.Sync.registerTool: it matches ^[a-z][a-z0-9_]*$
+            %   (labclient:Bundles:BadTool otherwise).
             %   EventType is "analysis", "recording", "behavior" or
             %   "husbandry"; OccurredAt text from timeText; Detail a struct of
             %   the type's detail columns (husbandry: measure, weight_g,
@@ -176,8 +181,8 @@ classdef Bundles
             %   before it is sent, which would change it (a null, a list of
             %   one).
             %
-            %   Dataset (noDataset, the default, or a struct with a folder
-            %   and a tool, for a record about a dataset folder) and
+            %   Dataset (noDataset, the default, or a struct with a folder,
+            %   for a record about a dataset folder) and
             %   SubjectId are two ways to say whom the event is about. With
             %   a Dataset folder the dataset's session decides (SubjectId
             %   must then be ""). With none, SubjectId names the subject
@@ -186,6 +191,7 @@ classdef Bundles
             %   database does not have holds it (labclient.Sync.subjectHolds).
             %   Only an analysis event may name nobody.
             arguments
+                opts.Tool (1,1) string
                 opts.EventId (1,1) string
                 opts.EventType (1,1) string {mustBeMember(opts.EventType, ["analysis" "recording" "behavior" "husbandry"])}
                 opts.OccurredAt (1,1) string
@@ -201,6 +207,7 @@ classdef Bundles
                 opts.CapturedBy (1,1) struct = labclient.Bundles.capturedBy()
                 opts.After (1,:) string = string.empty(1, 0)
             end
+            opts.Tool = labclient.Bundles.toolGiven(opts);
             opts.SubjectId = strtrim(opts.SubjectId);
             if string(opts.Dataset.folder) ~= "" && opts.SubjectId ~= ""
                 error("labclient:Bundles:SubjectAndDataset", ...
@@ -223,21 +230,24 @@ classdef Bundles
             rec = struct("dataset", labclient.Bundles.dataset(opts.Dataset), "subject_id", opts.SubjectId, ...
                 "event", ev, "inputs", labclient.Bundles.items(opts.Inputs), ...
                 "outputs", labclient.Bundles.items(opts.Outputs));
-            b = struct("format", labclient.Bundles.Format, "bundle_id", opts.EventId, "type", "event", ...
+            b = struct("format", labclient.Bundles.Format, "tool", opts.Tool, "bundle_id", opts.EventId, "type", "event", ...
                 "captured_at", opts.CapturedAt, "captured_by", opts.CapturedBy, ...
                 "after", opts.After, "digest", "", "record", rec);
         end
 
         function b = edges(opts)
             %edges  A bundle of input edges to add to event EventId once their files are in the database.
+            %   B = labclient.Bundles.edges(Tool=, EventId=, Inputs=, After=, CapturedBy=).
             arguments
+                opts.Tool (1,1) string
                 opts.EventId (1,1) string
                 opts.Inputs struct
                 opts.After (1,:) string = string.empty(1, 0)
                 opts.CapturedBy (1,1) struct = labclient.Bundles.capturedBy()
             end
+            opts.Tool = labclient.Bundles.toolGiven(opts);
             rec = struct("event_id", opts.EventId, "inputs", labclient.Bundles.items(opts.Inputs));
-            b = struct("format", labclient.Bundles.Format, "bundle_id", labclient.Bundles.newId(), "type", "edges", ...
+            b = struct("format", labclient.Bundles.Format, "tool", opts.Tool, "bundle_id", labclient.Bundles.newId(), "type", "edges", ...
                 "captured_at", labclient.Bundles.now(), "captured_by", opts.CapturedBy, ...
                 "after", opts.After, "digest", "", "record", rec);
             b = labclient.Bundles.seal(b);
@@ -245,7 +255,7 @@ classdef Bundles
 
         function b = files(opts)
             %files  A bundle of files of an event already recorded (or about to be): new files and what became of old ones.
-            %   B = labclient.Bundles.files(EventId=E, Artifacts=items,
+            %   B = labclient.Bundles.files(Tool=, EventId=E, Artifacts=items,
             %   Dispositions=, Attributes=, After=, CapturedBy=). Outputs= is
             %   the same list as Artifacts= (use either).
             %
@@ -279,6 +289,7 @@ classdef Bundles
             %   It is sealed when every file's SHA-256 is known (the hasher
             %   takes it, as for an event).
             arguments
+                opts.Tool (1,1) string
                 opts.EventId (1,1) string
                 opts.Artifacts struct = labclient.Bundles.noItems()
                 opts.Outputs struct = labclient.Bundles.noItems()
@@ -287,6 +298,7 @@ classdef Bundles
                 opts.After (1,:) string = string.empty(1, 0)
                 opts.CapturedBy (1,1) struct = labclient.Bundles.capturedBy()
             end
+            opts.Tool = labclient.Bundles.toolGiven(opts);
             files = labclient.Bundles.items(opts.Artifacts);
             if ~isempty(opts.Outputs)
                 files = [files, labclient.Bundles.items(opts.Outputs)];
@@ -294,7 +306,7 @@ classdef Bundles
             rec = struct("event_id", opts.EventId, "attributes_json", string(jsonencode(opts.Attributes)), ...
                 "outputs", labclient.Bundles.items(files), ...
                 "dispositions", labclient.Bundles.dispositionRows(opts.Dispositions));
-            b = struct("format", labclient.Bundles.Format, "bundle_id", labclient.Bundles.newId(), "type", "files", ...
+            b = struct("format", labclient.Bundles.Format, "tool", opts.Tool, "bundle_id", labclient.Bundles.newId(), "type", "files", ...
                 "captured_at", labclient.Bundles.now(), "captured_by", opts.CapturedBy, ...
                 "after", opts.After, "digest", "", "record", rec);
             b = labclient.Bundles.seal(b);
@@ -329,14 +341,11 @@ classdef Bundles
         function d = noDataset()
             %noDataset  The dataset block of a record about no dataset.
             %   name, folder, session_id, subject_folder_id, recording_start
-            %   as the toolbox that owns the dataset knows them, and TOOL: the
-            %   name that toolbox registered with labclient.Sync.registerTool
-            %   ("" for a record of no dataset). A record with a folder
-            %   names its tool: one that names none (written before records
-            %   named their tool) is sent only by the tool registered with
-            %   TakesUntagged=true (see toolOf).
+            %   as the program that owns the dataset knows them. A record
+            %   with a folder is sent through the hooks its tool registered
+            %   (labclient.Sync.registerTool).
             d = struct("name", "", "folder", "", "session_id", "", "subject_folder_id", "", ...
-                "recording_start", "", "tool", "");
+                "recording_start", "");
         end
 
         function d = dataset(d)
@@ -349,20 +358,26 @@ classdef Bundles
         end
 
         function tool = toolOf(b)
-            %toolOf  The tool whose hooks sending bundle B needs: "" for a record of no dataset folder.
-            %   A record of a dataset folder gives the tool it names
-            %   (dataset.tool). One that names none gives
-            %   labclient.Bundles.Untagged: no tool is assumed for it, and
-            %   labclient.Sync sends it only through the tool that registered
-            %   with TakesUntagged=true.
-            tool = "";
-            if ~isstruct(b) || ~isfield(b, "record") || ~isfield(b.record, "dataset"); return; end
-            d = b.record.dataset;
-            if ~isfield(d, "folder") || strlength(string(d.folder)) == 0; return; end
-            if isfield(d, "tool") && strlength(string(d.tool)) > 0
-                tool = string(d.tool);
-            else
-                tool = labclient.Bundles.Untagged;
+            %toolOf  The tool bundle B belongs to: its top-level member tool.
+            tool = string(b.tool);
+        end
+
+        function tool = toolGiven(opts)
+            %toolGiven  The Tool= of a builder's options, checked: required, and a tool's name.
+            if ~isfield(opts, "Tool")
+                error("labclient:Bundles:BadTool", ...
+                    "Tool= is required: the name this program registers with labclient.Sync.registerTool.");
+            end
+            tool = string(opts.Tool);
+            labclient.Bundles.checkTool(tool);
+        end
+
+        function checkTool(name)
+            %checkTool  Error labclient:Bundles:BadTool unless NAME is a tool's name (^[a-z][a-z0-9_]*$).
+            name = string(name);
+            if ~isscalar(name) || ismissing(name) || isempty(regexp(char(name), labclient.Bundles.ToolPattern, "once"))
+                error("labclient:Bundles:BadTool", ...
+                    "'%s' is not a tool's name: it starts with a lower-case letter and has only a-z, 0-9 and _.", name);
             end
         end
 
@@ -586,17 +601,20 @@ classdef Bundles
 
         function b = decode(txt)
             %decode  A bundle from its JSON text, every list as a struct array with every field.
-            %   labclient:Bundles:Format when TXT is not a caraslabdb-bundle/1 bundle.
+            %   labclient:Bundles:Format when TXT is not a caraslabdb-bundle/2 bundle
+            %   (a record of another format is not read, and the outbox leaves it as it is).
             try
                 b = jsondecode(char(txt));
             catch ME
                 error("labclient:Bundles:Format", "Not a bundle: %s", ME.message);
             end
             if ~isstruct(b) || ~isfield(b, "format") || string(b.format) ~= labclient.Bundles.Format ...
-                    || ~isfield(b, "record") || ~isfield(b, "bundle_id")
+                    || ~isfield(b, "record") || ~isfield(b, "bundle_id") || ~isfield(b, "tool")
                 error("labclient:Bundles:Format", "Not a %s bundle.", labclient.Bundles.Format);
             end
             b.format = string(b.format);
+            b.tool = string(b.tool);
+            labclient.Bundles.checkTool(b.tool);
             b.bundle_id = string(b.bundle_id);
             b.type = string(b.type);
             b.captured_at = string(b.captured_at);
@@ -620,11 +638,8 @@ classdef Bundles
                 return
             end
             r.dataset = labclient.Bundles.dataset(labclient.Bundles.strings(r.dataset));
-            if isfield(r, "subject_id") && ~isempty(r.subject_id)
-                r.subject_id = string(r.subject_id);
-            else
-                r.subject_id = "";   % a record written before records could name their subject
-            end
+            if isempty(r.subject_id); r.subject_id = ""; end
+            r.subject_id = string(r.subject_id);
             ev = r.event;
             for f = ["event_id" "event_type" "occurred_at" "notes" "attributes_json"]
                 ev.(f) = string(ev.(f));
@@ -742,14 +757,6 @@ classdef Bundles
         function r = canonicalRecord(rec)
             %canonicalRecord  REC with its lists as cells, so a list of one is still a JSON list.
             r = rec;
-            % optional members left out while empty, so a record written before they existed
-            % (and its digest) reads and writes back exactly as it was
-            if isfield(r, "dataset") && isfield(r.dataset, "tool") && strlength(string(r.dataset.tool)) == 0
-                r.dataset = rmfield(r.dataset, "tool");
-            end
-            if isfield(r, "subject_id") && strlength(string(r.subject_id)) == 0
-                r = rmfield(r, "subject_id");
-            end
             if isfield(rec, "inputs"); r.inputs = labclient.Bundles.itemCells(rec.inputs); end
             if isfield(rec, "outputs"); r.outputs = labclient.Bundles.itemCells(rec.outputs); end
             if isfield(rec, "dispositions"); r.dispositions = num2cell(labclient.Bundles.dispositionRows(rec.dispositions)); end

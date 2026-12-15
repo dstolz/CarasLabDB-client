@@ -1,8 +1,8 @@
 # Python and R Clients — the MATLAB Class's Interface in Two More Languages
 
 The lab database can be read and written from Python and from R with the
-same methods the MATLAB class [`@CarasLabDB`](../@CarasLabDB/CarasLabDB.m)
-has. Both clients are in this repository:
+same methods the MATLAB class [`@CarasLabDB`](../matlab/@CarasLabDB/CarasLabDB.m)
+has. Both clients are in this repository (`CarasLabDB-client`, the client side of [docs/architecture.md](architecture.md)); the schema and the server are in [CarasLabDB](https://github.com/dstolz/CarasLabDB):
 
 | Client | Where | Class | Driver |
 |---|---|---|---|
@@ -13,23 +13,23 @@ They are clients of the same schema and nothing more: no table, function or
 privilege was added for them. Each one sends the SQL the MATLAB class sends
 and writes through the same paths — `lab.fn_tag`, `lab.fn_set_variable`,
 `lab.fn_retract`, a superseding row for a correction — so the rules in
-[overview.md](overview.md) and [database-design.md](database-design.md) apply
+[overview.md](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/overview.md) and [database-design.md](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/database-design.md) of the server repository apply
 to all three alike, and a row written from one is read by the others.
 
-What is **not** here: the GUI ([`@CarasLabDBApp`](../@CarasLabDBApp/)), the
-offline outbox of the MATLAB toolboxes ([`+labclient`](../+labclient/)) and
-form entry ([forms.md](forms.md): the browser tool writes observations). An
+What is **not** here: the GUI (`@CarasLabDBApp`, in the `CarasLabDB-app` repository), the
+offline outbox of the MATLAB programs ([`+labclient`](../matlab/+labclient/)) and
+form entry ([forms.md](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/forms.md): the browser tool writes observations). An
 observation event can be read and corrected from every client.
 
 ---
 
 ## 1. Install
 
-**Python.** From a checkout of the repository, or straight from GitHub:
+**Python.** From a checkout of this repository, or straight from GitHub:
 
 ```sh
 pip install -e python                 # from the repository root; add "[pandas]" for data frames
-pip install "caraslabdb @ git+https://github.com/dstolz/CarasLabDB.git#subdirectory=python"
+pip install "caraslabdb @ git+https://github.com/dstolz/CarasLabDB-client.git#subdirectory=python"
 ```
 
 It needs `psycopg` 3 (installed with it). `pandas` is optional and only used
@@ -39,15 +39,33 @@ by `Rows.to_frame()`.
 
 ```r
 install.packages("r/caraslabdb", repos = NULL, type = "source")   # from the repository root
-remotes::install_github("dstolz/CarasLabDB", subdir = "r/caraslabdb")
+remotes::install_github("dstolz/CarasLabDB-client", subdir = "r/caraslabdb")
 ```
 
 It needs the packages `DBI`, `RPostgres`, `R6`, `jsonlite` and `digest`.
 
+**From a program that holds this repository as a submodule.** A program pins
+the client at `external/CarasLabDB-client` (see
+[architecture.md](architecture.md) section 1 and `INTEGRATING.md`). The Python
+and R packages are then installed from that folder, so the program runs the
+version it pinned:
+
+```sh
+pip install ./external/CarasLabDB-client/python
+```
+
+```r
+install.packages("external/CarasLabDB-client/r/caraslabdb", repos = NULL, type = "source")
+```
+
+A Python program lists `caraslabdb` as installed from that path in its own
+environment file; an R program does the same in its own setup script. Neither
+puts `external/CarasLabDB-client` on a search path or copies the packages.
+
 ## 2. Connect
 
 Every lab member connects with a login of their own (a member of `lab_rw`;
-see [deployment-windows.md](deployment-windows.md)), exactly as from MATLAB.
+see [deployment-windows.md](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/deployment-windows.md)), exactly as from MATLAB.
 A login in `lab_ro` can use every `get_*` method and nothing that writes.
 
 | | MATLAB | Python | R |
@@ -291,12 +309,19 @@ These are the MATLAB class's workflows, unchanged:
 - `retract_event` / `retract_artifact` need a reason and go through
   `lab.fn_retract`.
 - `record_event` writes an event, its inputs and its output files once,
-  keyed by an id and a digest the caller mints; sending it again is
-  `"existing"` (and says again what the first send left out:
-  `skipped_inputs`, `skipped_replaces`), another record under the id is
-  `idConflict`. An output already registered with the same bytes at the same
-  path keeps the file's active row; one whose rows are all withdrawn is
-  refused (`fileWithdrawn`). Paths are compared as the database writes them
+  keyed by an id and a digest the caller mints. It checks its arguments and
+  makes one call of the server function `lab.fn_record_event`
+  ([architecture.md](architecture.md) section 5), which holds the rules: the
+  record travels as one JSON text with every number's digits (a `Decimal`, a
+  large integer, a bit64 `integer64`) and `JsonText` / `json_text` as
+  written. Sending it again is `"existing"` (and says again what the first
+  send left out: `skipped_inputs`, `skipped_replaces`); another record under
+  the id is `idConflict` (SQLSTATE `CLB01`), a record the database finds not
+  valid `invalidValue` (`CLB02`, the database's reasons in the message). An
+  output already registered with the same bytes at the same path keeps the
+  file's active row; one whose rows are all withdrawn is refused
+  (`fileWithdrawn`, `CLB04`). Any other database error reaches the caller
+  unwrapped. Paths are compared as the database writes them
   (`lab.fn_normalized_path`), here and in `record_artifact_move` and the
   `relative_path` filter of `get_artifacts` / `get_sessions`.
 - `record_artifact_move`, `add_artifact_disposition`,
@@ -356,12 +381,12 @@ class documents as a limit of its own guard.
   arguments, defaults and constructor options (no database).
 - `python/tests/` — pytest. `test_values.py` needs no database;
   `test_client.py` runs every method against a scratch database named by
-  `CARASLABDB_TEST_DB` (with `schema.sql` and `grants.sql` applied, as a
+  `CARASLABDB_TEST_DB` (with the server repository's `schema.sql` and `grants.sql` applied, as a
   superuser: one test creates a throw-away login in `lab_rw`):
 
   ```sh
   createdb lab_pyclient
-  psql -X -q -v ON_ERROR_STOP=1 -d lab_pyclient -f design_docs/schema.sql -f design_docs/grants.sql
+  psql -X -q -v ON_ERROR_STOP=1 -d lab_pyclient -f "$CARASLABDB_SERVER_DIR/design_docs/schema.sql" -f "$CARASLABDB_SERVER_DIR/design_docs/grants.sql"
   CARASLABDB_TEST_DB=lab_pyclient python -m pytest python/tests
   ```
 - `r/caraslabdb/tests/` — testthat, the same split and the same
@@ -369,10 +394,12 @@ class documents as a limit of its own guard.
 
   ```sh
   createdb lab_rclient
-  psql -X -q -v ON_ERROR_STOP=1 -d lab_rclient -f design_docs/schema.sql -f design_docs/grants.sql
+  psql -X -q -v ON_ERROR_STOP=1 -d lab_rclient -f "$CARASLABDB_SERVER_DIR/design_docs/schema.sql" -f "$CARASLABDB_SERVER_DIR/design_docs/grants.sql"
   R CMD INSTALL r/caraslabdb
   CARASLABDB_TEST_DB=lab_rclient Rscript tests/run_r_client_tests.R
   ```
+
+`CARASLABDB_SERVER_DIR` names a checkout of the server repository ([CarasLabDB](https://github.com/dstolz/CarasLabDB)); the default is a folder `CarasLabDB` beside this repository. The two SQL files are a test input only: nothing that ships reads them.
 
 CI (`.github/workflows/tests.yml`) runs the Python tests on PostgreSQL 14 to
 17 and the R tests with RPostgres on PostgreSQL 16, on Linux. The tests

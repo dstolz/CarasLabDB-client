@@ -1,12 +1,15 @@
 """Fixtures for the tests that need a database.
 
 They are skipped unless CARASLABDB_TEST_DB names a scratch database that
-already has design_docs/schema.sql and design_docs/grants.sql applied; the
+already has the server repository's design_docs/schema.sql and
+design_docs/grants.sql applied (CARASLABDB_SERVER_DIR names that checkout;
+default: a folder CarasLabDB beside this repository); the
 rest of the connection comes from the PG* environment, as for the MCP
 server's tests:
 
     createdb lab_pyclient
-    psql -X -q -v ON_ERROR_STOP=1 -d lab_pyclient -f design_docs/schema.sql -f design_docs/grants.sql
+    psql -X -q -v ON_ERROR_STOP=1 -d lab_pyclient -f $CARASLABDB_SERVER_DIR/design_docs/schema.sql
+        -f $CARASLABDB_SERVER_DIR/design_docs/grants.sql
     CARASLABDB_TEST_DB=lab_pyclient python -m pytest python/tests
 
 The tests commit what they write (each makes its own person, storage root,
