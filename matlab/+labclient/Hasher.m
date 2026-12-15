@@ -6,7 +6,8 @@ classdef Hasher
     %   step that wrote it never waits minutes for it to be hashed:
     %   PowerShell (.NET's SHA-256) on Windows, shasum -a 256 on macOS,
     %   sha256sum on Linux. The job writes its result to a temporary name and
-    %   renames it into place, in the outbox's "hashing" folder, so a job
+    %   renames it into place, in the tool's "hashing" folder (tools/<tool>/hashing
+    %   in labclient.DB.folder(); each program has its own), so a job
     %   that was stopped leaves no half result and MATLAB can close while it
     %   runs.
     %
@@ -16,9 +17,9 @@ classdef Hasher
     %   bundle is held (labclient.Outbox) with the reason, for a person to look at.
     %
     %     [h, why] = labclient.Hasher.hashNow(item)  % in MATLAB, when the snapshot still holds
-    %     job = labclient.Hasher.start(item, key)    % out of process
+    %     job = labclient.Hasher.start(item, key, tool)   % out of process
     %     [h, state] = labclient.Hasher.poll(job)    % "running" | "done" | "lost" | "failed"
-    %     n = labclient.Hasher.work(Budget=seconds)  % every pending bundle: hash, collect, seal
+    %     n = labclient.Hasher.work(Budget=seconds)  % every pending bundle of the registered tools: hash, collect, seal
     %
     %   See also labclient.fileSha256, labclient.Outbox, labclient.Bundles, labclient.Sync.
 
@@ -57,13 +58,13 @@ classdef Hasher
             end
         end
 
-        function job = start(it, key)
-            %start  Hash item IT's file in a separate process; KEY names the job (bundle id and output number).
+        function job = start(it, key, tool)
+            %start  Hash item IT's file in a separate process; KEY names the job (bundle id and output number) of TOOL.
             %   Each start has a token of its own in the names of its files
             %   (KEY.TOKEN.sha256): a process of an earlier start of KEY (a
             %   capture replaced since, its job cleared while the process
             %   still ran) writes a result this job never reads.
-            folder = labclient.Hasher.folder();
+            folder = labclient.Hasher.folder(tool);
             token = string(strrep(labclient.Bundles.newId(), "-", ""));
             out = string(fullfile(folder, key + "." + token + ".sha256"));
             tmp = string(fullfile(folder, key + "." + token + ".partial"));
@@ -131,12 +132,12 @@ classdef Hasher
             T = labclient.Outbox.list(State="pending");
             for r = 1:height(T)
                 if T.sealed(r); continue; end
-                b = labclient.Outbox.read(T.id(r));
+                b = labclient.Outbox.read(T.id(r), Tool=T.tool(r));
                 if isempty(b); continue; end
                 [b, why, changedAny] = labclient.Hasher.fill(b, limit, t0, opts.Budget);
                 if why ~= ""
                     try
-                        labclient.Outbox.move(b.bundle_id, "held", Reason=why);
+                        labclient.Outbox.move(b.bundle_id, "held", Reason=why, Tool=b.tool);
                     catch
                         % replaced or taken by another MATLAB meanwhile: its new capture is looked at next time
                     end
@@ -148,17 +149,17 @@ classdef Hasher
                 end
                 if labclient.Bundles.isSealed(b)
                     n = n + 1;
-                    labclient.Hasher.clearJobs(b.bundle_id);
+                    labclient.Hasher.clearJobs(b.bundle_id, b.tool);
                 end
                 if toc(t0) > opts.Budget; break; end
             end
         end
 
-        function clearJobs(id)
-            %clearJobs  Delete the out-of-process hash jobs (and their results) of bundle ID.
+        function clearJobs(id, tool)
+            %clearJobs  Delete the out-of-process hash jobs (and their results) of bundle ID of TOOL.
             %   A bundle replaced by a newer version (labclient.Outbox.put)
             %   must not inherit the hashes of the files it replaced.
-            d = dir(fullfile(labclient.Hasher.folder(), string(id) + "_*"));
+            d = dir(fullfile(labclient.Hasher.folder(tool), string(id) + "_*"));
             for k = 1:numel(d)
                 delete(fullfile(d(k).folder, d(k).name));
             end
@@ -173,7 +174,7 @@ classdef Hasher
             for k = 1:numel(o)
                 if strlength(o(k).sha256) == 64; continue; end
                 key = b.bundle_id + "_" + k;
-                jobFile = fullfile(labclient.Hasher.folder(), key + ".job.json");
+                jobFile = fullfile(labclient.Hasher.folder(b.tool), key + ".job.json");
                 if isfile(jobFile)
                     job = readJsonFile(jobFile, ErrorOnFail=false);
                     if ~isstruct(job)
@@ -183,14 +184,14 @@ classdef Hasher
                     if string(job.path) ~= o(k).path || double(job.bytes) ~= o(k).bytes || string(job.mtime) ~= o(k).mtime
                         % a job of a file this output is not (the bundle was replaced by a newer
                         % version of the record): its result is not this file's
-                        for f = reshape(dir(fullfile(labclient.Hasher.folder(), key + ".*")), 1, [])
+                        for f = reshape(dir(fullfile(labclient.Hasher.folder(b.tool), key + ".*")), 1, [])
                             delete(fullfile(f.folder, f.name));
                         end
                         continue
                     end
                     job.out = string(job.out); job.key = string(job.key);
                     job.started_at = string(job.started_at);
-                    labclient.Hasher.dropOtherResults(key, job.out);   % a replaced capture's process may have written one
+                    labclient.Hasher.dropOtherResults(b.tool, key, job.out);   % a replaced capture's process may have written one
                     [h, state] = labclient.Hasher.poll(job);
                     switch state
                         case "done"
@@ -221,7 +222,7 @@ classdef Hasher
                     changedAny = true;
                 elseif o(k).bytes > limit
                     try
-                        labclient.Hasher.start(o(k), key);
+                        labclient.Hasher.start(o(k), key, b.tool);
                     catch ME
                         warning("labclient:Hasher:Start", "Could not start hashing %s: %s", o(k).path, ME.message);
                     end
@@ -230,13 +231,13 @@ classdef Hasher
             b.record.outputs = o;
         end
 
-        function dropOtherResults(key, out)
+        function dropOtherResults(tool, key, out)
             %dropOtherResults  Delete the results of job KEY written by another start than the one writing OUT.
             %   Never read (each start reads only its own, by its token), and
             %   cleaned up here; clearJobs deletes the rest with the job.
             [~, nm, ext] = fileparts(string(out));
             mine = nm + ext;
-            d = dir(fullfile(labclient.Hasher.folder(), key + ".*.sha256"));
+            d = dir(fullfile(labclient.Hasher.folder(tool), key + ".*.sha256"));
             for k = 1:numel(d)
                 if string(d(k).name) == mine; continue; end
                 try
@@ -246,9 +247,10 @@ classdef Hasher
             end
         end
 
-        function d = folder()
-            %folder  Where the out-of-process jobs keep their files.
-            d = string(fullfile(labclient.DB.folder(), "hashing"));
+        function d = folder(tool)
+            %folder  Where the out-of-process jobs of TOOL keep their files (tools/<tool>/hashing).
+            labclient.Bundles.checkTool(tool);
+            d = string(fullfile(labclient.DB.folder(), "tools", tool, "hashing"));
             if ~isfolder(d); mkdir(d); end
         end
 

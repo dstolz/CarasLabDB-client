@@ -2,10 +2,11 @@
 % Demonstrates connecting to the lab metadata database and exercising the
 % main insert / retrieve / supersede paths. This is a script for reading and
 % adapting, not an automated test — it assumes a reachable database whose
-% schema was created from design_docs/schema.sql.
+% schema was created from design_docs/schema.sql of the server repository
+% (https://github.com/dstolz/CarasLabDB).
 %
-% Put the parent of the @CarasLabDB folder on your path:
-%     addpath("C:\src\CarasLabDB");
+% Put this client on the MATLAB path with useLabClient (never genpath):
+%     addpath("C:\src\CarasLabDB-client");  useLabClient(10);
 
 %% Connect (native postgresql interface; requires Database Toolbox)
 % Connect with your own login: each lab member has one, IN ROLE lab_rw

@@ -9,7 +9,7 @@ classdef CarasBackend < labclient.Backend
     %   See also labclient.Backend, labclient.DB.
 
     properties (Constant)
-        % The CarasLabDB method this package needs: a CarasLabDB checkout
+        % The CarasLabDB method this package needs: a copy of CarasLabDB-client
         % without it is too old.
         RequiredMethod = "recordEvent"
     end
@@ -359,7 +359,7 @@ classdef CarasBackend < labclient.Backend
         function m = missingClassMessage()
             %missingClassMessage  What the lamp says when the CarasLabDB class cannot be used.
             m = "The CarasLabDB class is not on the MATLAB path, or it is too old (it has no " + ...
-                labclient.CarasBackend.RequiredMethod + "): add a current CarasLabDB checkout to the path.";
+                labclient.CarasBackend.RequiredMethod + "): use a current copy of CarasLabDB-client (the submodule external/CarasLabDB-client; see useLabClient).";
         end
     end
 

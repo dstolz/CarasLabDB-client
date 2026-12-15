@@ -2,7 +2,7 @@ classdef CarasLabDB < handle
 %CARASLABDB Interface to the Caras Lab lab metadata PostgreSQL database.
 %
 %   CarasLabDB is a thin, opinionated MATLAB wrapper over the append-only
-%   lab schema defined in design_docs/schema.sql. It connects with the
+%   lab schema defined in the server repository (https://github.com/dstolz/CarasLabDB, design_docs/schema.sql). It connects with the
 %   native Database Toolbox POSTGRESQL interface (no ODBC DSN or JDBC .jar
 %   configuration required) and exposes typed helpers for inserting and
 %   retrieving every table in the schema, including the class-table
@@ -495,7 +495,7 @@ classdef CarasLabDB < handle
 
         function code = addEventType(obj, opts)
             %ADDEVENTTYPE Insert an event_type vocabulary row; returns code.
-            %   For the schema owner only: design_docs/grants.sql withholds
+            %   For the schema owner only: the server repository's design_docs/grants.sql withholds
             %   INSERT on lab.event_type from lab_rw, because every event
             %   type is one of the schema's detail tables and a new one
             %   arrives with a migration, not at run time.
@@ -1755,7 +1755,7 @@ classdef CarasLabDB < handle
             %                 UPDATE on lab.scan_directory
             %       c.Login   the database role the answer is for
             %   The two are asked separately, because the owner may grant
-            %   one without the other. design_docs/grants.sql withholds both
+            %   one without the other. the server repository's design_docs/grants.sql withholds both
             %   from lab_rw: the list is the schema owner's, or a login's the
             %   owner grants it to (GRANT INSERT, UPDATE ON lab.scan_directory
             %   TO jdoe). A member reads the list all the same.
@@ -2230,251 +2230,6 @@ classdef CarasLabDB < handle
             end
         end
 
-        function out = pRecordEventRows(obj, eventType, base, detail, digest, attrs, ...
-                inputs, outputs, replaces, skipMissing)
-            %PRECORDEVENTROWS The writes of RECORDEVENT. Run only inside PTRANSACT.
-            %   BASE is the lab.event insert struct with event_id set; ATTRS
-            %   its attributes with client_digest added; INPUTS and OUTPUTS
-            %   cell arrays of checked event_input / artifact insert structs;
-            %   REPLACES the artifact_id each output overwrote ("" for none).
-            eventId = base.event_id;
-            litId = obj.sqlLiteral(eventId) + "::uuid";
-            nOut = numel(outputs);
-            out = struct("EventId", eventId, "Outcome", "inserted", ...
-                "OutputIds", strings(nOut, 1), "Unchanged", false(nOut, 1), ...
-                "SkippedInputs", strings(0, 1), "SkippedReplaces", strings(0, 1));
-
-            % 1. This record sent before, or another record under this id.
-            E = obj.pSelect("SELECT coalesce(attributes->>'client_digest', '') AS client_digest, " + ...
-                "coalesce(attributes->'unchanged_outputs', '[]'::jsonb)::text AS unchanged_outputs " + ...
-                "FROM " + obj.pT("event") + " WHERE event_id = " + litId + ";");
-            if height(E) > 0
-                stored = CarasLabDB.pColText(E.client_digest(1));
-                if stored ~= digest
-                    error("CarasLabDB:idConflict", ...
-                        "Event %s is in the database already as a different record " + ...
-                        "(digest '%s', not %s). Nothing was written.", eventId, stored, digest);
-                end
-                out.Outcome = "existing";
-                listed = string(jsondecode(char(CarasLabDB.pColText(E.unchanged_outputs(1)))));
-                for k = 1:nOut
-                    out.OutputIds(k) = obj.pCurrentFileRow(outputs{k});
-                    out.Unchanged(k) = ismember(out.OutputIds(k), listed);
-                end
-                % What the first send left out (MissingInputs="skip") stays
-                % out until it is added: it is reported again, so a caller
-                % that lost the answer to that send can still add it later.
-                % An input is left out while the event has no edge to it; a
-                % "replaces" row while it has no 'replaced' disposition
-                % naming a version of the output's row (a correction of the
-                % event since gives the file a new row).
-                if ~isempty(inputs)
-                    R = obj.pSelect("SELECT artifact_id::text AS artifact_id FROM " + ...
-                        obj.pT("event_input") + " WHERE event_id = " + litId + ";");
-                    have = strings(0, 1);
-                    if height(R) > 0
-                        have = CarasLabDB.pColText(R.artifact_id);
-                    end
-                    for k = 1:numel(inputs)
-                        if ~ismember(inputs{k}.artifact_id, have)
-                            out.SkippedInputs(end+1, 1) = inputs{k}.artifact_id;
-                        end
-                    end
-                end
-                for k = 1:nOut
-                    r = replaces(k);
-                    if ismissing(r) || r == "" || r == out.OutputIds(k)
-                        continue
-                    end
-                    recorded = false;
-                    if out.OutputIds(k) ~= ""
-                        D = obj.pSelect("SELECT 1 AS recorded FROM " + ...
-                            obj.pT("artifact_disposition") + " WHERE artifact_id = " + ...
-                            obj.sqlLiteral(r) + "::uuid AND disposition = 'replaced' " + ...
-                            "AND successor_artifact_id IN (SELECT " + obj.pT("fn_artifact_versions") + ...
-                            "(" + obj.sqlLiteral(out.OutputIds(k)) + "::uuid));");
-                        recorded = height(D) > 0;
-                    end
-                    if ~recorded
-                        out.SkippedReplaces(end+1, 1) = r;
-                    end
-                end
-                return
-            end
-
-            % 2. Output files registered already with these bytes at this
-            % path: the file's active row is reused. A file whose rows have
-            % all been withdrawn (retracted, or corrected to describe
-            % another file) is refused: its row must not be reused, and a
-            % second original row for it cannot be registered. The paths
-            % are compared as the database writes them, here too: two
-            % outputs that are one file ('S1\a.mat', 'S1/a.mat') are refused.
-            ids = strings(nOut, 1);
-            gone = strings(nOut, 1);
-            where = strings(nOut, 1);
-            for k = 1:nOut
-                [ids(k), gone(k), stored] = obj.pCurrentFileRow(outputs{k});
-                where(k) = string(outputs{k}.storage_root_id) + ":" + stored;
-            end
-            if numel(unique(where)) < nOut
-                error("CarasLabDB:invalidValue", ...
-                    "Outputs names one file (root and path) more than once.");
-            end
-            for k = 1:nOut
-                if ids(k) ~= ""
-                    out.OutputIds(k) = ids(k);
-                    out.Unchanged(k) = true;
-                elseif gone(k) ~= ""
-                    a = outputs{k};
-                    error("CarasLabDB:fileWithdrawn", ...
-                        "Outputs(%d): no active row describes the file %s (storage root %s, " + ...
-                        "checksum %s); it is registered only by %s. Nothing was written: a " + ...
-                        "withdrawn row is not reused, and the file cannot be registered a second " + ...
-                        "time. To register it again, supersede that row's current version " + ...
-                        "(supersedeArtifact).", ...
-                        k, a.relative_path, string(a.storage_root_id), a.checksum, gone(k));
-                end
-            end
-            if any(out.Unchanged)
-                attrs = CarasLabDB.pAddJsonMember(attrs, "unchanged_outputs", ...
-                    out.OutputIds(out.Unchanged), true);
-            end
-            base.attributes = attrs;
-
-            % 3. The event and its detail row.
-            obj.pInsertEventRows(base, obj.pT(obj.pDetailTable(eventType)), detail, {}, {});
-
-            % 4. Its input edges.
-            if skipMissing && ~isempty(inputs)
-                ids = strings(1, numel(inputs));
-                for k = 1:numel(inputs)
-                    ids(k) = obj.sqlLiteral(inputs{k}.artifact_id) + "::uuid";
-                end
-                R = obj.pSelect("SELECT artifact_id::text AS artifact_id FROM " + ...
-                    obj.pT("artifact") + " WHERE artifact_id IN (" + strjoin(ids, ", ") + ");");
-                present = strings(0, 1);
-                if height(R) > 0
-                    present = CarasLabDB.pColText(R.artifact_id);
-                end
-                keep = false(1, numel(inputs));
-                for k = 1:numel(inputs)
-                    keep(k) = ismember(inputs{k}.artifact_id, present);
-                    if ~keep(k)
-                        out.SkippedInputs(end+1, 1) = inputs{k}.artifact_id;
-                    end
-                end
-                inputs = inputs(keep);
-            end
-            for k = 1:numel(inputs)
-                edge = inputs{k};
-                edge.event_id = eventId;
-                obj.pInsert(obj.pT("event_input"), edge);
-            end
-
-            % 5. The new output files. One that names no subject or session
-            % takes the event's as stored (after trg_event_fill_subject); one
-            % that names others is left for trg_artifact_matches_event to
-            % refuse -- it is never re-filed here.
-            recordedBy = string(missing);
-            if isfield(base, "recorded_by")
-                recordedBy = base.recorded_by;
-            end
-            if any(~out.Unchanged)
-                stored = obj.pRowsAsText(obj.pT("event"), "r.event_id = " + litId, "event_id");
-            end
-            for k = find(~out.Unchanged).'
-                a = outputs{k};
-                a.produced_by_event_id = eventId;
-                for col = ["subject_id", "session_id"]
-                    c = char(col);
-                    if ~isempty(stored) && ~isfield(a, c) && isfield(stored{1}, c) ...
-                            && CarasLabDB.pIsProvided(stored{1}.(c))
-                        a.(c) = stored{1}.(c);
-                    end
-                end
-                a = obj.pSet(a, "created_by", obj.pCreatedBy(recordedBy));
-                out.OutputIds(k) = obj.pInsertArtifact(a);
-            end
-
-            % 6. What became of the files the outputs took the place of, as
-            % of when the run finished.
-            doneAt = base.occurred_at;
-            if isfield(detail, "finished_at") && isdatetime(detail.finished_at)
-                doneAt = detail.finished_at;
-            end
-            by = obj.pCreatedBy(recordedBy);
-            for k = find(out.Unchanged).'
-                % The same bytes written again: if the file had been recorded
-                % as gone, it is back.
-                L = obj.pSelect("SELECT disposition FROM " + obj.pT("artifact_disposition_latest") + ...
-                    " WHERE artifact_id = " + obj.sqlLiteral(out.OutputIds(k)) + "::uuid;");
-                if height(L) > 0 && CarasLabDB.pColText(L.disposition(1)) ~= "restored"
-                    d = struct("artifact_id", out.OutputIds(k), "disposition", "restored", ...
-                        "occurred_at", doneAt);
-                    obj.pInsert(obj.pT("artifact_disposition"), obj.pSet(d, "recorded_by", by));
-                end
-            end
-            for k = 1:nOut
-                r = replaces(k);
-                if ismissing(r) || r == "" || r == out.OutputIds(k)
-                    continue
-                end
-                if skipMissing
-                    R = obj.pSelect("SELECT artifact_id::text AS artifact_id FROM " + ...
-                        obj.pT("artifact") + " WHERE artifact_id = " + obj.sqlLiteral(r) + "::uuid;");
-                    if height(R) == 0
-                        out.SkippedReplaces(end+1, 1) = r;
-                        continue
-                    end
-                end
-                d = struct("artifact_id", r, "disposition", "replaced", ...
-                    "successor_artifact_id", out.OutputIds(k), "occurred_at", doneAt);
-                obj.pInsert(obj.pT("artifact_disposition"), obj.pSet(d, "recorded_by", by));
-            end
-        end
-
-        function [id, gone, path] = pCurrentFileRow(obj, a)
-            %PCURRENTFILEROW The active row of the file A describes, or "" if none.
-            %   A is an artifact insert struct (storage_root_id, relative_path,
-            %   checksum as stored). The path is compared as the database
-            %   writes it, lab.fn_normalized_path(<given>), the one definition
-            %   ('S1\a.mat' is 'S1/a.mat'); PATH is that text.
-            %   trg_artifact_unique_active allows one active row per (root,
-            %   path, checksum): that row (in lab.artifact_active) is ID. When
-            %   the file has rows but none is active (retracted, or superseded
-            %   by a correction that describes another file), GONE names the
-            %   last of them and what became of it; otherwise GONE is "".
-            R = obj.pSelect("SELECT p.relative_path, " + ...
-                "coalesce(v.artifact_id::text, '') AS artifact_id, " + ...
-                "CASE WHEN v.artifact_id IS NULL THEN 'none' WHEN v.is_current THEN 'active' " + ...
-                "WHEN v.is_retracted THEN 'retracted' ELSE 'superseded' END AS state, " + ...
-                "coalesce(v.superseded_by::text, '') AS superseded_by " + ...
-                "FROM (SELECT " + obj.pT("fn_normalized_path") + "(" + ...
-                obj.sqlLiteral(string(a.relative_path)) + ") AS relative_path) p " + ...
-                "LEFT JOIN " + obj.pT("artifact_version") + " v ON v.storage_root_id = " + ...
-                obj.sqlLiteral(a.storage_root_id) + " AND v.relative_path = p.relative_path " + ...
-                "AND v.checksum = " + obj.sqlLiteral(a.checksum) + ...
-                " ORDER BY v.is_current DESC, (v.superseded_by IS NULL) DESC, " + ...
-                "v.created_at DESC, v.artifact_id;");
-            id = "";
-            gone = "";
-            path = string(a.relative_path);
-            if height(R) == 0
-                return
-            end
-            path = CarasLabDB.pColText(R.relative_path(1));
-            rowId = CarasLabDB.pColText(R.artifact_id(1));
-            switch CarasLabDB.pColText(R.state(1))
-                case "active"
-                    id = rowId;
-                case "retracted"
-                    gone = "artifact " + rowId + ", which was retracted";
-                case "superseded"
-                    gone = "artifact " + rowId + ", which was superseded by artifact " + ...
-                        CarasLabDB.pColText(R.superseded_by(1));
-            end
-        end
-
         function ids = pInsertEventBatch(obj, bases, detailTable, details)
             %PINSERTEVENTBATCH Insert several new events, base + detail each. Run only inside PTRANSACT.
             %   BASES and DETAILS are parallel cell arrays of insert structs
@@ -2925,7 +2680,7 @@ classdef CarasLabDB < handle
                 end
                 msg = sprintf("Database schema version is %s; this CarasLabDB class is " + ...
                     "written for version %d. Upgrade the database with the " + ...
-                    "scripts in design_docs/migrations/, or use a matching client.", ...
+                    "scripts in design_docs/migrations/ of https://github.com/dstolz/CarasLabDB, or use a matching client.", ...
                     found, CarasLabDB.SchemaVersionExpected);
                 if allowMismatch
                     warning("CarasLabDB:schemaVersionMismatch", "%s", msg);
@@ -3018,39 +2773,6 @@ classdef CarasLabDB < handle
                     "%s must be a uuid (8-4-4-4-12 hexadecimal digits), not '%s'.", name, id);
             end
             id = lower(id);
-        end
-
-        function attrs = pAddJsonMember(attrs, name, value, asArray)
-            %PADDJSONMEMBER A jsonb object value with member NAME = VALUE added.
-            %   ATTRS is [] (none yet), a scalar struct or a CarasLabDBJson
-            %   object. A struct gains a field (sent through jsonencode);
-            %   JSON text is edited, the rest kept as written
-            %   (CarasLabDBJson.withMember). VALUE is a string, or with
-            %   ASARRAY a string array sent as a JSON array. A member that is
-            %   there already is an error: only the caller of this sets it.
-            if isempty(attrs)
-                attrs = struct();
-            end
-            if isstruct(attrs)
-                if ~isscalar(attrs)
-                    error("CarasLabDB:invalidValue", "Attributes must be one JSON object.");
-                end
-                if isfield(attrs, name)
-                    error("CarasLabDB:invalidValue", ...
-                        "Attributes cannot set %s: recordEvent sets it.", name);
-                end
-                if asArray
-                    attrs.(char(name)) = cellstr(reshape(value, 1, []));
-                else
-                    attrs.(char(name)) = value;
-                end
-            elseif isa(attrs, "CarasLabDBJson")
-                attrs = attrs.withMember(name, value, Array=asArray);
-            else
-                error("CarasLabDB:invalidValue", ...
-                    "Attributes must be a struct or CarasLabDB.jsonText(...), not a %s.", ...
-                    class(attrs));
-            end
         end
 
         function restore = pSetEnvFor(name, value)

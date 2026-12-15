@@ -1,9 +1,12 @@
 classdef Outbox
     % labclient.Outbox  What waits on this computer to be sent to the lab database: one file per record.
-    %   Every record for the database is written here first (by the toolbox that captures it), so
+    %   Every record for the database is written here first (by the program that captures it), so
     %   nothing is lost while the server is out of reach, MATLAB closes or
-    %   the computer restarts. The outbox is the folder "outbox" in
-    %   labclient.DB.folder(), one subfolder per state:
+    %   the computer restarts. Each program (tool) has an outbox of its own:
+    %   tools/<tool>/outbox in labclient.DB.folder(), one subfolder per state.
+    %   A MATLAB looks at, counts and sends only the outboxes of the tools
+    %   registered in it (labclient.Sync.registerTool); put writes to the
+    %   folder of the record's own tool, registered or not. The states:
     %
     %     pending   waiting to be sent (an unsealed one still waits for the
     %               SHA-256 of an output, labclient.Hasher)
@@ -26,7 +29,7 @@ classdef Outbox
     %     claim = labclient.Outbox.take(id)          % like claim, for an unsent record in any state (put uses it)
     %     [b, state] = labclient.Outbox.read(id)
     %     labclient.Outbox.update(b)                 % rewrite a pending or claimed bundle
-    %     T = labclient.Outbox.list(State="pending") % id, state, type, captured_at, sealed, note
+    %     T = labclient.Outbox.list(State="pending") % id, tool, state, type, captured_at, sealed, file, note
     %     n = labclient.Outbox.counts()              % one count per state
     %     st = labclient.Outbox.stateOf(id)          % "" when it is not here
     %     claim = labclient.Outbox.claim(id)         % [] when another process has it
@@ -35,7 +38,15 @@ classdef Outbox
     %     labclient.Outbox.move(id, state, Reason=, Flags=)  % hold, release, retry, discard
     %     n = labclient.Outbox.recoverStale(MaxAge=120)
     %
-    %   Two MATLABs (of different toolboxes) may share one outbox: a claim is an
+    %   A method that takes an id looks for it in the outboxes of the
+    %   registered tools; Tool= (a name, registered or not) looks in that
+    %   one only. list and counts take Tool= too. A file that is not a
+    %   bundle of this client's format (caraslabdb-bundle/2) is left where
+    %   it is, never changed, failed or deleted: counts counts it in its
+    %   state (it waits for a client that reads it), list does not show it
+    %   and nothing claims it.
+    %
+    %   Two MATLABs (of one program) may share its outbox: a claim is an
     %   atomic rename, a claim that shows no life for MaxAge seconds goes back
     %   to pending (with its note's flags), and an owner that finds its claim
     %   gone does not touch what it no longer holds (finish returns false,
@@ -50,18 +61,19 @@ classdef Outbox
     end
 
     methods (Static)
-        function d = root()
-            %root  The outbox folder (each state's subfolder created when missing).
-            d = string(fullfile(labclient.DB.folder(), "outbox"));
+        function d = root(tool)
+            %root  The outbox folder of TOOL (tools/<tool>/outbox; each state's subfolder created when missing).
+            labclient.Bundles.checkTool(tool);
+            d = string(fullfile(labclient.DB.folder(), "tools", tool, "outbox"));
             for s = labclient.Outbox.States
                 f = fullfile(d, s);
                 if ~isfolder(f); mkdir(f); end
             end
         end
 
-        function f = file(id, state)
-            %file  Where bundle ID lives in STATE.
-            f = string(fullfile(labclient.Outbox.root(), state, labclient.Outbox.checkId(id) + ".json"));
+        function f = file(id, state, tool)
+            %file  Where bundle ID of TOOL lives in STATE.
+            f = string(fullfile(labclient.Outbox.root(tool), state, labclient.Outbox.checkId(id) + ".json"));
         end
 
         function [status, why] = put(b)
@@ -99,6 +111,8 @@ classdef Outbox
             %   as a failed record once the database is reached. A corrected
             %   record put under the same id replaces it and goes to pending.
             id = labclient.Outbox.checkId(b.bundle_id);
+            tool = string(b.tool);
+            labclient.Bundles.checkTool(tool);
             txt = labclient.Bundles.encode(b);
             why = labclient.Bundles.problems(b);
             reason = "";
@@ -106,18 +120,24 @@ classdef Outbox
                 reason = "The database would refuse this record: " + strjoin(why, "; ") + ...
                     ". It is kept and not sent: correct what records it and record again, or discard it.";
             end
-            [old, state] = labclient.Outbox.readText(id);
+            [old, state] = labclient.Outbox.readText(id, tool);
             if state == ""
                 if isempty(why)
-                    writeJsonFile(labclient.Outbox.file(id, "pending"), txt, Text=true);
+                    writeJsonFile(labclient.Outbox.file(id, "pending", tool), txt, Text=true);
                 else
-                    writeJsonFile(labclient.Outbox.file(id, "held"), txt, Text=true);
-                    labclient.Outbox.moveTo(id, "held", "held", reason, labclient.Outbox.NotSendable);   % its note
+                    writeJsonFile(labclient.Outbox.file(id, "held", tool), txt, Text=true);
+                    labclient.Outbox.moveTo(tool, id, "held", "held", reason, labclient.Outbox.NotSendable);   % its note
                 end
                 status = "added";
                 return
             end
             if old == txt; status = "unchanged"; return; end
+            try
+                labclient.Bundles.decode(old);
+            catch
+                error("labclient:Outbox:UnknownFormat", ...
+                    "Record %s is in the outbox in a format this client does not read: it is left as it is.", id);
+            end
             switch state
                 case "done"
                     error("labclient:Outbox:Sent", ...
@@ -127,13 +147,13 @@ classdef Outbox
                 case "claimed"
                     error("labclient:Outbox:Claimed", "Record %s is being sent now: try again in a moment.", id);
             end
-            c = labclient.Outbox.take(id);
+            c = labclient.Outbox.take(id, Tool=tool);
             if isempty(c)
                 error("labclient:Outbox:Claimed", "Record %s is being sent now: try again in a moment.", id);
             end
             try
-                writeJsonFile(labclient.Outbox.file(id, "claimed"), txt, Text=true);
-                labclient.Hasher.clearJobs(id);
+                writeJsonFile(labclient.Outbox.file(id, "claimed", tool), txt, Text=true);
+                labclient.Hasher.clearJobs(id, tool);
             catch ME
                 labclient.Outbox.finish(c, "pending", Reason="its replacement could not be written: " + string(ME.message));
                 rethrow(ME);
@@ -147,12 +167,20 @@ classdef Outbox
             status = "replaced";
         end
 
-        function [b, state] = read(id)
-            %read  Bundle ID and its state ([] and "" when it is not here).
-            [txt, state] = labclient.Outbox.readText(id);
+        function [b, state] = read(id, opts)
+            %read  Bundle ID and its state ([] and "" when it is not here, or not a bundle of this client's format).
+            arguments
+                id (1,1) string
+                opts.Tool (1,1) string = ""
+            end
+            [txt, state] = labclient.Outbox.readText(id, opts.Tool);
             b = [];
             if state == ""; return; end
-            b = labclient.Bundles.decode(txt);
+            try
+                b = labclient.Bundles.decode(txt);
+            catch
+                state = "";
+            end
         end
 
         function tf = update(b)
@@ -161,7 +189,8 @@ classdef Outbox
             %   no longer B's capture: a newer version replaced it (put)
             %   while a hash was being taken, and B's hashes are not its.
             id = labclient.Outbox.checkId(b.bundle_id);
-            [old, state] = labclient.Outbox.readText(id);
+            tool = string(b.tool);
+            [old, state] = labclient.Outbox.readText(id, tool);
             if ~ismember(state, ["pending" "claimed" "held"])
                 error("labclient:Outbox:State", "Bundle %s cannot be changed: it is %s.", id, ...
                     labclient.Outbox.stateWord(state));
@@ -172,70 +201,94 @@ classdef Outbox
             catch
             end
             if ~tf; return; end
-            writeJsonFile(labclient.Outbox.file(id, state), labclient.Bundles.encode(b), Text=true);
+            writeJsonFile(labclient.Outbox.file(id, state, tool), labclient.Bundles.encode(b), Text=true);
         end
 
         function T = list(opts)
-            %list  The bundles in STATE (all states when "") as a table, oldest capture first.
-            %   Columns: id, state, type, captured_at, sealed, file, note (why
-            %   it is held or failed, "" for none).
+            %list  The bundles in STATE (all states when "") of the registered tools (or of Tool=) as a table, oldest capture first.
+            %   Columns: id, tool, state, type, captured_at, sealed, file,
+            %   note (why it is held or failed, "" for none).
             arguments
                 opts.State (1,1) string = ""
+                opts.Tool (1,1) string = ""
             end
             states = labclient.Outbox.States;
             if opts.State ~= ""; states = opts.State; end
-            id = strings(0, 1); st = id; ty = id; at = id; fl = id; nt = id; sealed = false(0, 1);
-            for s = states
-                d = labclient.Outbox.bundleFiles(s);
+            id = strings(0, 1); tl = id; st = id; ty = id; at = id; fl = id; nt = id; sealed = false(0, 1);
+            for tool = labclient.Outbox.toolsOf(opts.Tool)
+              for s = states
+                d = labclient.Outbox.bundleFiles(tool, s);
                 for k = 1:numel(d)
                     f = string(fullfile(d(k).folder, d(k).name));
                     try
                         b = labclient.Bundles.decode(fileread(f));
                     catch
-                        continue   % not a bundle: left alone
+                        continue   % not a bundle of this format: left alone
                     end
                     id(end+1, 1) = b.bundle_id; %#ok<AGROW>
+                    tl(end+1, 1) = tool; %#ok<AGROW>
                     st(end+1, 1) = s; %#ok<AGROW>
                     ty(end+1, 1) = b.type; %#ok<AGROW>
                     at(end+1, 1) = b.captured_at; %#ok<AGROW>
                     sealed(end+1, 1) = labclient.Bundles.isSealed(b); %#ok<AGROW>
                     fl(end+1, 1) = f; %#ok<AGROW>
-                    n = labclient.Outbox.note(b.bundle_id, s);
+                    n = labclient.Outbox.note(b.bundle_id, s, Tool=tool);
                     nt(end+1, 1) = n.reason; %#ok<AGROW>
                 end
+              end
             end
-            T = table(id, st, ty, at, sealed, fl, nt, ...
-                'VariableNames', {'id', 'state', 'type', 'captured_at', 'sealed', 'file', 'note'});
+            T = table(id, tl, st, ty, at, sealed, fl, nt, ...
+                'VariableNames', {'id', 'tool', 'state', 'type', 'captured_at', 'sealed', 'file', 'note'});
             T = sortrows(T, 'captured_at');
         end
 
-        function st = stateOf(id)
-            %stateOf  The state bundle ID is in ("" when this computer's outbox does not have it).
+        function st = stateOf(id, opts)
+            %stateOf  The state bundle ID is in ("" when the outboxes of the registered tools (or Tool=) do not have it).
+            arguments
+                id (1,1) string
+                opts.Tool (1,1) string = ""
+            end
             st = "";
             try
                 id = labclient.Outbox.checkId(id);
             catch
                 return
             end
-            for s = labclient.Outbox.States
-                if isfile(fullfile(labclient.Outbox.root(), s, id + ".json")); st = s; return; end
-            end
+            [~, st] = labclient.Outbox.locate(id, opts.Tool);
         end
 
-        function c = counts()
-            %counts  The number of bundles in each state, as a struct.
+        function c = counts(opts)
+            %counts  The number of files in each state, as a struct, over the registered tools (or Tool=).
+            %   A file of a format this client does not read is counted in
+            %   the state it is in: it waits for a client that reads it.
+            arguments
+                opts.Tool (1,1) string = ""
+            end
             c = struct();
             for s = labclient.Outbox.States
-                c.(s) = numel(labclient.Outbox.bundleFiles(s));
+                c.(s) = 0;
+            end
+            for tool = labclient.Outbox.toolsOf(opts.Tool)
+                for s = labclient.Outbox.States
+                    c.(s) = c.(s) + numel(labclient.Outbox.bundleFiles(tool, s));
+                end
             end
         end
 
-        function n = note(id, state)
+        function n = note(id, state, opts)
             %note  The note of bundle ID in STATE: state, reason, at, host ("" each when none), flags.
             %   FLAGS (a string row) are what a person decided for it, e.g.
             %   "on_behalf" (send it although another login captured it).
+            arguments
+                id (1,1) string
+                state (1,1) string
+                opts.Tool (1,1) string = ""
+            end
             n = struct("state", "", "reason", "", "at", "", "host", "", "flags", strings(1, 0));
-            f = fullfile(labclient.Outbox.root(), state, labclient.Outbox.checkId(id) + ".note.json");
+            id = labclient.Outbox.checkId(id);
+            tool = labclient.Outbox.toolOf(id, state, opts.Tool);
+            if tool == ""; return; end
+            f = fullfile(labclient.Outbox.root(tool), state, id + ".note.json");
             if ~isfile(f); return; end
             x = readJsonFile(f, ErrorOnFail=false);
             if ~isstruct(x); return; end
@@ -247,12 +300,16 @@ classdef Outbox
             end
         end
 
-        function c = claim(id)
+        function c = claim(id, opts)
             %claim  Take pending bundle ID for this MATLAB to send; [] when it is not pending (another process has it).
-            c = labclient.Outbox.take(id, "pending");
+            arguments
+                id (1,1) string
+                opts.Tool (1,1) string = ""
+            end
+            c = labclient.Outbox.take(id, "pending", Tool=opts.Tool);
         end
 
-        function c = take(id, from)
+        function c = take(id, from, opts)
             %take  Rename bundle ID from one of the states FROM (default: pending, held, failed) into claimed.
             %   The rename is atomic, so of several processes trying only one
             %   wins; the others get []. The winner owns the record until it
@@ -262,17 +319,19 @@ classdef Outbox
             arguments
                 id (1,1) string
                 from (1,:) string = ["pending" "held" "failed"]
+                opts.Tool (1,1) string = ""
             end
             id = labclient.Outbox.checkId(id);
-            dst = labclient.Outbox.file(id, "claimed");
             c = [];
             for s = from
-                src = labclient.Outbox.file(id, s);
-                if ~isfile(src); continue; end
+                tool = labclient.Outbox.toolOf(id, s, opts.Tool);
+                if tool == ""; continue; end
+                src = labclient.Outbox.file(id, s, tool);
+                dst = labclient.Outbox.file(id, "claimed", tool);
                 [ok, ~] = movefile(src, dst);
                 if ~ok || ~isfile(dst); return; end
-                labclient.Outbox.moveNote(id, s, "claimed");
-                c = struct("id", id, "host", labclient.Bundles.host(), "pid", labclient.Outbox.pid(), ...
+                labclient.Outbox.moveNote(tool, id, s, "claimed");
+                c = struct("id", id, "tool", tool, "host", labclient.Bundles.host(), "pid", labclient.Outbox.pid(), ...
                     "claimed_at", labclient.Bundles.now());
                 labclient.Outbox.writeBeat(c);   % the claim's heartbeat: what owns looks for
                 return
@@ -293,8 +352,8 @@ classdef Outbox
             %   taken back neither finishes nor beats for it, also while
             %   another MATLAB claims the bundle anew.
             tf = false;
-            if ~isfile(labclient.Outbox.file(claim.id, "claimed")); return; end
-            hb = readJsonFile(fullfile(labclient.Outbox.root(), "claimed", claim.id + ".claim.json"), ErrorOnFail=false);
+            if ~isfile(labclient.Outbox.file(claim.id, "claimed", claim.tool)); return; end
+            hb = readJsonFile(fullfile(labclient.Outbox.root(claim.tool), "claimed", claim.id + ".claim.json"), ErrorOnFail=false);
             if ~isstruct(hb) || ~all(isfield(hb, ["claimed_at" "host" "pid"])); return; end
             try
                 p = double(hb.pid);
@@ -322,9 +381,9 @@ classdef Outbox
             end
             kept = labclient.Outbox.owns(claim);
             if ~kept; return; end
-            flags = labclient.Outbox.flagsFor(claim.id, "claimed", opts.Flags);
-            labclient.Outbox.moveTo(claim.id, "claimed", state, opts.Reason, flags);
-            hb = fullfile(labclient.Outbox.root(), "claimed", claim.id + ".claim.json");
+            flags = labclient.Outbox.flagsFor(claim.tool, claim.id, "claimed", opts.Flags);
+            labclient.Outbox.moveTo(claim.tool, claim.id, "claimed", state, opts.Reason, flags);
+            hb = fullfile(labclient.Outbox.root(claim.tool), "claimed", claim.id + ".claim.json");
             if isfile(hb); delete(hb); end
         end
 
@@ -335,8 +394,17 @@ classdef Outbox
                 state (1,1) string {mustBeMember(state, ["pending" "held" "failed" "done" "discarded"])}
                 opts.Reason (1,1) string = ""
                 opts.Flags (1,:) string = string(missing)   % replace the flags (default: keep them)
+                opts.Tool (1,1) string = ""
             end
-            [~, from] = labclient.Outbox.readText(id);
+            [txt, from, tool] = labclient.Outbox.readText(id, opts.Tool);
+            if from ~= "" && from ~= "claimed"
+                try
+                    labclient.Bundles.decode(txt);
+                catch
+                    error("labclient:Outbox:UnknownFormat", ...
+                        "Bundle %s is in a format this client does not read: it is left as it is.", id);
+                end
+            end
             if from == ""
                 error("labclient:Outbox:Missing", "Bundle %s is not in the outbox.", id);
             elseif from == "claimed"
@@ -344,8 +412,9 @@ classdef Outbox
             end
             keep = isscalar(opts.Flags) && ismissing(opts.Flags);
             if from == state && keep; return; end
-            labclient.Outbox.moveTo(labclient.Outbox.checkId(id), from, state, opts.Reason, ...
-                labclient.Outbox.flagsFor(id, from, opts.Flags));
+            id = labclient.Outbox.checkId(id);
+            labclient.Outbox.moveTo(tool, id, from, state, opts.Reason, ...
+                labclient.Outbox.flagsFor(tool, id, from, opts.Flags));
         end
 
         function n = recoverStale(opts)
@@ -362,13 +431,20 @@ classdef Outbox
             %   on_behalf) go back with it.
             arguments
                 opts.MaxAge (1,1) double {mustBePositive} = 120
+                opts.Tool (1,1) string = ""
             end
             n = 0;
-            d = labclient.Outbox.bundleFiles("claimed");
             nowT = datetime("now", "TimeZone", "local");
             quiet = strings(1, 0);   % the claims seen with no heartbeat, still claimed
+            for tool = labclient.Outbox.toolsOf(opts.Tool)
+            d = labclient.Outbox.bundleFiles(tool, "claimed");
             for k = 1:numel(d)
                 id = string(erase(d(k).name, ".json"));
+                try
+                    labclient.Bundles.decode(fileread(fullfile(d(k).folder, d(k).name)));
+                catch
+                    continue   % a format this client does not read: not its claim to give back
+                end
                 hbFile = fullfile(d(k).folder, id + ".claim.json");
                 [who, beat] = labclient.Outbox.beatOf(hbFile);
                 if isnat(beat)
@@ -377,15 +453,16 @@ classdef Outbox
                 end
                 if seconds(nowT - beat) <= opts.MaxAge; continue; end
                 if labclient.Outbox.beatOf(hbFile) ~= who; continue; end   % claimed anew, or ended, meanwhile
-                flags = labclient.Outbox.note(id, "claimed").flags;
+                flags = labclient.Outbox.note(id, "claimed", Tool=tool).flags;
                 if isfile(hbFile); delete(hbFile); end
                 try
-                    labclient.Outbox.moveTo(id, "claimed", "pending", "claim given back: its MATLAB stopped", flags);
+                    labclient.Outbox.moveTo(tool, id, "claimed", "pending", "claim given back: its MATLAB stopped", flags);
                     n = n + 1;
                     quiet = quiet(quiet ~= id);
                 catch
                     % another MATLAB gave it back first, or its owner just ended it
                 end
+            end
             end
             labclient.Outbox.firstQuiet(quiet);   % forget the others
         end
@@ -399,32 +476,64 @@ classdef Outbox
             end
         end
 
-        function d = bundleFiles(state)
-            %bundleFiles  The bundle files in STATE's folder (not the notes and heartbeats).
-            d = dir(fullfile(labclient.Outbox.root(), state, "*.json"));
-            d = d(~endsWith({d.name}, [".note.json" ".claim.json"]));
+        function t = toolsOf(tool)
+            %toolsOf  TOOL as a one-element list, or when "" the tools registered in this MATLAB.
+            if tool ~= ""
+                labclient.Bundles.checkTool(tool);
+                t = tool;
+            else
+                t = reshape(labclient.Sync.tools(), 1, []);
+            end
         end
 
-        function [txt, state] = readText(id)
-            id = labclient.Outbox.checkId(id);
-            txt = "";
+        function [tool, state] = locate(id, tool)
+            %locate  The tool (of TOOL, or the registered ones) and the state whose outbox holds bundle ID ("" "" when none).
             state = "";
-            for s = labclient.Outbox.States
-                f = fullfile(labclient.Outbox.root(), s, id + ".json");
-                if isfile(f)
-                    txt = string(fileread(f));
-                    state = s;
+            for t = labclient.Outbox.toolsOf(tool)
+                for s = labclient.Outbox.States
+                    if isfile(fullfile(labclient.Outbox.root(t), s, id + ".json"))
+                        tool = t;
+                        state = s;
+                        return
+                    end
+                end
+            end
+            tool = "";
+        end
+
+        function tool = toolOf(id, state, tool)
+            %toolOf  The tool whose outbox holds bundle ID in STATE ("" when none).
+            tool0 = tool;
+            tool = "";
+            for t = labclient.Outbox.toolsOf(tool0)
+                if isfile(fullfile(labclient.Outbox.root(t), state, id + ".json"))
+                    tool = t;
                     return
                 end
             end
         end
 
-        function moveTo(id, from, to, reason, flags)
-            if nargin < 5; flags = strings(1, 0); end
-            old = fullfile(labclient.Outbox.root(), from, id + ".note.json");
+        function d = bundleFiles(tool, state)
+            %bundleFiles  The bundle files in TOOL's STATE folder (not the notes and heartbeats).
+            d = dir(fullfile(labclient.Outbox.root(tool), state, "*.json"));
+            d = d(~endsWith({d.name}, [".note.json" ".claim.json"]));
+        end
+
+        function [txt, state, tool] = readText(id, tool)
+            id = labclient.Outbox.checkId(id);
+            txt = "";
+            [tool, state] = labclient.Outbox.locate(id, tool);
+            if state ~= ""
+                txt = string(fileread(fullfile(labclient.Outbox.root(tool), state, id + ".json")));
+            end
+        end
+
+        function moveTo(tool, id, from, to, reason, flags)
+            if nargin < 6; flags = strings(1, 0); end
+            old = fullfile(labclient.Outbox.root(tool), from, id + ".note.json");
             if from ~= to
-                src = labclient.Outbox.file(id, from);
-                dst = labclient.Outbox.file(id, to);
+                src = labclient.Outbox.file(id, from, tool);
+                dst = labclient.Outbox.file(id, to, tool);
                 [ok, msg] = movefile(src, dst);
                 if ~ok
                     error("labclient:Outbox:Move", "Bundle %s could not be moved from %s to %s: %s", id, from, to, msg);
@@ -433,13 +542,13 @@ classdef Outbox
             if isfile(old); delete(old); end
             n = struct("state", to, "reason", reason, "at", labclient.Bundles.now(), "host", labclient.Bundles.host(), ...
                 "flags", {cellstr(flags)});
-            writeJsonFile(fullfile(labclient.Outbox.root(), to, id + ".note.json"), n);
+            writeJsonFile(fullfile(labclient.Outbox.root(tool), to, id + ".note.json"), n);
         end
 
-        function f = flagsFor(id, state, given)
-            %flagsFor  GIVEN, or the flags of the note bundle ID has in STATE when GIVEN is missing.
+        function f = flagsFor(tool, id, state, given)
+            %flagsFor  GIVEN, or the flags of the note bundle ID of TOOL has in STATE when GIVEN is missing.
             if isscalar(given) && ismissing(given)
-                n = labclient.Outbox.note(id, state);
+                n = labclient.Outbox.note(id, state, Tool=tool);
                 f = n.flags;
             else
                 f = given;
@@ -450,7 +559,7 @@ classdef Outbox
             %writeBeat  Write CLAIM's heartbeat file, beat_at now.
             hb = claim;
             hb.beat_at = labclient.Bundles.now();
-            writeJsonFile(fullfile(labclient.Outbox.root(), "claimed", claim.id + ".claim.json"), hb);
+            writeJsonFile(fullfile(labclient.Outbox.root(claim.tool), "claimed", claim.id + ".claim.json"), hb);
         end
 
         function [who, beat] = beatOf(hbFile)
@@ -485,10 +594,10 @@ classdef Outbox
             t = seen(char(id));
         end
 
-        function moveNote(id, from, to)
-            src = fullfile(labclient.Outbox.root(), from, id + ".note.json");
+        function moveNote(tool, id, from, to)
+            src = fullfile(labclient.Outbox.root(tool), from, id + ".note.json");
             if isfile(src)
-                movefile(src, fullfile(labclient.Outbox.root(), to, id + ".note.json"));
+                movefile(src, fullfile(labclient.Outbox.root(tool), to, id + ".note.json"));
             end
         end
 
