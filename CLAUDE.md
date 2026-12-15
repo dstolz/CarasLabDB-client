@@ -1,0 +1,514 @@
+# CLAUDE.md
+
+Guidance for a coding agent that changes **this repository**, the lab database
+client. An agent that connects some other program to the database follows
+[INTEGRATING.md](INTEGRATING.md) instead and changes nothing here.
+
+## What this repository is
+
+The client side of the Caras Lab database: the MATLAB class `CarasLabDB` and
+the offline-first package `+labclient` (`matlab/`), and the Python and R
+packages `caraslabdb` (`python/`, `r/caraslabdb/`). Programs hold it as a
+submodule at `external/CarasLabDB-client`. Read `docs/architecture.md` first:
+it is the contract between this repository, the server
+(https://github.com/dstolz/CarasLabDB), the desktop app
+(https://github.com/dstolz/CarasLabDB-app) and the programs.
+
+Rules for every change:
+
+- **The server is another repository.** Never add it as a submodule, copy its
+  files or read it from anything that ships. Tests alone take `schema.sql` and
+  `grants.sql` from a checkout of it (`CARASLABDB_SERVER_DIR`, default a
+  `CarasLabDB` folder beside this one). The data model, the rules the database
+  enforces and the meaning of tags, variables and forms are documented there
+  (`design_docs/`); this repository follows them and redefines none.
+- **No program is named or served specially**: no option, branch, method or
+  comment for one. A need of one program is met by something any could use.
+- **A change programs can see** raises `labclient.Api.Version` and keeps
+  `INTEGRATING.md` right. Programs take it when they move their submodule.
+- **A change that needs the server changed too** is two pull requests, the
+  server's first.
+- The server is not live yet (2026-12-15): no code for older formats,
+  settings or versions.
+
+## The MATLAB interface (`@CarasLabDB`)
+
+`CarasLabDB.m` is the class definition; large methods are split into their own
+files under `@CarasLabDB/` and declared in the `methods` signature block near
+the top of `CarasLabDB.m` (the standard MATLAB class-folder pattern — do not
+inline a large method back into `CarasLabDB.m`, and do not add a new large
+method without also adding its signature to that block).
+
+Key behaviors baked into the class:
+
+- Connects via the **native `postgresql()`** Database Toolbox interface (no
+  ODBC/JDBC config).
+- Resolves a **"current person"** at construction (`PersonId`/`PersonEmail`/
+  `PersonName`, or else the person mapped to the login by
+  `lab.fn_current_person()`) and auto-populates `created_by`/`recorded_by` on
+  inserts unless overridden per call.
+- `UseActiveViews` (default `true`) controls whether `get*` methods read
+  `*_active` views or full history; overridable per call with `ActiveOnly=`.
+- All SQL is built by hand and values are escaped via the static
+  `sqlLiteral` helper (quote-doubling, typed casts for `timestamptz`/`jsonb`,
+  non-integer numbers as the shortest decimal that round-trips the double,
+  timestamps to microseconds).
+  **Table/column identifiers are always supplied internally, never from
+  end-user input** — preserve that invariant in any new method.
+- `pSet`/`pIsProvided` implement "omit unset Name=Value args from the INSERT
+  so the DB default/NULL applies" — MATLAB's `missing` string / `NaN` / `NaT`
+  / `[]` all mean "not provided."
+- Event inserts go through `pInsertEvent`, which writes the base `event` row
+  and its detail row in one transaction (via `pTransact`), matching the
+  schema's paired base+detail design.
+- At connection the class sets the session time zone to the workstation's
+  zone (unzoned datetimes read back are then local) and reads the schema
+  version; a mismatch is an error unless `AllowSchemaMismatch=true`. It warns
+  when no current person resolves.
+- Tags: `addTag`/`removeTag`/`setTag`/`registerTag`/`addTagNamespace`/
+  `getEntityTags`/`findByTags` (own files) and `getTagNamespaces`/`getTags`/
+  `updateTagNamespace`/`retireTag` (inline) write through `lab.fn_tag` or the
+  vocabulary tables; `Tags=`/`AnyTags=`/`NotTags=` on the `get*` methods call
+  `lab.fn_tag_match` via `pTagWhere`. Static `normalizeTag`/`parseTag`/
+  `displayTag` mirror `fn_canonical_tag` locally (keep them in step with it);
+  the kind-to-(table, pk) map `pTagEntity` is fixed, like the other
+  identifiers.
+- `pTransact(fn)` runs a multi-statement write as one transaction (manual
+  `AutoCommit` toggle + commit/rollback); use it for any new method that writes more than
+  one statement. `pInsertEvent`, `supersedeArtifact`, `addArtifact(Supersedes=)`
+  and multi-tag `addTag`/`removeTag` go through it. It marks the transaction
+  (`SET LOCAL caraslabdb.txn`) and reads the mark back before `COMMIT`: when a
+  statement fails, the Database Toolbox rolls back by itself, starts another
+  transaction and, for a `fetch`, runs the statement again, so without the
+  check a transaction could commit its second half without its first
+  (`CarasLabDB:transactionInterrupted`). Never catch a database error inside
+  a `pTransact` body and continue.
+- Three ways to send SQL, and which to use (see
+  `docs/matlab-database-toolbox-notes.md`): `pSelect` for a read (it
+  drops a trailing semicolon, which would make the driver's `SELECT * FROM
+  (...) as temp LIMIT 0` probe a syntax error in the server log); `pWrite`
+  for a statement that writes and returns rows (`INSERT`/`UPDATE ...
+  RETURNING`, `SELECT lab.fn_...()`), which always runs inside `pTransact`;
+  `pExec` for a statement that returns nothing.
+  `VariableTests/fetchedWritesAreInTransactionsAndReadsAreBare` checks it.
+- `supersedeEvent`/`supersedeArtifact` implement the correction workflow:
+  read the old row(s) as exact text (`pRowsAsText`, via
+  `jsonb_each_text(to_jsonb(row))`), carry every column forward except
+  explicit overrides, set `supersedes`, insert as new. Carried values never
+  pass through a MATLAB double or datetime. `supersedeEvent` also copies the
+  event's `event_input` edges (unless `CarryInputs=false`) and supersedes each
+  active artifact it produced with one pointing at the new event — moved to
+  the new subject/session when the correction changes them — all in one
+  transaction. `Supersedes=` on an `add*Event` method carries provenance the
+  same way. Any insert that sets `supersedes` also copies the predecessor's
+  current tags onto the successor (`pCarryTags`), skipping retired tags with
+  a warning. The database-stamped `*_login` columns are never carried, and
+  variables are not copied by the class (the database's trigger does it).
+- Variables: `setVariable(kind, id, name, value, Units=, Label=,
+  Description=, Note=)`, `getVariables(kind, id, History=)` and
+  `defineVariable` (own files); `unsetVariable`, `getVariableValues(name,
+  Kind=)`, `getVariableDefinitions`, `updateVariableDefinition`,
+  `retireVariable` (inline). Writes go through `lab.fn_set_variable` /
+  `fn_unset_variable` / `fn_define_variable`; static `normalizeVariableName`
+  mirrors `fn_canonical_variable` (in all three clients: `A`-`Z` to lower
+  case and ASCII white space folded, nothing outside ASCII, which is
+  refused; the name sent is the canonical one).
+- Projects: `addProject(Name=, Description=, ProtocolIds=, StartedOn=,
+  IsActive=, Notes=)` and `updateProject(id, ..., Clear=)` (own file) write
+  `lab.project` (`protocol_ids` is free text: the approvals the work is done
+  under, several separated by commas); who works on it is
+  `addProjectMember` / `updateProjectMember` (the role) /
+  `removeProjectMember`, and its documents and logs `addProjectArtifact` /
+  `updateProjectArtifact(id, ..., Clear=)` (own file) /
+  `removeProjectArtifact`. All are in-place edits of the mutable layer, like
+  `updateSubject`; a statement that returns rows (`UPDATE` / `DELETE ...
+  RETURNING`) goes through `pWrite`, and a key that matches nothing is an
+  error (`CarasLabDB:projectNotFound`, `projectMemberNotFound`,
+  `projectArtifactNotFound`).
+- Retraction and housekeeping: `retractEvent(id, reason)` /
+  `retractArtifact(id, reason)` (through `lab.fn_retract`), `checkIntegrity()`
+  (`lab.fn_check_integrity()`), `addHusbandryBatch(T, OccurredAt=)` (one
+  weigh-in sheet in one transaction), `addArtifactFromFile(path,
+  ProducedByEventId=, StorageRootId=, RootPath=)` (computes size and SHA-256).
+- Work recorded while the server may be unreachable: ids minted by the caller
+  (`EventId=` on every `add*Event`, `ArtifactId=` on
+  `addArtifact`/`addArtifactFromFile`, `SessionId=` on `addSession`;
+  `pCheckUuid`), and `recordEvent(type, EventId=, Digest=, ...)` (own file),
+  which checks its arguments and calls **`lab.fn_record_event`**
+  (`docs/architecture.md` §5), in one statement. What the write does
+  (idempotence by id and digest, reused and withdrawn files, skipped inputs,
+  dispositions) is the function's and is not repeated here. SQLSTATE `CLB01`,
+  `CLB02` and `CLB04` are raised as `CarasLabDB:idConflict`, `invalidValue`
+  and `fileWithdrawn`, with the database's reason; any other error as it is.
+  Checked before anything is sent: Detail and Outputs field names against
+  fixed lists (`CarasLabDB.recordEventColumns(type)`, static, the one list),
+  values against the column's kind (`pColumnValue`, the other clients'
+  `column_value`: `_at` a zoned datetime, never text; the whole-number columns
+  a whole number). Every datetime must be zoned (`CarasLabDB:unzonedTime`); a
+  NaN or Inf in a struct sent to jsonb is `CarasLabDB:invalidJson`, never
+  null; a value of several elements is `CarasLabDB:scalarExpected`, never left
+  out. A whole number of an integer class (`int64`, `uint64`, ...) is written
+  from its own class, never through a double (`sqlLiteral`: `string(v)`, not
+  `sprintf("%d")`, which prints a large `uint64` in exponent form).
+  **A path is looked up as the database writes it**:
+  `lab.fn_normalized_path` (backslashes to `/`, white space at the ends, `//`,
+  `.` segments and a trailing `/` removed) is the one definition, applied by
+  the `trg_*_normalize_path` triggers; every client lookup by a given path
+  (`recordEvent` outputs, `recordArtifactMove`, `RelativePath=` of
+  `getArtifacts` / `getSessions`, in all three clients) compares with
+  `lab.fn_normalized_path(<given>)` in SQL, never with the text as given.
+  `CarasLabDB.jsonText(text)` (a `CarasLabDBJson` value, in
+  `matlab/`) sends JSON text to a jsonb column as written, never through
+  `jsonencode`. The constructor takes `ConnectTimeout=` (sets
+  `PGCONNECT_TIMEOUT` for the `postgresql()` call only), `StatementTimeout=`
+  and `LockTimeout=` (session settings). `getArtifacts` takes
+  `StorageRootId=`, `RelativePath=`, `PathPrefix=`, `PresentOnly=`;
+  `getSessions` `RelativePath=`. `addArtifactDisposition` /
+  `getArtifactDispositions(LatestPerFile=)` (inline) write and read the
+  disposition log; `recordEvent` records an output's `replaces` row as
+  `replaced` and a reused file that was gone as `restored`.
+  `recordArtifactMove(id, StorageRootId=, RelativePath=, OccurredAt=,
+  ObservedChecksum=, VerifiedAt=, Note=)` (own file) records a file found at
+  another path with the same bytes in one `pTransact`: the row there (an
+  active present one, else a new row copied as exact text from the old one,
+  not a correction, no tags or variables), the caller's `ok` check of it,
+  and the `moved` disposition. `getArtifactVerifications(ByFile=true)` lists
+  the checks of the file across every row describing it.
+- Colony and protocols (inline): `getBreederPairs`, `getLitters`,
+  `getProtocols` (with `is_expired`), `assignProtocol(subjectId,
+  protocolCode, AssignedOn=, Note=, Attributes=, AssignedBy=)`,
+  `withdrawProtocolAssignment(id, reason)`, `getProtocolAssignments(SubjectId=,
+  ProtocolCode=, CurrentOnly=true)`, `getProtocolUsage`.
+- NAS directory searches: `getScanLayouts`, `getScanDirectories` (reads
+  `lab.scan_directory_status`, so the schedule is the database's),
+  `getScanRuns`, `getScanFiles(Status=, StorageRootId=, PathPrefix=,
+  ScanRunId=, LatestPerFile=)` (`mtime_ns` comes back as text), and
+  `addScanDirectory` / `updateScanDirectory(id, ..., Clear=)` (own files;
+  `Clear=` sets `"window"`, `"rig"`, `"pair_with"` or `"notes"` to NULL, the
+  others cannot be) write `lab.scan_directory`, which `lab_rw` may not:
+  `canEditScanDirectories()` asks INSERT and UPDATE separately (for
+  `current_user`) and the database's refusal reaches the caller with its own
+  message. Intervals and the minimum age travel as whole minutes and window
+  times as `HH:mm` text; the class checks the window and the mode before any
+  SQL, and never the overlap, the time zone or the freeze, which are the
+  database's. `PathPrefix=` is `starts_with`, never `LIKE`.
+
+## The shared client (`+labclient`)
+
+`matlab/+labclient/` is the one client MATLAB programs record through when
+the database may be off or out of reach. The invariant: **nothing waits for the database and nothing fails because of
+it** — `DB.connect` returns `[]` (never an error), every record is written to
+the outbox first, and the sender sends once (the database keeps id + digest).
+Rules a change must keep:
+
+- **One setup per computer, one outbox per program**
+  (`docs/architecture.md` §4). Settings are one struct in the MATLAB
+  preference group `CarasLabDBClient` (`labclient.Prefs`; tests use
+  `Prefs.useTemporary`, env `CARASLABDB_CLIENT_PREFS_FILE`), the password is in
+  the MATLAB vault, the client folder is `%LOCALAPPDATA%\caraslabdb\client`
+  (env `CARASLABDB_CLIENT_DIR`; `DB.useTemporary` in tests), and a program's
+  records are under `tools/<tool>/` in it. Read prefs with `ispref` before
+  `getpref`.
+- **No program is named**, nor its classes or files, in code or in comments.
+  A program registers as a *tool*: `Sync.registerTool(name, hooks)`, the hooks
+  (`readSession`, `copyOfSession`, `assignSubject`) only for records about a
+  dataset *folder*. Every record carries its `tool`; there is no untagged
+  record. A MATLAB looks at, counts and sends only the outboxes of the tools
+  registered in it. Private JSON helpers live in `+labclient/private`.
+- **A record whose transaction fails for now steps aside.** `Sync.stepsAside`
+  (a deadlock, a serialization failure, a statement cancelled -- SQLSTATE
+  40P01 / 40001 / 57014) puts it
+  back to pending as `waiting: will try again: …`, tried again once another
+  record was sent or after `EdgesRetry`, so it holds up none behind it, and
+  the connection is kept. A server out of reach (`:Unreachable`), a broken
+  connection, `CarasLabDB:transactionInterrupted` (a program's tests of a
+  commit whose answer was lost rely on it) or the database starting up
+  (57P03) keeps the record's place,
+  `DB.lost`, and nothing else is sent. An edges record waits only while an
+  end of its edge is not in the database (`Sync.bothEndsThere`); any other
+  refusal fails it with the database's reason.
+- **Two MATLABs of one program share its outbox.** The claim is
+  an atomic rename (`Outbox.take`/`claim`); a claim keeps a heartbeat
+  (`Sync.beat` during long sends) and `recoverStale` gives back one whose
+  MATLAB stopped; the old owner then neither finishes nor beats it
+  (`Outbox.owns`: a claim is owned only while its heartbeat file names it).
+  `recoverStale` ages a claim with no heartbeat from when it first saw it
+  (never by the bundle file's time, which a rename keeps), deletes a stale
+  heartbeat before it moves the bundle back (so a new owner's is never
+  deleted) and keeps the note's flags. Double sends are harmless by id +
+  digest.
+- **`Outbox.put`** returns `added|unchanged|replaced`; a record not sent yet
+  (pending, held, failed) is replaced through a take (never half old, half
+  new; hash jobs dropped), and `labclient:Outbox:Claimed|Sent|Discarded`
+  are raised for the rest. `Outbox.update` ignores a capture that was replaced.
+- **A record the database would refuse is kept, held, never dropped and never
+  thrown back.** `Bundles.problems(b)` is the one judgment (no time, a
+  `Detail` field that is not a column of the event's type, a bad analysis
+  `status` -- any value given, a number too, as `CarasLabDB.recordEvent`
+  judges it -- a husbandry event with no measure, a dataset's
+  `recording_start` that is not time text, an output placed under a root
+  whose path breaks `Roots.pathProblem`); `Outbox.put` writes such a
+  record in `held` with the sentences as the reason and the flag
+  `Outbox.NotSendable`, and returns them as its second output. A path the
+  record cannot be judged on when it is made (an output not placed under a
+  root yet, a files record's outputs, a dataset's folder) is judged by the
+  sender with the same `Roots.pathProblem` and the record held, before
+  anything of it is sent. A program's
+  capture must not fail and its record must not be lost, so `Bundles.event`
+  stays permissive and `problems` never throws. Two rules: `problems` judges
+  exactly what the send path judges (a husbandry field that
+  `Bundles.notMeasured` is not sent, so its name is not looked at) and never
+  faults what the database would take; and `Bundles.detailColumns` is a copy
+  of `CarasLabDB.recordEventColumns` (the package has no database at hand
+  when a record is made), held equal by
+  `LabClientTests/theDetailColumnsAreTheOnesRecordEventTakes`. `FakeBackend`
+  refuses the same things as `recordEvent`, so a program's tests against the
+  fake see them.
+- **The interface has a version**: `labclient.Api.Version`, a whole number,
+  with `[ok, why] = labclient.Api.atLeast(n)`. Raise it by one, and add a line
+  to the list in `Api.m`, in any change that adds something a program can call
+  or changes what a call means (one raise per pull request is enough).
+  `useLabClient(n)` is how a program asks; it never puts a second copy on the
+  path and never throws.
+- **Records of no dataset** (`Bundles.event(..., SubjectId=)`): sent for that
+  subject, no session; an unknown subject holds the record
+  (`NeedsSubject`), and `Sync.subjectHolds`/`release` and the subject dialog
+  re-target it (rewrite `record.subject_id`, re-seal). The format is
+  `caraslabdb-bundle/2`, held byte for byte by a golden bundle in
+  `tests/matlab/testdata/`; a record of a format this client does not know is
+  left untouched. A JSON
+  detail column (`Bundles.JsonDetail`: `parameters`, `environment`,
+  `hardware_config`) travels as `<name>_json` text, sent with
+  `CarasLabDB.jsonText`; one given as a value is encoded once, by
+  `Bundles.event` (a bundle is decoded and encoded again before it is sent).
+- **Copies.** A record whose raw file is byte for byte a file of a recording
+  or behavior event already in the database (`Sync.copyOf`) is recorded as a
+  copy of that event, whichever program sent it first: every output becomes a
+  file of that event and its inputs that event's (an edges record), nothing
+  dropped. It is held when that event is not in force (read with
+  `ActiveOnly=false`: retracted, or corrected while its files stayed with it;
+  a withdrawn event's files stay active rows), or when the subject the record
+  is about -- the one it names, or the one its dataset's session, session
+  file or folder name gives -- is not that event's.
+- **Replacement files**: `Bundles.files(EventId=E, Outputs=items)` with an
+  item's `Replaces` registers new bytes at the same path of an event already
+  sent and records the old file `replaced` (`Sync.sendFiles`). `Replaces` may
+  name any earlier version (a program that saves often may name the first at every save):
+  `Sync.replaceFile` follows a version that was replaced since, by its
+  `replaced` dispositions, to the one present at the path, and a row that a
+  correction superseded since (a correction of the event re-points its files
+  to new rows of the same file) to its version in force first
+  (`Sync.versionInForce`; a retracted version, or one at another place, is
+  noted and left). Whether a file is gone is the file's (`Backend.fileDisposition`,
+  `lab.artifact_disposition_latest`), whichever of its rows a disposition was
+  recorded against, as the database's policy reads it. Two rules a change
+  must keep: a hop is followed only when it happened no later than this
+  record's `captured_at` (records can arrive out of order; when the hop is
+  later, the file sent late is the one recorded as replaced, never the newer
+  bytes by the older), and a time that does not read as a datetime means
+  nothing is recorded. `FakeBackend` keeps `occurred_at` and refuses what
+  `fn_artifact_disposition_policy` refuses, so the tests hold the sender to
+  the database's rules. An EVENT record's output is different:
+  `recordEvent`'s `replaces` must name the row present at the path. A files
+  record waits only while its event is not in the database: an event
+  corrected since gets the files as files of its version in force, a
+  retracted one holds the record. A send cut off half way is finished when it
+  is sent again (a copy registered before still records what it overwrote).
+- **Husbandry** events (`measure`, `weight_g`, `water_ml`, `health_status`)
+  go through `Bundles.event`, `Sync`, both backends and `CarasLabDB.recordEvent`.
+- `SubjectCache` keeps `lab.subject_current` + the `baseline weight` subject
+  variable in a JSON file; `status` never touches the network, `refresh` probes
+  first and never throws. It also keeps each
+  subject's current tags and variable values (`Backend.entityTags` /
+  `entityVariables`, read by `refresh` while its budget lasts; when they
+  cannot be read the ones in the file stay), given back by `tags` and
+  `variables`, each with an as-of time so "none" and "never asked" stay
+  apart. `labclient.Tags` is the tag syntax and the filter grammar of
+  the server's `design_docs/tagging.md` (§1, §2, §7) for tags held on a computer: pure, no
+  vocabulary, so a token nothing carries matches nothing and `unmatched`
+  names it. The package only READS tags and variables; they are written
+  through `@CarasLabDB` and the GUI.
+
+Tests: `tests/matlab/LabClientTests.m` (`FakeBackend`, temp prefs/vault/folder;
+no server, no Database Toolbox). Backend methods are the only seam to
+`@CarasLabDB`; keep `Backend`, `CarasBackend` and `FakeBackend` in step.
+`tests/matlab/BackendContractTests.m` holds them to it: every test runs twice
+(`Kind` `fake` and `real`) with the same lines, sending records with
+`labclient.Sync` and reading through the backend, the real kind connecting
+as the client connects (`Settings`, the vault's fake, `DB.connect()`, no
+`useBackend`) to the scratch database of `LabScratchDb`. It is the only test
+of the send path against PostgreSQL. When the two kinds disagree the database
+is right: change `FakeBackend` (or the client), never the assertion for one
+kind. A test there keeps to itself on the shared scratch database: its own
+subject (`makeWorld`), paths under its own key, bytes no other test writes
+(equal bytes are, rightly, a copy of the other event's file).
+
+See `examples/carasLabDB_demo.m` for the intended usage flow end-to-end
+(connect → reference data → subject/session → recording event → artifact →
+analysis event consuming it → retrieval → supersede correction). It's a
+walkthrough script, not an automated test, and assumes a reachable database.
+
+## The Python and R clients (`python/`, `r/caraslabdb/`)
+
+Two more clients of the same schema, for the lab's Python and R users. They
+add no table, function or privilege. `python/src/caraslabdb/` is a class
+`CarasLabDB` assembled from mixins (`_base.py` connection and SQL plumbing,
+`_reference.py`, `_events.py`, `_artifacts.py`, `_tags.py`, `_variables.py`,
+`_scans.py`; `_values.py` the helpers that need no database, `_rows.py` the
+result type). `r/caraslabdb/R/` is an R6 class defined in `client.R`, its
+methods added with `CarasLabDB$set(...)` in the other files, which
+`DESCRIPTION` lists under `Collate` (a new file goes there). Rules a change
+must keep:
+
+- **One surface, three languages.** A public method of `matlab/@CarasLabDB` is in
+  both clients under its name in `snake_case` with its arguments in
+  `snake_case`, the positional ones first and in the MATLAB order.
+  `tests/check_clients.py` reads the three sources as text and fails
+  otherwise, also when an argument's default or a constructor option
+  differs; it counts a Python method only on the class `CarasLabDB` (its
+  bases in `client.py`) and an R one only in a `Collate` file (a helper
+  also exported in `NAMESPACE`). An intended difference is listed there with
+  its reason (`ONLY_MATLAB`, `RENAMED`, `EXTRA`, `DEFAULTS_DIFFER`), never
+  left to drift. A method added
+  to the MATLAB class is added to both clients in the same change, and the
+  reverse. Where MATLAB returns several outputs or a struct, both clients
+  return one dict / named list with the same keys in `snake_case`.
+- **The SQL is the MATLAB class's.** Port a statement, do not redesign it:
+  the same views, the same `ORDER BY` (total, so a limit is stable), the same
+  write path (`lab.fn_tag`, `fn_set_variable`, `fn_unset_variable`,
+  `fn_define_variable`, `fn_retract`), `starts_with` never `LIKE`, `applies_to`
+  as comma-separated text, `mtime_ns` as text.
+- **Values are bound, never formatted into SQL.** Python: `_values.bind`
+  (psycopg `%s`); R: `binder()` / `bind_value` (`$n`, every parameter sent as
+  text with the cast it needs). Identifiers in a statement are the package's
+  own; a name that comes from a caller (an override key, a `record_event`
+  detail or output key, `clear=`) is checked against the row's columns or a
+  fixed list first (`_only_keys` / `only_names`, `check_identifier`), and
+  its value is held to the column's kind (`column_value` in both: a column
+  ending in `_at` takes a date-time, never text, which the session's zone
+  would read; `WHOLE_NUMBER_COLUMNS` take a whole number, which PostgreSQL
+  would otherwise round). Text carried from the database (`Text` /
+  `as_stored`) passes as it is.
+- **Nothing loses digits on the way in.** A float is sent as the shortest
+  decimal that reads back as the same double (`Decimal(repr(x))`;
+  `number_text`), a whole one as a whole number at any size (`exact_number`;
+  `72`, not `72.0`; `2.0**53` not `...992.0`), a timestamp with microseconds
+  and its offset (`time_text`
+  in R). R's `number_text` writes the digits itself from the double's exact
+  expansion (`exact_digits`, never `sprintf`, which is not exact on Windows)
+  and decides "reads back" by exact decimal arithmetic (`reads_back`), never
+  with `as.numeric()`, which is not correctly rounded and accepts texts
+  PostgreSQL reads as the neighbouring double; a text exactly half-way
+  between two doubles is never used (the next length is: `1e23` is sent as
+  `9.999999999999999e+22`), and a bit64 `integer64` is sent as its own
+  digits, also inside JSON. An `add_*` argument with a default (a flag, or a
+  choice such as `sex` or `kind`) given as None / NaN / NULL / NA takes that
+  default (Python leaves the column out; R uses `flag_or` / `text_or`),
+  never an explicit NULL and never a refusal. A Python `datetime` without a zone is refused (`unzonedTime`), also
+  in a JSON value, as is a numpy `datetime64`; text
+  is not a timestamp argument. JSON is encoded by the clients' own encoders
+  (`json_encode`), which keep every digit; `JsonText` / `json_text` send
+  text as written. A correction carries columns as the text PostgreSQL
+  prints (`_rows_as_text` / `rows_as_text`, values wrapped as `Text` /
+  `as_stored`), exactly like `pRowsAsText`.
+- **What a read returns.** Python: `Rows` (list of dicts with `columns`),
+  uuid as `str`, `numeric` as `Decimal`, jsonb parsed with fractions as
+  `Decimal` (loaders registered on the client's cursors only, never on a
+  connection it was given). `Rows.to_frame` types each column itself: letting
+  pandas infer from an object column passes whole numbers through float64
+  when a NULL is among them. R: a data frame, `bigint` as double
+  (`bigint = "numeric"`), jsonb as JSON text, driver-specific classes removed
+  (`tidy`).
+- **Transactions.** Every write of more than one statement runs in
+  `_transaction()` (Python, `connection.transaction()`) or
+  `private$transact()` (R, `BEGIN` / `COMMIT`, rollback on any exit). A
+  connection handed to the client must be in autocommit mode (Python) or
+  outside a transaction (R); the client refuses otherwise rather than commit
+  somebody else's work, and while the owner has a transaction open a write
+  of several statements is refused (`transactionInProgress`), never made a
+  savepoint of it (Python: the connection is not idle and the client is not
+  inside its own `_transaction`). R finds out with a setting made local to the
+  transaction (`foreign_transaction`): `transaction_timestamp() <>
+  statement_timestamp()` is true for every prepared statement and must not
+  come back.
+- **R values may carry names.** `digests["run1"]` is not `identical()` to
+  the same text without a name: compare text with `same_text`, and let the
+  typed-argument helpers (`as_text`, `check_uuid`) drop names. An empty
+  `list()` given for a JSON column is `{}`, not "not given" (`is_provided`,
+  `bind_value`), as an empty dict is in Python. A `TRUE` / `FALSE` argument
+  given as `NULL` or `NA` takes its default (`flag_or`): `isTRUE(x)` makes
+  `NA` FALSE, which is the default only where the default is `FALSE` (it
+  would make `active_only = NA` read the full history).
+- **R evaluates arguments lazily.** `private$send` forces the SQL text before
+  it looks at the parameters, because a caller may build the text while
+  binding them; keep that, and prefer building the text into a variable
+  before the call.
+- **A refused statement must leave nothing open.** With RPostgres a
+  statement with parameters is prepared and then bound (`private$send`);
+  binding executes it, and when the database refuses it there the result
+  object is cleared before the error is passed on. Without that the next
+  statement on the connection warns "Closing open result set, cancelling
+  previous query". Every statement goes through `private$fetch` /
+  `private$run`, never straight to DBI.
+- **Errors.** What a client refuses itself carries the MATLAB identifier
+  without the `CarasLabDB:` prefix (`CarasLabDBError.identifier`; an R
+  condition of class `CarasLabDB_<identifier>`). A database error is never
+  wrapped or caught and continued.
+- **The R driver.** The client is written against DBI and supports RPostgres
+  (CI). Its tests can also run through a connection opened by RPostgreSQL
+  (`CARASLABDB_TEST_DRIVER=RPostgreSQL`), which is how they are run on a
+  computer that has only the Ubuntu packages; that driver cannot bind NULL
+  and does not refuse several commands in one text, so nothing may depend on
+  it. This repository's development container has no access to CRAN.
+
+Tests: `python/tests` (pytest) and `r/caraslabdb/tests/testthat` (testthat;
+`tests/run_r_client_tests.R` runs them against the installed package). In
+both, the tests of values need no database and the rest need
+`CARASLABDB_TEST_DB`, a scratch database with the server's `schema.sql` and `grants.sql`,
+as a superuser; they commit their rows under random names. Assertions about
+what was stored read it back as text in SQL (`weight_g::text`), not through
+the client. `examples/caraslabdb_demo.py` and `examples/caraslabdb_demo.R`
+are the walkthroughs, and each suite runs its own.
+
+## MATLAB coding conventions (enforced, not optional)
+
+- Target **MATLAB R2024b or later** (developed on R2025a).
+- Parse all function inputs with the `arguments` block syntax (Name=Value
+  style throughout this codebase).
+- `arguments` default values are validated eagerly (R2024b and later), so
+  `double {mustBeInteger} = NaN` fails even when the argument is omitted —
+  use `double {mustBeInteger, mustBeScalarOrEmpty} = []` for optional
+  integer scalars (see `NChannels` in multiple files for the pattern).
+- Split large methods into their own file under `@CarasLabDB/`, signature
+  declared in `CarasLabDB.m`'s `methods` block — do not grow
+  `CarasLabDB.m` itself with large method bodies.
+- Any official MathWorks toolbox may be assumed available (this project
+  relies on Database Toolbox).
+- Use `getpref` and `setpref` to store user-specific configuration for all GUIs.
+- All GUIs should be efficient and intuitive --- avoid unnecessary clicks.
+- All GUIs should include keyboard shortcuts for common actions (e.g., Ctrl+S to save), including Ctrl+? to display a help dialog with the current keyboard shortcuts. Use similar keyboard shortcuts across all GUIs for consistency.
+
+## Running the tests
+
+All of them need no production server and must never use one. On a computer
+whose environment sets `PGUSER`, `PGDATABASE` and so on, set every `PG*`
+variable yourself.
+
+- **MATLAB**, on Windows: `tests\Run-MatlabTests.ps1 [-Admin <login>]
+  [-PrefDir <folder>] [Class[/pattern] ...]`. MATLAB runs on a desktop that is
+  never shown (`-Visible` to watch), with a timeout, and exit 3 with an
+  `ACTION NEEDED` block if a dialog waits for a person. Without `-Admin` (or
+  `CARASLABDB_MTEST_ADMIN`) the tests that need a database are left out.
+  `tests/matlab/LabScratchDb.m` makes and drops a scratch database
+  (`CARASLABDB_MTEST_DB`, `_HOST`, `_PORT`).
+- **Python**: `pip install -e "python[test]"`, then, on a database of its own
+  with the server's `schema.sql` and `grants.sql`, as a superuser,
+  `CARASLABDB_TEST_DB=<db> python -m pytest python/tests`.
+- **R**: `R CMD INSTALL r/caraslabdb`, then `CARASLABDB_TEST_DB=<db> Rscript
+  tests/run_r_client_tests.R`.
+- **Text checks**: `python tests/check_clients.py` (the three clients have the
+  same methods), `python tools/check_integration.py --self-test`, `python
+  tests/check_matlab_syntax.py` (needs Octave).
+
+CI (`.github/workflows/tests.yml`) runs all of these on Linux, with the
+server's default branch checked out for its schema.

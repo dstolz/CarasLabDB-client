@@ -1,0 +1,24 @@
+# CarasLabDB-client
+
+The client of the Caras Lab database, for MATLAB, Python and R.
+
+**Connecting a program to the lab database?** Add *this* repository to it as a
+submodule at `external/CarasLabDB-client` and follow
+[INTEGRATING.md](INTEGRATING.md). The server repository,
+[CarasLabDB](https://github.com/dstolz/CarasLabDB), is never added to a
+program.
+
+| Folder | What |
+|---|---|
+| `matlab/+labclient` | Recording from a program, also while the server is out of reach: an outbox on disk, a sender, a status light, a settings window |
+| `matlab/@CarasLabDB` | The whole database from a MATLAB script, while the server is up |
+| `python/`, `r/caraslabdb/` | The same methods for Python and R |
+| `useLabClient.m` | The one function a MATLAB program calls to load the client |
+| `tools/check_integration.py` | Checks that a program uses the client as it should |
+| `docs/architecture.md` | Which repository holds what, and the contract between them |
+
+The desktop app for browsing and entering data is
+[CarasLabDB-app](https://github.com/dstolz/CarasLabDB-app).
+
+MATLAB R2024b or later with Database Toolbox; Python 3 with psycopg 3; R with
+DBI and RPostgres. License: see [LICENSE](LICENSE).
