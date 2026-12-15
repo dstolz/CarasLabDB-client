@@ -42,7 +42,7 @@ classdef Sync
     %     T = labclient.Sync.subjectHolds()    % the records waiting for a subject
     %     labclient.Sync.release(folderId, subjectId, datasets)
     %     tf = labclient.Sync.enabled()        % the settings say Enabled and CarasLabDB can be used
-    %     labclient.Sync.registerTool(name, hooks, TakesUntagged=false)   % see "Tools and their hooks"
+    %     labclient.Sync.registerTool(name, hooks)   % see "Tools and their hooks"
     %
     %   Sending a "files" record (labclient.Bundles.files) registers copies of
     %   files an event produced, once each, after the event (an event
@@ -56,38 +56,40 @@ classdef Sync
     %   water_ml, health_status; a column not measured is not sent).
     %   A record whose raw files are byte for byte files of a recording or
     %   behavior event already in the database is recorded as a copy of that
-    %   event's files, whichever toolbox sent it first: all its files become
+    %   event's files, whichever program sent it first: all its files become
     %   files of that event, and its inputs that event's inputs. It is held
     %   when that event is not in force (retracted, or corrected while its
     %   files stayed with it), or is another subject's than the one the
     %   record names or its dataset gives.
     %
-    %   Tools and their hooks. A record about a dataset FOLDER (the folder
-    %   of one recording, say) needs the toolbox that made it for three
-    %   things only that toolbox knows: reading the dataset's session file,
-    %   noting a copy of another session in it, and noting the subject a
-    %   person assigned. A toolbox registers them once per MATLAB, under a
-    %   name of its own choosing:
+    %   Tools and their hooks. Every record names its tool (the name of the
+    %   program that recorded it: labclient.Bundles.event(Tool=...)), and
+    %   each tool has an outbox of its own (labclient.Outbox). A program
+    %   registers its tool once per MATLAB:
     %
-    %     labclient.Sync.registerTool("my_toolbox", struct( ...
+    %     labclient.Sync.registerTool("my_program")
+    %
+    %   A MATLAB looks at, counts and sends only the records of the tools
+    %   registered in it; the records of any other tool are not touched or
+    %   counted. Hooks are needed only by a program whose records name a
+    %   dataset FOLDER (the folder of one recording, say): three things only
+    %   that program knows -- reading the dataset's session file, noting a
+    %   copy of another session in it, and noting the subject a person
+    %   assigned:
+    %
+    %     labclient.Sync.registerTool("my_program", struct( ...
     %         "readSession",   @(folder, name) ..., ...   % struct: session_id, subject_id, recording_event_id
     %         "copyOfSession", @(folder, name, sessionId, kind, eventId) ..., ...
     %         "assignSubject", @(folder, name, subjectId) ...))
     %
-    %   A record carries its tool in dataset.tool. This package knows no
-    %   toolbox by name: a dataset record that names no tool (written before
-    %   records named their tool; labclient.Bundles.Untagged) belongs to the
-    %   toolbox that says so when it registers (TakesUntagged=true), and
-    %   waits untouched while none has.
+    %   A dataset record of a tool that registered without all three hooks
+    %   waits untouched. A record of no dataset folder needs none.
     %
-    %   THE SHARED OUTBOX RULE: several MATLABs (of different toolboxes) may
-    %   run over one outbox; a process never claims a record it cannot fully
-    %   send, so a record whose tool is not registered here is left untouched
-    %   (not claimed, not failed) for a process that has it. A record with no
-    %   dataset folder needs no hooks and any process sends it. The claim
-    %   itself is a rename that one process wins; a claim keeps a heartbeat
-    %   (kept fresh while the record is worked on) and is given back when
-    %   its MATLAB stopped; sending a record twice writes it once.
+    %   Two MATLABs running one program share its outbox. The claim is a
+    %   rename that one process wins; a claim keeps a heartbeat (kept fresh
+    %   while the record is worked on) and is given back when its MATLAB
+    %   stopped; sending a record twice writes it once. A record of a format
+    %   this client does not read is left where it is, counted as waiting.
     %
     %   A record with no dataset can name its subject directly
     %   (labclient.Bundles.event, SubjectId=): it is sent for that subject
@@ -151,88 +153,64 @@ classdef Sync
             tf = s.Enabled && (labclient.DB.hasFactory() || labclient.CarasBackend.hasClass());
         end
 
-        function registerTool(name, hooks, opts)
-            %registerTool  Say how this MATLAB's toolbox NAME reads and writes its datasets' session files.
-            %   HOOKS is a struct of function handles: readSession(folder,
-            %   name) returning a struct with session_id, subject_id and
-            %   recording_event_id (strings, "" for none);
-            %   copyOfSession(folder, name, sessionId, kind, eventId) and
-            %   assignSubject(folder, name, subjectId). Registering again
-            %   replaces the registration (hooks and TakesUntagged). Records
-            %   of datasets of NAME are sent only by a MATLAB that registered
-            %   it (see the class help).
-            %
-            %   TakesUntagged=true: NAME also sends, with these hooks, the
-            %   dataset records that name no tool (labclient.Bundles.Untagged:
-            %   written before records named their tool). Only the toolbox
-            %   that wrote such records says so. One tool per MATLAB can:
-            %   another is refused (labclient:Sync:UntaggedTaken), since no
-            %   record may be sent through hooks that are not its own.
+        function registerTool(name, hooks)
+            %registerTool  Make tool NAME (a program) known to this MATLAB: its outbox is looked at, counted and sent from here.
+            %   NAME matches ^[a-z][a-z0-9_]*$ (labclient:Bundles:BadTool
+            %   otherwise); it is the Tool= of the records the program makes.
+            %   HOOKS, which may be left out, is a struct of function
+            %   handles for a program whose records name a dataset folder:
+            %   readSession(folder, name) returning a struct with
+            %   session_id, subject_id and recording_event_id (strings, ""
+            %   for none); copyOfSession(folder, name, sessionId, kind,
+            %   eventId) and assignSubject(folder, name, subjectId). A member
+            %   given must be a function handle. Registering again replaces
+            %   the registration.
             arguments
-                name (1,1) string {mustBeNonzeroLengthText}
-                hooks (1,1) struct
-                opts.TakesUntagged (1,1) logical = false
+                name (1,1) string
+                hooks (1,1) struct = struct()
             end
-            if name == labclient.Bundles.Untagged
-                error("labclient:Sync:BadName", ...
-                    "%s is not a tool's name: it stands for the records that name no tool.", name);
-            end
-            need = ["readSession" "copyOfSession" "assignSubject"];
-            for f = need
-                if ~isfield(hooks, f) || ~isa(hooks.(f), "function_handle")
-                    error("labclient:Sync:BadHooks", "The hooks of tool %s must have a function handle %s.", name, f);
+            labclient.Bundles.checkTool(name);
+            known = ["readSession" "copyOfSession" "assignSubject"];
+            kept = struct();
+            for f = reshape(string(fieldnames(hooks)), 1, [])
+                if ~any(f == known)
+                    error("labclient:Sync:BadHooks", "%s is not a hook of tool %s (they are %s).", f, name, strjoin(known, ", "));
                 end
-            end
-            if opts.TakesUntagged
-                other = labclient.Sync.untaggedTool();
-                if other ~= "" && other ~= name
-                    error("labclient:Sync:UntaggedTaken", ...
-                        "The dataset records that name no tool are tool %s's in this MATLAB already: %s cannot take them too.", ...
-                        other, name);
+                if ~isa(hooks.(f), "function_handle")
+                    error("labclient:Sync:BadHooks", "The hook %s of tool %s must be a function handle.", f, name);
                 end
+                kept.(f) = hooks.(f);
             end
             R = labclient.Sync.registry();
-            R.(matlab.lang.makeValidName(name)) = struct("name", name, "untagged", opts.TakesUntagged, ...
-                "hooks", struct("readSession", hooks.readSession, "copyOfSession", hooks.copyOfSession, ...
-                "assignSubject", hooks.assignSubject));
+            R.(name) = struct("name", name, "hooks", kept);
             labclient.Sync.registry(R);
         end
 
         function unregisterTool(name)
-            %unregisterTool  Forget tool NAME's hooks in this MATLAB.
+            %unregisterTool  Forget tool NAME in this MATLAB: its outbox is no longer looked at.
             arguments
                 name (1,1) string
             end
             R = labclient.Sync.registry();
-            key = matlab.lang.makeValidName(name);
-            if isfield(R, key)
-                R = rmfield(R, key);
+            if isfield(R, name)
+                R = rmfield(R, name);
                 labclient.Sync.registry(R);
             end
         end
 
         function tf = hasTool(name)
-            %hasTool  True when tool NAME is registered in this MATLAB ("" needs none: always true).
-            %   labclient.Bundles.Untagged: true when a tool registered here
-            %   takes the dataset records that name no tool.
+            %hasTool  True when tool NAME is registered in this MATLAB.
             name = string(name);
-            if name == labclient.Bundles.Untagged
-                tf = labclient.Sync.untaggedTool() ~= "";
-                return
-            end
-            tf = name == "" || isfield(labclient.Sync.registry(), matlab.lang.makeValidName(name));
+            tf = isscalar(name) && ~ismissing(name) && isfield(labclient.Sync.registry(), name);
         end
 
-        function name = untaggedTool()
-            %untaggedTool  The tool registered here that takes the dataset records naming no tool ("" when none).
-            name = "";
+        function tf = hasHooks(name)
+            %hasHooks  True when tool NAME is registered here with all three hooks (a dataset folder's records need them).
+            tf = false;
             R = labclient.Sync.registry();
-            for f = reshape(string(fieldnames(R)), 1, [])
-                if R.(f).untagged
-                    name = string(R.(f).name);
-                    return
-                end
-            end
+            name = string(name);
+            if ~isscalar(name) || ~isfield(R, name); return; end
+            tf = all(isfield(R.(name).hooks, ["readSession" "copyOfSession" "assignSubject"]));
         end
 
         function names = tools()
@@ -245,24 +223,14 @@ classdef Sync
         end
 
         function h = hooks(name)
-            %hooks  The hooks of tool NAME (labclient:Sync:NoTool when it is not registered here).
-            %   labclient.Bundles.Untagged gives the hooks of the tool that
-            %   takes the dataset records naming no tool.
+            %hooks  The hooks of tool NAME (labclient:Sync:NoTool when it is not registered here or lacks one).
             name = string(name);
-            if name == labclient.Bundles.Untagged
-                name = labclient.Sync.untaggedTool();
-                if name == ""
-                    error("labclient:Sync:NoTool", ...
-                        "No tool running in this MATLAB takes the dataset records that name no tool: they wait for one that does.");
-                end
-            end
             R = labclient.Sync.registry();
-            key = matlab.lang.makeValidName(name);
-            if name == "" || ~isfield(R, key)
+            if ~isscalar(name) || ~isfield(R, name) || ~labclient.Sync.hasHooks(name)
                 error("labclient:Sync:NoTool", ...
-                    "The tool %s is not running in this MATLAB: its datasets' records wait for it.", name);
+                    "The tool %s is not registered in this MATLAB with the hooks its datasets' records need: they wait for it.", name);
             end
-            h = R.(key).hooks;
+            h = R.(name).hooks;
         end
 
         function r = useManual()
@@ -350,8 +318,9 @@ classdef Sync
         function r = sendNext(b)
             %sendNext  Claim and send the next record that may go; R.outcome "none" when nothing may.
             r = struct("id", "", "outcome", "none", "reason", "");
-            for id = labclient.Sync.nextIds()
-                claim = labclient.Outbox.claim(id);
+            [ids, tools] = labclient.Sync.nextIds();
+            for k = 1:numel(ids)
+                claim = labclient.Outbox.claim(ids(k), Tool=tools(k));
                 if isempty(claim); continue; end   % another MATLAB took it
                 r = labclient.Sync.sendClaimed(b, claim);
                 labclient.DB.outboxChanged();
@@ -360,21 +329,20 @@ classdef Sync
         end
 
         function T = subjectHolds()
-            %subjectHolds  The records held for a subject: folder_id, name, folder, bundle_id, tool (a row each).
+            %subjectHolds  The records held for a subject (of the registered tools): folder_id, name, folder, bundle_id, tool (a row each).
             %   A dataset's record: folder_id is the subject its folder's
-            %   name gives, name and folder the dataset's, tool its tool
-            %   (labclient.Bundles.Untagged when it names none). A
+            %   name gives, name and folder the dataset's. A
             %   record of no dataset that names its subject
             %   (labclient.Bundles.event, SubjectId=): folder_id is that
-            %   subject id, folder and tool "", name says what the record is
-            %   ("husbandry 2026-11-17").
+            %   subject id, folder "", name says what the record is
+            %   ("husbandry 2026-11-17"). tool is the record's tool.
             T = table(strings(0, 1), strings(0, 1), strings(0, 1), strings(0, 1), strings(0, 1), ...
                 'VariableNames', {'folder_id', 'name', 'folder', 'bundle_id', 'tool'});
             H = labclient.Outbox.list(State="held");
             for k = 1:height(H)
-                n = labclient.Outbox.note(H.id(k), "held");
+                n = labclient.Outbox.note(H.id(k), "held", Tool=H.tool(k));
                 if ~any(n.flags == labclient.Sync.NeedsSubject); continue; end
-                b = labclient.Outbox.read(H.id(k));
+                b = labclient.Outbox.read(H.id(k), Tool=H.tool(k));
                 if isempty(b) || b.type ~= "event"; continue; end
                 d = b.record.dataset;
                 if string(d.folder) ~= ""
@@ -382,7 +350,7 @@ classdef Sync
                         labclient.Bundles.toolOf(b), 'VariableNames', T.Properties.VariableNames);
                 else
                     nm = string(b.record.event.event_type) + " " + extractBefore(string(b.record.event.occurred_at) + "          ", 11);
-                    row = table(string(b.record.subject_id), strtrim(nm), "", b.bundle_id, "", ...
+                    row = table(string(b.record.subject_id), strtrim(nm), "", b.bundle_id, labclient.Bundles.toolOf(b), ...
                         'VariableNames', T.Properties.VariableNames);
                 end
                 T = [T; row]; %#ok<AGROW>
@@ -432,24 +400,20 @@ classdef Sync
             %     - a dataset's record (folder ~= ""): SUBJECTID is noted in
             %       its session file through its tool's assignSubject hook
             %       (labclient:Sync:NoTool when this MATLAB does not run that
-            %       tool; a row that names no tool is the tool's that takes
-            %       the records naming none); the folder is not renamed;
+            %       tool with its hooks); the folder is not renamed;
             %     - a record of no dataset (folder == "", matched by its
             %       bundle_id): its subject id is rewritten to SUBJECTID
             %       (the old one is kept in the event's attributes as
             %       subject_assigned_from) and the record sealed again.
-            %   DATASETS needs the columns name and folder, and bundle_id and
-            %   tool for those two kinds (as subjectHolds gives them).
+            %   DATASETS needs the columns name, folder and tool, and bundle_id
+            %   for a record of no dataset (as subjectHolds gives them).
             subjectId = string(subjectId);
             folderId = string(folderId);
             vars = string(datasets.Properties.VariableNames);
-            hasTool = ismember("tool", vars);
             hasBundle = ismember("bundle_id", vars);
             for k = 1:height(datasets)
                 if string(datasets.folder(k)) == ""; continue; end
-                tool = labclient.Bundles.Untagged;
-                if hasTool && string(datasets.tool(k)) ~= ""; tool = string(datasets.tool(k)); end
-                h = labclient.Sync.hooks(tool);
+                h = labclient.Sync.hooks(string(datasets.tool(k)));
                 h.assignSubject(datasets.folder(k), datasets.name(k), subjectId);
             end
             T = labclient.Sync.subjectHolds();
@@ -472,7 +436,7 @@ classdef Sync
         function r = sendClaimed(be, claim)
             %sendClaimed  Send the claimed record CLAIM through backend BE and end the claim.
             r = struct("id", claim.id, "outcome", "", "reason", "");
-            note = labclient.Outbox.note(claim.id, "claimed");
+            note = labclient.Outbox.note(claim.id, "claimed", Tool=claim.tool);
             % What a person decided (send as me) stays; what the last try
             % found missing is found again by the next.
             keep = reshape(setdiff(note.flags, [labclient.Sync.NeedsSubject, labclient.Sync.NeedsLogin, ...
@@ -483,7 +447,7 @@ classdef Sync
             labclient.Sync.state(st);
             clearClaim = onCleanup(@() labclient.Sync.endClaim());
             try
-                b = labclient.Outbox.read(claim.id);
+                b = labclient.Outbox.read(claim.id, Tool=claim.tool);
                 if b.type == "edges"
                     [state, reason] = labclient.Sync.sendEdges(be, b);
                 elseif b.type == "files"
@@ -594,30 +558,34 @@ classdef Sync
             labclient.Sync.state(st);
         end
 
-        function ids = nextIds()
-            %nextIds  The sealed pending records that may go now, oldest first.
+        function [ids, tools] = nextIds()
+            %nextIds  The sealed pending records of the registered tools that may go now, oldest first (and their tools).
             T = labclient.Outbox.list(State="pending");
             T = T(T.sealed, :);
             ids = strings(1, 0);
+            tools = strings(1, 0);
             if isempty(T); return; end
             waiting = labclient.Outbox.list();
             waiting = waiting.id(waiting.state ~= "done" & waiting.state ~= "discarded");
             st = labclient.Sync.state();
             nowT = datetime("now", "TimeZone", "local");
             for k = 1:height(T)
-                b = labclient.Outbox.read(T.id(k));
+                b = labclient.Outbox.read(T.id(k), Tool=T.tool(k));
                 if isempty(b); continue; end
-                % The shared-outbox rule: a record this MATLAB cannot fully
-                % send (its dataset's tool is not running here) is left for
-                % one that can; it is neither claimed nor failed.
-                if b.type == "event" && ~labclient.Sync.hasTool(labclient.Bundles.toolOf(b)); continue; end
+                % A record about a dataset folder this MATLAB cannot fully
+                % send (its tool has no hooks here) waits, neither claimed
+                % nor failed.
+                if b.type == "event" && string(b.record.dataset.folder) ~= "" ...
+                        && ~labclient.Sync.hasHooks(labclient.Bundles.toolOf(b))
+                    continue
+                end
                 if any(ismember(b.after, waiting)); continue; end   % after a record still to be sent
                 if startsWith(T.note(k), "waiting")
                     % its files were not there (edges, files), a folder's
                     % raw files are still being hashed (an event), or its
                     % transaction failed for now (a deadlock, stepsAside): tried
                     % again once something was sent since, or after EdgesRetry
-                    n = labclient.Outbox.note(T.id(k), "pending");
+                    n = labclient.Outbox.note(T.id(k), "pending", Tool=T.tool(k));
                     at = NaT("TimeZone", "local");
                     try
                         at = datetime(n.at, "InputFormat", labclient.Bundles.TimeFormat, "TimeZone", "local");
@@ -627,6 +595,7 @@ classdef Sync
                     if ~sentSince && ~isnat(at) && seconds(nowT - at) < labclient.Sync.EdgesRetry; continue; end
                 end
                 ids(end + 1) = T.id(k); %#ok<AGROW>
+                tools(end + 1) = T.tool(k); %#ok<AGROW>
             end
         end
 
@@ -659,7 +628,7 @@ classdef Sync
                     return
                 end
             end
-            [sid, subject, why, need] = labclient.Sync.resolveSession(be, b.record, roots, s);
+            [sid, subject, why, need] = labclient.Sync.resolveSession(be, b.tool, b.record, roots, s);
             if need == "wait"
                 state = "pending";
                 reason = why;
@@ -734,7 +703,7 @@ classdef Sync
             skipped = reshape(string(out.SkippedInputs), 1, []);
             if ~isempty(skipped)
                 items = b.record.inputs(ismember([b.record.inputs.artifact_id], skipped));
-                labclient.Outbox.put(labclient.Bundles.edges(EventId=ev.event_id, Inputs=items, ...
+                labclient.Outbox.put(labclient.Bundles.edges(Tool=b.tool, EventId=ev.event_id, Inputs=items, ...
                     CapturedBy=b.captured_by));
                 reason = reason + sprintf("; %d input(s) sent later, when their files are in the database", ...
                     numel(skipped));
@@ -886,7 +855,7 @@ classdef Sync
             % a record must not file its files under another animal's event
             ds = b.record.dataset;
             if string(ds.folder) ~= ""
-                [want, whose] = labclient.Sync.datasetSubject(be, b.record, roots, s);
+                [want, whose] = labclient.Sync.datasetSubject(be, b.tool, b.record, roots, s);
             else
                 want = string(b.record.subject_id);
                 whose = "the subject it names";
@@ -931,12 +900,12 @@ classdef Sync
             end
             if ~isempty(ins)
                 % what the recording read, as inputs of E (sendEdges waits for a file not there yet)
-                labclient.Outbox.put(labclient.Bundles.edges(EventId=E, Inputs=ins, CapturedBy=b.captured_by));
+                labclient.Outbox.put(labclient.Bundles.edges(Tool=b.tool, EventId=E, Inputs=ins, CapturedBy=b.captured_by));
             end
             if string(ds.folder) ~= "" && S ~= ""
                 % the folder's session file takes that session (the tool's own file, so its hook);
                 % a record of no dataset has none, and an event with no session gives none
-                h = labclient.Sync.hooks(labclient.Bundles.toolOf(b));
+                h = labclient.Sync.hooks(b.tool);
                 h.copyOfSession(string(ds.folder), string(ds.name), S, ev.event_type, E);
             end
             state = "done";
@@ -1313,14 +1282,14 @@ classdef Sync
             how = "was corrected more than " + labclient.Sync.ReplaceHops + " times: its version in force was not looked for";
         end
 
-        function [subject, whose] = datasetSubject(be, rec, roots, s)
+        function [subject, whose] = datasetSubject(be, tool, rec, roots, s)
             %datasetSubject  The subject dataset record REC is about, found as resolveSession finds it, nothing written ("" for none).
             %   The subject of its session in the database (the one the
             %   record or the folder's session file names, or the one at the
             %   folder), else the one its session file names, else the one
             %   its folder's name gives. WHOSE says which.
             ds = rec.dataset;
-            hooks = labclient.Sync.hooks(labclient.Bundles.toolOf(struct("record", rec)));
+            hooks = labclient.Sync.hooks(tool);
             ses = hooks.readSession(string(ds.folder), string(ds.name));
             for sid = unique([string(ds.session_id), string(ses.session_id)], "stable")
                 if sid == ""; continue; end
@@ -1406,7 +1375,7 @@ classdef Sync
                 && string(A.checksum(1)) ~= string(B.checksum(1));
         end
 
-        function [sid, subject, why, need] = resolveSession(be, rec, roots, s)
+        function [sid, subject, why, need] = resolveSession(be, tool, rec, roots, s)
             %resolveSession  The record's session in the database, created when it is not there yet.
             %   A record of no dataset has no session; when it names a
             %   subject (rec.subject_id) the subject must be in the database,
@@ -1429,7 +1398,7 @@ classdef Sync
                 subject = want;
                 return
             end
-            hooks = labclient.Sync.hooks(labclient.Bundles.toolOf(struct("record", rec)));
+            hooks = labclient.Sync.hooks(tool);
             if sid ~= ""
                 T = be.sessions(struct("SessionId", sid));
                 if height(T) > 0

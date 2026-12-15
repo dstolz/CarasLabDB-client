@@ -146,11 +146,12 @@ classdef Panel < handle
         end
 
         function T = refreshOutbox(obj)
-            %refreshOutbox  Show the outbox: state, captured, what, dataset, note (one row per record).
+            %refreshOutbox  Show the outbox: state, captured, what, dataset, note (one row per record), and the tool first when several are registered.
             T = labclient.Outbox.list();
             T = T(T.state ~= "done" & T.state ~= "discarded", :);
             n = height(T);
-            data = cell(n, 5);
+            several = numel(labclient.Sync.tools()) > 1;
+            data = cell(n, 5 + several);
             for k = 1:n
                 what = T.type(k);
                 ds = "";
@@ -166,8 +167,18 @@ classdef Panel < handle
                 end
                 st = T.state(k);
                 if st == "pending" && ~T.sealed(k); st = "hashing"; end
-                data(k, :) = {char(st), char(T.captured_at(k)), char(what), char(ds), char(T.note(k))};
+                row = {char(st), char(T.captured_at(k)), char(what), char(ds), char(T.note(k))};
+                if several; row = [{char(T.tool(k))}, row]; end %#ok<AGROW>
+                data(k, :) = row;
             end
+            names = {'State', 'Captured', 'What', 'Dataset', 'Note'};
+            widths = {70, 170, 130, 150, 'auto'};
+            if several
+                names = [{'Tool'}, names];
+                widths = [{110}, widths];
+            end
+            obj.Ctl.Outbox.ColumnName = names;
+            obj.Ctl.Outbox.ColumnWidth = widths;
             obj.Ctl.Outbox.Data = data;
             obj.OutboxIds = T.id;
             c = labclient.Outbox.counts();
