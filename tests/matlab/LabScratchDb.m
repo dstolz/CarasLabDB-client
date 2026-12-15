@@ -1,8 +1,9 @@
 classdef LabScratchDb < matlab.unittest.fixtures.Fixture
 %LABSCRATCHDB Shared test fixture: a throwaway lab_mtest database.
 %
-%   Setup creates the database lab_mtest, applies design_docs/schema.sql and
-%   design_docs/grants.sql, creates the login role lab_mtest_rw as a member
+%   Setup creates the database lab_mtest (CARASLABDB_MTEST_DB), applies
+%   schema.sql and grants.sql of the server repository (see below), creates
+%   the login role lab_mtest_rw (the database's name and _rw) as a member
 %   of lab_rw (not a superuser, so the tests exercise the grants) with a
 %   person row of its own, and opens two CarasLabDB connections:
 %       Db     as lab_mtest_rw -- what the tests use;
@@ -20,6 +21,17 @@ classdef LabScratchDb < matlab.unittest.fixtures.Fixture
 %       CARASLABDB_MTEST_HOST            default "localhost"
 %       CARASLABDB_MTEST_PORT            default 5432
 %       CARASLABDB_MTEST_PGBIN           folder holding psql (default: the PATH)
+%       CARASLABDB_MTEST_DB              the scratch database's name (default
+%                                        lab_mtest; letters, digits and _); its
+%                                        login role is that name and _rw. Two
+%                                        runs that overlap need a name each.
+%       CARASLABDB_SERVER_DIR            a checkout of the server repository
+%                                        (CarasLabDB), whose design_docs\schema.sql
+%                                        and grants.sql are applied. Default: a
+%                                        folder CarasLabDB beside this repository
+%                                        (or, when this one is a submodule of the
+%                                        app, beside the app). Without them the
+%                                        fixture stops with a message saying so.
 %   e.g.
 %       setenv("CARASLABDB_MTEST_ADMIN", "postgres")
 %       setenv("CARASLABDB_MTEST_PGBIN", "C:\Program Files\PostgreSQL\16\bin")
@@ -30,15 +42,18 @@ classdef LabScratchDb < matlab.unittest.fixtures.Fixture
 %   as Incomplete); the database-free tests still run.
 %
 %   Use a development server, never the lab's production one. Setup will not
-%   touch an existing lab_mtest or lab_mtest_rw unless it carries this
+%   touch an existing scratch database or role unless it carries this
 %   fixture's marker comment (left by an interrupted earlier run).
+%
+%   The CarasLabDB-app repository holds this repository as a submodule
+%   (external/CarasLabDB-client) and uses this fixture from there.
 %
 %   See also TAGTESTS, VARIABLETESTS, TAGGUITESTS.
 
     properties (Constant)
-        DbName      = "lab_mtest"
-        RwRole      = "lab_mtest_rw"
-        PersonEmail = "lab_mtest_rw@example.invalid"
+        DbName      = LabScratchDb.fromEnv("CARASLABDB_MTEST_DB", "lab_mtest")
+        RwRole      = LabScratchDb.fromEnv("CARASLABDB_MTEST_DB", "lab_mtest") + "_rw"
+        PersonEmail = LabScratchDb.fromEnv("CARASLABDB_MTEST_DB", "lab_mtest") + "_rw@example.invalid"
         Marker      = "CarasLabDB MATLAB test scratch object; safe to drop"
     end
 
@@ -51,7 +66,8 @@ classdef LabScratchDb < matlab.unittest.fixtures.Fixture
         RootId double = []                  % storage_root the tests' paths live under
         ConnectOutput (1,1) string = ""     % command-window text of constructing Db
         ConnectWarningId (1,1) string = ""  % lastwarn identifier after constructing Db
-        RepoRoot (1,1) string = ""
+        RepoRoot (1,1) string = ""          % this repository (the client)
+        ServerDir (1,1) string = ""         % the server repository's checkout (CARASLABDB_SERVER_DIR)
         Host (1,1) string = "localhost"
         Port (1,1) double = 5432
         AdminUser (1,1) string = ""
@@ -74,7 +90,9 @@ classdef LabScratchDb < matlab.unittest.fixtures.Fixture
             fx.TeardownDescription = "Drop the scratch database " + fx.DbName;
             fx.RepoRoot = string(fileparts(fileparts(fileparts(mfilename("fullpath")))));
             fx.SavedPath = path;
-            addpath(fx.RepoRoot);
+            if exist("CarasLabDB", "class") ~= 8
+                addpath(char(fullfile(fx.RepoRoot, "matlab")));   % only when no copy is on the path: never two
+            end
 
             fx.AdminUser = string(getenv("CARASLABDB_MTEST_ADMIN"));
             if strlength(fx.AdminUser) == 0
@@ -94,6 +112,7 @@ classdef LabScratchDb < matlab.unittest.fixtures.Fixture
                 fx.Port = str2double(getenv("CARASLABDB_MTEST_PORT"));
             end
 
+            fx.ServerDir = LabScratchDb.findServerDir(fx.RepoRoot);
             fx.createDatabase();
             fx.connect();
             fx.Available = true;
@@ -248,6 +267,44 @@ classdef LabScratchDb < matlab.unittest.fixtures.Fixture
     end
 
     methods (Static)
+        function v = fromEnv(name, default)
+            %FROMENV Environment variable NAME as a database name, DEFAULT when unset; a bad name is an error.
+            v = string(getenv(name));
+            if strlength(v) == 0
+                v = string(default);
+            elseif isempty(regexp(char(v), '^[a-z][a-z0-9_]{0,40}$', 'once'))
+                error("LabScratchDb:badName", ...
+                    "%s=%s is not usable as a database name: lower-case letters, digits and _, starting with a letter.", name, v);
+            end
+        end
+
+        function dir = findServerDir(repoRoot)
+            %FINDSERVERDIR The server repository's checkout: CARASLABDB_SERVER_DIR, else a CarasLabDB folder beside this repository.
+            %   Beside the app too when this repository is the app's submodule
+            %   (external/CarasLabDB-client). A checkout without
+            %   design_docs\schema.sql and grants.sql is an error that says so.
+            given = string(getenv("CARASLABDB_SERVER_DIR"));
+            parent = string(fileparts(char(repoRoot)));
+            candidates = given;
+            if strlength(given) == 0
+                candidates = string(fullfile(parent, "CarasLabDB"));
+                [up, nm] = fileparts(char(parent));
+                if string(nm) == "external"
+                    candidates(end + 1) = string(fullfile(fileparts(up), "CarasLabDB"));
+                end
+            end
+            for c = candidates
+                if isfile(fullfile(c, "design_docs", "schema.sql")) && isfile(fullfile(c, "design_docs", "grants.sql"))
+                    dir = c;
+                    return
+                end
+            end
+            error("LabScratchDb:noServerDir", ...
+                ["The database tests need schema.sql and grants.sql of the server repository (CarasLabDB): " + ...
+                "no design_docs folder with both was found in %s. Check it out, and set CARASLABDB_SERVER_DIR " + ...
+                "to its folder (the default is a folder CarasLabDB beside this repository)."], strjoin(candidates, " or "));
+        end
+
         function q = quote(s)
             %QUOTE A SQL string literal (quotes doubled), written independently of CarasLabDB.
             q = "'" + replace(string(s), "'", "''") + "'";
@@ -301,8 +358,8 @@ classdef LabScratchDb < matlab.unittest.fixtures.Fixture
             % The tests use two sessions. If one ever waits on a lock the
             % other holds, fail that statement instead of waiting for ever.
             fx.psql("postgres", "ALTER DATABASE " + fx.DbName + " SET lock_timeout = '30s';");
-            fx.psqlFile(fx.DbName, fullfile(fx.RepoRoot, "design_docs", "schema.sql"));
-            fx.psqlFile(fx.DbName, fullfile(fx.RepoRoot, "design_docs", "grants.sql"));
+            fx.psqlFile(fx.DbName, fullfile(fx.ServerDir, "design_docs", "schema.sql"));
+            fx.psqlFile(fx.DbName, fullfile(fx.ServerDir, "design_docs", "grants.sql"));
 
             fx.RwPassword = "mt_" + string(dec2hex(randi([0 15], 24, 1))');
             fx.psql("postgres", "CREATE ROLE " + fx.RwRole + " LOGIN PASSWORD " + ...
