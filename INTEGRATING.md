@@ -93,14 +93,17 @@ A record is built, sealed and put in the outbox. That writes one small file on
 this computer and contacts no server. A timer sends it later.
 
 ```matlab
+if ~labclient.Sync.enabled(); return; end         % a person turned the database off here, or never set it up
 try
-    eventId = labclient.Bundles.newId();      % once per event: keep it with the data
+    eventId = labclient.Bundles.newId();          % once per event: keep it with the data
+    out = labclient.Bundles.item(resultFile, Role="derived", Format="mat");
+    out.sha256 = labclient.Hasher.hashNow(out);   % a large file: leave it out, the timer works it out later
     b = labclient.Bundles.event(Tool="my_program", ...
         EventId=eventId, EventType="analysis", SubjectId="SUBJ-ID-0421", ...
         OccurredAt=labclient.Bundles.now(), ...
         Detail=struct("pipeline_name", "my_program/spectrum", ...
                       "code_version", commitHash, "status", "succeeded"), ...
-        Outputs=labclient.Bundles.item(resultFile, Role="derived", Format="mat"));
+        Outputs=out);
     labclient.Outbox.put(labclient.Bundles.seal(b));
 catch ME
     warning("my_program:labdb", "Not recorded in the lab database: %s", ME.message);
@@ -130,13 +133,17 @@ simulation is never recorded.
 
 ```matlab
 labclient.Sync.start(Parent=fig, IfEnabled=true)   % once, when the program's window opens
-busy = labclient.Sync.suspend();                   % while acquiring or running; clear busy to go on
-labclient.Sync.flush(Budget=10);                   % optional, at the end of a long run
+
+busy = labclient.Sync.suspend();                   % before acquiring or running: the timer sends nothing
+% ... the run ...
+clear busy                                         % the timer goes on
+labclient.Sync.flush(Budget=10);                   % optional, after a run: send now, 10 s at most
 ```
 
-Nothing is sent while hardware is being driven or a timing-critical run is
-going: take `suspend` before it starts, and let the variable clear when it
-ends, also after an error (an `onCleanup` does both).
+Nothing may be sent while hardware is being driven or a timing-critical run is
+going. Keep `busy` in the function or object that owns the run, so that it is
+cleared when the run ends, also by an error. `flush` sends at once, whatever is
+suspended: never call it during a run.
 
 ### Step 6: let a person see it
 
@@ -170,7 +177,10 @@ fake   = labclient.FakeBackend();                   % refuses what the real data
 stand  = labclient.DB.useBackend(@() fake);
 ```
 
-Clear them in reverse order. Cover at least: a record goes to the outbox and
+Clear them in reverse order when the test ends. The fake needs settings that
+say the database is on (`labclient.Settings.save` with `Enabled=true`, a
+server, a login and a storage root) and the rows a record names
+(`tests/matlab/GuideTests.m` here is a complete small example). Cover at least: a record goes to the outbox and
 is sent once; the server out of reach costs nothing and loses nothing; **the
 program's own results are the same with and without the client**; a missing
 submodule turns recording off with a sentence. Tests never use the lab's real
@@ -182,7 +192,7 @@ server, and never a person's settings.
 python external/CarasLabDB-client/tools/check_integration.py .
 ```
 
-It fails when the program has crossed one of the lines above, or calls
+It needs Python 3 and nothing else. It fails when the program has crossed one of the lines above, or calls
 something its pinned client does not have. Add it to the program's CI or test
 runner.
 
