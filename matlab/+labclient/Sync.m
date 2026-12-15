@@ -235,13 +235,20 @@ classdef Sync
 
         function r = useManual()
             %useManual  No timer until R is cleared (tests: they call tick, flush and sendNext themselves).
+            %   Clearing R puts things back as they were: a timer that ran
+            %   runs again, for the same window. Runs that suspended sending
+            %   still do. So a program can test itself while it is in use.
+            st = labclient.Sync.state();
+            before = struct("Manual", st.Manual, "Parent", {st.Parent}, "Offered", st.Offered, ...
+                "LastSent", st.LastSent, "Running", ~isempty(st.Timer) && isvalid(st.Timer));
             labclient.Sync.stop();
             st = labclient.Sync.state();
             st.Manual = true;
+            st.Parent = [];
             st.Offered = strings(1, 0);
             st.LastSent = NaT("TimeZone", "local");
             labclient.Sync.state(st);
-            r = onCleanup(@() labclient.Sync.endManual());
+            r = onCleanup(@() labclient.Sync.endManual(before));
         end
 
         function r = suspend()
@@ -540,12 +547,15 @@ classdef Sync
             st = s;
         end
 
-        function endManual()
+        function endManual(before)
+            %endManual  Back to what BEFORE (useManual) says.
             st = labclient.Sync.state();
-            st.Manual = false;
-            st.Parent = [];
-            st.Suspended = 0;
+            st.Manual = before.Manual;
+            st.Parent = before.Parent;
+            st.Offered = before.Offered;
+            st.LastSent = before.LastSent;
             labclient.Sync.state(st);
+            if before.Running; labclient.Sync.start(); end
         end
 
         function t = plural(n, one, many)

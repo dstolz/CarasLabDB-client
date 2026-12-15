@@ -408,6 +408,23 @@ classdef LabClientTests < matlab.unittest.TestCase
             tc.verifyEqual(d, string(getenv(labclient.DB.EnvVar)), "useTemporary's folder");
         end
 
+        function manualSendingPutsTheTimerBack(tc)
+            running = @() ~isempty(timerfindall("Name", "labclient.Sync"));
+            tc.Restore(4) = [];                       % this test's own useManual ends: there was no timer before it
+            tc.verifyFalse(running());
+            labclient.Sync.start();
+            tc.addTeardown(@() labclient.Sync.stop());
+            tc.assertTrue(running());
+            manual = labclient.Sync.useManual();
+            tc.verifyFalse(running());
+            busy = labclient.Sync.suspend();
+            clear manual
+            tc.verifyTrue(running(), "the timer that ran before runs again");
+            tc.verifyTrue(labclient.Sync.suspended(), "a run that holds sending still does");
+            clear busy
+            tc.verifyFalse(labclient.Sync.suspended());
+        end
+
         function panelSavesTestsAndMapsRoots(tc)
             s = labclient.Settings.load();
             p = labclient.Panel.open(Visible=false);
