@@ -18,13 +18,13 @@ db$disconnect()
 
 Install from a checkout of the repository with
 `install.packages("r/caraslabdb", repos = NULL, type = "source")`, or with
-`remotes::install_github("dstolz/CarasLabDB", subdir = "r/caraslabdb")`. It
+`remotes::install_github("dstolz/CarasLabDB-client", subdir = "r/caraslabdb")`. It
 needs R 4.1 or later and the packages DBI, RPostgres, R6, jsonlite and
 digest.
 
 The guide — connecting, the naming rule, what a read returns and a write
 takes, and what differs from the MATLAB class — is
-[design_docs/python-r-clients.md](../../design_docs/python-r-clients.md). A
+[docs/python-r-clients.md](../../docs/python-r-clients.md). A
 script that walks through the main paths is
 [examples/caraslabdb_demo.R](../../examples/caraslabdb_demo.R). Each method
 is described in the comment above it in `R/`.
@@ -33,5 +33,5 @@ The client is written against DBI and uses RPostgres, the driver it is
 tested with in CI. Tests (`tests/testthat`): `Rscript
 tests/run_r_client_tests.R` from the repository root, after `R CMD INSTALL
 r/caraslabdb`; set `CARASLABDB_TEST_DB` to a scratch database that has
-`design_docs/schema.sql` and `design_docs/grants.sql` applied to run the ones
-that need a database (see `tests/testthat/helper-db.R`).
+`schema.sql` and `grants.sql` of the server repository ([CarasLabDB](https://github.com/dstolz/CarasLabDB)) applied to run the ones
+that need a database (`CARASLABDB_SERVER_DIR` names that checkout) (see `tests/testthat/helper-db.R`).

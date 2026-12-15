@@ -1513,6 +1513,48 @@ def test_record_event_checks_before_it_writes(world):
         assert db.get_event_detail(event_id=event)[0]["event_type"] == event_type
 
 
+def test_record_event_stores_every_digit_it_is_given(world):
+    db = world.db
+    big = 2**62 + 1
+    event = new_id()
+    out = record(world, event, sha("digits"),
+                 attributes={"gain": decimal.Decimal("0.19500"), "big": big, "third": 1 / 3},
+                 detail={"parameters": JsonText('{"Th": [9, 3], "fs": 30000.0, "gain": 0.19500}'),
+                         "environment": {"snr": decimal.Decimal("12.3400000000000000001")}},
+                 outputs=[{"storage_root_id": world.root, "relative_path": "digits/a.mat",
+                           "checksum": sha("digits"), "size_bytes": big}])
+    stored = world.text("SELECT attributes::text AS v FROM lab.event WHERE event_id = %s", [event])
+    assert '"gain": 0.19500' in stored and f'"big": {big}' in stored
+    assert '"third": 0.3333333333333333' in stored
+    assert world.text("SELECT parameters::text AS v FROM lab.analysis_event WHERE event_id = %s",
+                      [event]) == '{"Th": [9, 3], "fs": 30000.0, "gain": 0.19500}'
+    assert "12.3400000000000000001" in world.text(
+        "SELECT environment::text AS v FROM lab.analysis_event WHERE event_id = %s", [event])
+    assert world.text("SELECT size_bytes::text AS v FROM lab.artifact WHERE artifact_id = %s",
+                      out["output_ids"]) == str(big)
+    husbandry = new_id()
+    db.record_event("husbandry", event_id=husbandry, digest=sha("weight"), occurred_at=when(),
+                    subject_id=world.subject,
+                    detail={"measure": "weight", "weight_g": decimal.Decimal("70.50")})
+    assert world.text("SELECT weight_g::text AS v FROM lab.husbandry_event WHERE event_id = %s",
+                      [husbandry]) == "70.50"
+
+
+def test_record_event_errors_carry_the_databases_reason(world):
+    event = new_id()
+    record(world, event, sha("reasons"))
+    with raises("idConflict") as info:
+        record(world, event, sha("another"))
+    assert event in str(info.value) and "different record" in str(info.value)
+    # What the client lets through and the database refuses: its reasons arrive whole.
+    with raises("invalidValue") as info:
+        record(world, new_id(), sha("bad"),
+               detail={"parameters": JsonText("[1]"), "status": "running"},
+               attributes=JsonText('{"client_digest": "mine"}'))
+    assert "the record cannot be stored" in str(info.value)
+    assert "client_digest" in str(info.value)
+
+
 # ---------------------------------------------------------------------------
 # Directory searches
 # ---------------------------------------------------------------------------

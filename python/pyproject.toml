@@ -8,6 +8,10 @@ dependencies = [
     "psycopg[binary]>=3.1",
 ]
 
+[project.urls]
+Homepage = "https://github.com/dstolz/CarasLabDB-client"
+Source = "https://github.com/dstolz/CarasLabDB-client/tree/master/python"
+
 [project.optional-dependencies]
 pandas = ["pandas>=1.5"]
 test = ["pytest>=7", "pandas>=1.5"]

@@ -101,6 +101,14 @@ as_integer <- function(x, what, minimum = NULL) {
   if (!is.numeric(x) || inherits(x, c("POSIXt", "Date", "difftime"))) {
     invalid(what, " must be a whole number, not ", class(x)[1], ".")
   }
+  if (inherits(x, "integer64")) {
+    # Already whole, and as.numeric() would round it to a double: kept as it is.
+    if (is.na(scalar(x, what))) invalid(what, " must be a whole number (got NA).")
+    if (!is.null(minimum) && as.numeric(x) < minimum) {
+      invalid(what, " must be at least ", minimum, " (got ", as.character(x), ").")
+    }
+    return(x)
+  }
   x <- as.numeric(scalar(x, what))
   if (!is.finite(x) || x != floor(x)) invalid(what, " must be a whole number (got ", x, ").")
   if (!is.null(minimum) && x < minimum) {
@@ -602,38 +610,6 @@ json_parse <- function(text) jsonlite::fromJSON(text, simplifyVector = FALSE)
 
 json_is_object <- function(text) {
   startsWith(trimws(unclass(text)), "{")
-}
-
-# The JSON object TEXT with member NAME = VALUE added at the front. Only the
-# text is edited: the member goes in after the opening brace and the rest is
-# kept character for character. VALUE is one string, or with array = TRUE a
-# character vector sent as a JSON array.
-json_with_member <- function(text, name, value, array = FALSE) {
-  if (!grepl(IDENTIFIER_RE, name)) {
-    invalid("A member name must be a lower-case identifier, not '", name, "'.")
-  }
-  if (!is.character(value) || anyNA(value)) {
-    invalid("Member ", name, " takes text.")
-  }
-  if (!array && length(value) != 1L) {
-    invalid("Member ", name, " takes one string; pass array = TRUE for a list.")
-  }
-  body <- trimws(unclass(text))
-  if (!json_is_object(body)) {
-    caras_stop("invalidJson", "Member ", name, " can only be added to a JSON object.")
-  }
-  decoded <- json_parse(body)
-  if (name %in% names(decoded)) {
-    caras_stop("invalidJson", "The JSON object already has a member ", name, ".")
-  }
-  value_text <- if (array) {
-    paste0("[", paste(vapply(value, json_string, character(1)), collapse = ","), "]")
-  } else {
-    json_string(value)
-  }
-  member <- paste0(json_string(name), ":", value_text)
-  rest <- substring(body, 2L)                 # everything after the "{"
-  json_text(paste0("{", member, if (length(decoded)) "," else "", rest))
 }
 
 # ---------------------------------------------------------------------------

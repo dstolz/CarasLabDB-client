@@ -5,26 +5,6 @@ OUTPUT_COLUMNS <- c("artifact_id", "storage_root_id", "relative_path", "checksum
                     "checksum_algo", "size_bytes", "role", "format", "subject_id",
                     "session_id", "attributes")
 
-# A jsonb object value with member NAME = VALUE added. ATTRIBUTES is NULL
-# (none yet), a named list or json_text(). A list gains an element; JSON text
-# is edited, the rest kept as written. A member that is there already is an
-# error: only record_event sets it.
-add_json_member <- function(attributes, name, value, as_array) {
-  if (!is_provided(attributes)) attributes <- list()
-  if (inherits(attributes, "caraslabdb_json")) {
-    return(json_with_member(attributes, name, value, array = as_array))
-  }
-  if (!is.list(attributes) || (length(attributes) && is.null(names(attributes)))) {
-    invalid("attributes must be a named list or json_text(), not ", class(attributes)[1], ".")
-  }
-  if (name %in% names(attributes)) {
-    invalid("attributes cannot set ", name, ": record_event sets it.")
-  }
-  attributes[name] <- list(if (as_array) I(as.character(value)) else value)
-  if (is.null(names(attributes))) names(attributes) <- name
-  attributes
-}
-
 # A list of named lists from what a caller gave for inputs / outputs: a list
 # of named lists, one named list, or a data frame (one row each).
 as_records <- function(x, what) {
@@ -498,6 +478,31 @@ CarasLabDB$set("public", "supersede_event", function(
 # A record that is safe to send twice
 # ---------------------------------------------------------------------------
 
+# The errors lab.fn_record_event raises itself (SQLSTATE CLB01, CLB02, CLB04)
+# as this client's idConflict, invalidValue and fileWithdrawn, with the
+# database's reason in the message; any other error is passed on as it is.
+# RPostgres does not give the SQLSTATE, only the message ("... ERROR:  <reason>
+# DETAIL: ..."), so the three are told apart by the start of the reason, which
+# the function writes for these three errors only.
+record_event_failure <- function(error) {
+  text <- conditionMessage(error)
+  start <- regexpr("ERROR:  ", text, fixed = TRUE)
+  if (start < 0L) stop(error)
+  body <- substring(text, start + 8L)
+  identifier <- if (grepl("^the record cannot be stored: ", body)) {
+    "invalidValue"
+  } else if (grepl("^event [0-9a-f-]{36} is in the database already as a different record",
+                   body)) {
+    "idConflict"
+  } else if (grepl("^outputs\\[[0-9]+\\]: no active row describes the file ", body)) {
+    "fileWithdrawn"
+  } else {
+    stop(error)
+  }
+  body <- sub("\n(HINT|CONTEXT|LOCATION):.*$", "", body)
+  caras_stop(identifier, trimws(gsub("\n", " ", body)))
+}
+
 # Write an event, its input edges and its output files once, as one transaction.
 #
 #   out <- db$record_event(
@@ -511,36 +516,24 @@ CarasLabDB$set("public", "supersede_event", function(
 #
 # For a client that records work while the database may be out of reach: it
 # mints the event's id (and its files' ids) itself and sends the record when
-# it can, possibly more than once. In one transaction:
-#   1. An event with id event_id whose attributes.client_digest equals digest
-#      is this same record, sent before: nothing is written (outcome
-#      "existing"), and what that send left out is reported again:
-#      skipped_inputs lists the inputs the event still has no edge to,
-#      skipped_replaces the "replaces" rows still not recorded as replaced by
-#      the output (so a caller that lost the first answer can still add
-#      them). One with another digest is a different record under that id:
-#      CarasLabDB_idConflict.
-#   2. An output file already registered with exactly those bytes at that
-#      path (storage root, relative path, checksum; the path compared as
-#      lab.fn_normalized_path writes it, so 'S1\s1\a.mat' is 'S1/s1/a.mat')
-#      is not registered again: the output keeps the file's active row,
-#      "unchanged" says so and the event lists it in
-#      attributes.unchanged_outputs. A file whose rows are all withdrawn
-#      (retracted, or corrected to describe another file) is refused
-#      (CarasLabDB_fileWithdrawn).
-#   3. The event (attributes gain client_digest) and its detail row.
-#   4. Its input edges. An input artifact the database does not have is an
-#      error, or with missing_inputs = "skip" it is left out and listed in
-#      skipped_inputs, to be added later with
-#      add_event_input(..., if_exists = "skip").
-#   5. The new output files, produced by this event. An output that names no
-#      subject or session is filed under the event's.
-#   6. What became of the files the outputs took the place of: an output
-#      whose "replaces" names the row of the bytes it overwrote at the same
-#      path records that row as 'replaced' by it; a file already registered
-#      (step 2) that had been recorded as gone is 'restored'. Both as of
-#      detail$finished_at, else occurred_at.
-# Any failure rolls the whole transaction back.
+# it can, possibly more than once. This method checks its arguments and
+# makes one call of lab.fn_record_event, which holds the rules
+# (docs/architecture.md section 5):
+#   * An event with id event_id whose digest is this one is this same
+#     record, sent before: nothing is written (outcome "existing"), and what
+#     that send left out is reported again (skipped_inputs,
+#     skipped_replaces). One with another digest is a different record under
+#     that id: CarasLabDB_idConflict.
+#   * An output file already registered with exactly those bytes at that
+#     path is not registered again ("unchanged"). A file whose rows are all
+#     withdrawn is refused (CarasLabDB_fileWithdrawn).
+#   * A record the database finds not valid is CarasLabDB_invalidValue, with
+#     the database's reasons in the message.
+#   * An input artifact the database does not have is an error, or with
+#     missing_inputs = "skip" it is left out and listed in skipped_inputs, to
+#     be added later with add_event_input(..., if_exists = "skip").
+# Any other database error reaches the caller as the driver's error.
+# Nothing is written unless everything is.
 #
 # event_type is "analysis", "recording", "behavior" or "husbandry"; detail
 # holds that type's detail columns (record_event_columns). digest is the
@@ -599,7 +592,6 @@ CarasLabDB$set("public", "record_event", function(
   if (anyDuplicated(input_ids)) invalid("inputs names an artifact more than once.")
 
   files <- list()
-  replaces <- character()
   for (item in as_records(outputs, "outputs")) {
     index <- length(files) + 1L
     only_names(item, c(OUTPUT_COLUMNS, "replaces"), "outputs")
@@ -608,228 +600,53 @@ CarasLabDB$set("public", "record_event", function(
     for (needed in c("storage_root_id", "relative_path", "checksum")) {
       if (!(needed %in% names(row))) invalid("outputs[[", index, "]] has no ", needed, ".")
     }
-    if ("artifact_id" %in% names(row)) {
-      row$artifact_id <- check_uuid(row$artifact_id, "outputs artifact_id")
+    for (key in c("artifact_id", "replaces")) {
+      if (key %in% names(row)) row[[key]] <- check_uuid(row[[key]], paste("outputs", key))
     }
-    replaces[index] <- check_uuid(row$replaces, "outputs replaces") %||% NA_character_
-    row$replaces <- NULL
     check_member(row$checksum_algo, c("sha256", "md5", "blake3"), "outputs checksum_algo")
     row$storage_root_id <- as_integer(row$storage_root_id, "outputs storage_root_id")
     row$relative_path <- as_text(row$relative_path, "outputs relative_path")
-    # As the database stores it (trg_artifact_normalize).
-    row$checksum <- tolower(trimws(as_text(row$checksum, "outputs checksum")))
+    row$checksum <- as_text(row$checksum, "outputs checksum")
     files[[index]] <- row
   }
-  places <- vapply(files, function(f) paste0(number_text(f$storage_root_id), ":",
-                                             f$relative_path), character(1))
-  if (anyDuplicated(places)) invalid("outputs names one file (root and path) more than once.")
 
-  # The digest goes into the event's attributes, where step 1 of a later
-  # send finds it.
-  attributes <- add_json_member(attributes, "client_digest", cleaned, FALSE)
-  base <- private$event_base(event_type, occurred_at, event_id, subject_id, session_id,
-                             notes, NULL, recorded_by, recorded_at, NULL)
+  record <- list(event_id = event_id, event_type = event_type,
+                 occurred_at = required(as_time(occurred_at, "occurred_at"), "occurred_at"))
+  record <- set_if(record, "subject_id", as_text(subject_id, "subject_id"))
+  record <- set_if(record, "session_id", check_uuid(session_id, "session_id"))
+  record <- set_if(record, "notes", as_text(notes, "notes"))
+  if (is_provided(attributes)) {
+    record$attributes <- if (is.list(attributes) && !length(attributes)) {
+      json_text("{}")
+    } else {
+      attributes
+    }
+  }
+  record <- set_if(record, "recorded_by", private$by(recorded_by, "recorded_by"))
+  record <- set_if(record, "recorded_at", as_time(recorded_at, "recorded_at"))
+  # An empty list is {} here, as everywhere a jsonb object is expected.
+  record$detail <- if (length(detail)) detail else json_text("{}")
+  record$inputs <- edges
+  record$outputs <- files
   # Bound here, so a value that cannot be written fails before any statement.
   private$columns(detail, binder())
   for (row in files) private$columns(row, binder())
+  # Every number keeps its digits, a json_text() goes in as written, a time
+  # carries its offset: json_encode is this package's encoder.
+  text <- json_encode(record)
 
-  private$transact(function() {
-    private$record_event_rows(event_type, base, detail, cleaned, attributes, edges, files,
-                              replaces, missing_inputs == "skip")
-  })
-})
-
-# The writes of record_event. Run only inside a transaction.
-CarasLabDB$set("private", "record_event_rows", function(
-    event_type, base, detail, digest, attributes, inputs, outputs, replaces, skip_missing) {
-  event_id <- base$event_id
-  count <- length(outputs)
-  out <- list(event_id = event_id, outcome = "inserted",
-              output_ids = rep(NA_character_, count), unchanged = rep(FALSE, count),
-              skipped_inputs = character(), skipped_replaces = character())
-
-  # 1. This record sent before, or another record under this id.
-  found <- private$fetch(
-    paste0("SELECT coalesce(attributes->>'client_digest', '') AS client_digest, ",
-           "coalesce(attributes->'unchanged_outputs', '[]'::jsonb)::text AS unchanged_outputs ",
-           "FROM ", private$t("event"), " WHERE event_id = $1::uuid"), list(event_id))
-  if (nrow(found)) {
-    stored <- found$client_digest[1]
-    if (!same_text(stored, digest)) {
-      caras_stop("idConflict", "Event ", event_id, " is in the database already as a ",
-                 "different record (digest '", stored, "', not ", digest,
-                 "). Nothing was written.")
-    }
-    out$outcome <- "existing"
-    listed <- as.character(unlist(json_parse(found$unchanged_outputs[1])))
-    for (k in seq_len(count)) {
-      out$output_ids[k] <- private$current_file_row(outputs[[k]])$id
-      out$unchanged[k] <- !is.na(out$output_ids[k]) && out$output_ids[k] %in% listed
-    }
-    # What the first send left out (missing_inputs = "skip") stays out until
-    # it is added: it is reported again, so a caller that lost the answer to
-    # that send can still add it later. An input is left out while the event
-    # has no edge to it; a "replaces" row while it has no 'replaced'
-    # disposition naming a version of the output's row (a correction of the
-    # event since gives the file a new row).
-    if (length(inputs)) {
-      ids <- vapply(inputs, function(e) e$artifact_id, character(1))
-      have <- private$fetch(
-        paste0("SELECT artifact_id::text AS artifact_id FROM ", private$t("event_input"),
-               " WHERE event_id = $1::uuid"), list(event_id))$artifact_id
-      out$skipped_inputs <- ids[!(ids %in% have)]
-    }
-    for (k in seq_len(count)) {
-      replaced <- replaces[k]
-      if (is.na(replaced) || same_text(replaced, out$output_ids[k])) next
-      recorded <- FALSE
-      if (!is.na(out$output_ids[k])) {
-        recorded <- nrow(private$fetch(
-          paste0("SELECT 1 AS recorded FROM ", private$t("artifact_disposition"),
-                 " WHERE artifact_id = $1::uuid AND disposition = 'replaced'",
-                 " AND successor_artifact_id IN (SELECT ",
-                 private$t("fn_artifact_versions"), "($2::uuid))"),
-          list(replaced, out$output_ids[k]))) > 0L
-      }
-      if (!recorded) out$skipped_replaces <- c(out$skipped_replaces, replaced)
-    }
-    return(out)
-  }
-
-  # 2. Output files registered already with these bytes at this path: the
-  # file's active row is reused. A file whose rows have all been withdrawn
-  # (retracted, or corrected to describe another file) is refused: its row
-  # must not be reused, and a second original row for it cannot be
-  # registered. The paths are compared as the database writes them, here
-  # too: two outputs that are one file ('S1\a.mat', 'S1/a.mat') are refused.
-  looked_up <- lapply(outputs, function(row) private$current_file_row(row))
-  places <- vapply(seq_len(count), function(k) {
-    paste0(number_text(outputs[[k]]$storage_root_id), ":", looked_up[[k]]$path)
-  }, character(1))
-  if (anyDuplicated(places)) invalid("outputs names one file (root and path) more than once.")
-  for (k in seq_len(count)) {
-    if (!is.na(looked_up[[k]]$id)) {
-      out$output_ids[k] <- looked_up[[k]]$id
-      out$unchanged[k] <- TRUE
-    } else if (!is.na(looked_up[[k]]$gone)) {
-      row <- outputs[[k]]
-      caras_stop("fileWithdrawn", "outputs[[", k, "]]: no active row describes the file ",
-                 row$relative_path, " (storage root ", number_text(row$storage_root_id),
-                 ", checksum ", row$checksum, "); it is registered only by ",
-                 looked_up[[k]]$gone, ". Nothing was written: a withdrawn row is not reused, ",
-                 "and the file cannot be registered a second time. To register it again, ",
-                 "supersede that row's current version (supersede_artifact).")
-    }
-  }
-  if (any(out$unchanged)) {
-    attributes <- add_json_member(attributes, "unchanged_outputs",
-                                  out$output_ids[out$unchanged], TRUE)
-  }
-  base <- put(base, "attributes", attributes)
-
-  # 3. The event and its detail row.
-  private$insert_event_rows(base, detail_table(event_type), detail, list(), list())
-
-  # 4. Its input edges.
-  if (skip_missing && length(inputs)) {
-    ids <- vapply(inputs, function(e) e$artifact_id, character(1))
-    present <- private$fetch(
-      paste0("SELECT artifact_id::text AS artifact_id FROM ", private$t("artifact"),
-             " WHERE artifact_id = ANY($1::uuid[])"), list(array_literal(ids)))$artifact_id
-    out$skipped_inputs <- ids[!(ids %in% present)]
-    inputs <- inputs[ids %in% present]
-  }
-  for (edge in inputs) private$insert("event_input", put(edge, "event_id", event_id))
-
-  # 5. The new output files. One that names no subject or session takes the
-  # event's as stored (after the database derived the subject from the
-  # session); one that names others is left for the database to refuse -- it
-  # is never re-filed here.
-  by <- private$by(base$recorded_by, "recorded_by")
-  stored <- list()
-  if (!all(out$unchanged)) {
-    stored <- private$rows_as_text("event", "r.event_id = $1::uuid", event_id, "event_id")
-  }
-  for (k in seq_len(count)) {
-    if (out$unchanged[k]) next
-    artifact <- put(outputs[[k]], "produced_by_event_id", event_id)
-    for (column in c("subject_id", "session_id")) {
-      if (!(column %in% names(artifact)) && length(stored) && !is.null(stored[[1]][[column]])) {
-        artifact <- put(artifact, column, stored[[1]][[column]])
-      }
-    }
-    artifact <- set_if(artifact, "created_by", by)
-    out$output_ids[k] <- private$insert_artifact(artifact)
-  }
-
-  # 6. What became of the files the outputs took the place of, as of when
-  # the run finished.
-  done_at <- base$occurred_at
-  if (inherits(detail$finished_at, "POSIXct")) done_at <- detail$finished_at
-  for (k in which(out$unchanged)) {
-    # The same bytes written again: if the file had been recorded as gone,
-    # it is back.
-    latest <- private$fetch(
-      paste0("SELECT disposition FROM ", private$t("artifact_disposition_latest"),
-             " WHERE artifact_id = $1::uuid"), list(out$output_ids[k]))
-    if (nrow(latest) && !same_text(latest$disposition[1], "restored")) {
-      values <- list(artifact_id = out$output_ids[k], disposition = "restored",
-                     occurred_at = done_at)
-      private$insert("artifact_disposition", set_if(values, "recorded_by", by))
-    }
-  }
-  for (k in seq_len(count)) {
-    replaced <- replaces[k]
-    if (is.na(replaced) || same_text(replaced, out$output_ids[k])) next
-    if (skip_missing) {
-      there <- private$fetch(paste0("SELECT 1 AS present FROM ", private$t("artifact"),
-                                    " WHERE artifact_id = $1::uuid"), list(replaced))
-      if (!nrow(there)) {
-        out$skipped_replaces <- c(out$skipped_replaces, replaced)
-        next
-      }
-    }
-    values <- list(artifact_id = replaced, disposition = "replaced",
-                   successor_artifact_id = out$output_ids[k], occurred_at = done_at)
-    private$insert("artifact_disposition", set_if(values, "recorded_by", by))
-  }
-  out
-})
-
-# The file ARTIFACT describes, as a list: id (its active row, or NA), gone
-# (when the file has rows but none is active -- retracted, or superseded by a
-# correction that describes another file -- the last of them and what became
-# of it; else NA) and path. The path is compared as the database writes it,
-# lab.fn_normalized_path(<given>), the one definition ('S1\a.mat' is
-# 'S1/a.mat'); path is that text. trg_artifact_unique_active allows one
-# active row per (root, path, checksum).
-CarasLabDB$set("private", "current_file_row", function(artifact) {
   bound <- binder()
-  path <- bound$add(artifact$relative_path)
-  root <- bound$add(artifact$storage_root_id)
-  checksum <- bound$add(artifact$checksum)
-  sql <- paste0(
-    "SELECT p.relative_path, coalesce(v.artifact_id::text, '') AS artifact_id, ",
-    "CASE WHEN v.artifact_id IS NULL THEN 'none' WHEN v.is_current THEN 'active' ",
-    "WHEN v.is_retracted THEN 'retracted' ELSE 'superseded' END AS state, ",
-    "coalesce(v.superseded_by::text, '') AS superseded_by ",
-    "FROM (SELECT ", private$t("fn_normalized_path"), "(", path, ") AS relative_path) p ",
-    "LEFT JOIN ", private$t("artifact_version"), " v ON v.storage_root_id = ", root,
-    " AND v.relative_path = p.relative_path AND v.checksum = ", checksum,
-    " ORDER BY v.is_current DESC, (v.superseded_by IS NULL) DESC, ",
-    "v.created_at DESC, v.artifact_id")
-  found <- private$fetch(sql, bound$values())
-  out <- list(id = NA_character_, gone = NA_character_, path = found$relative_path[1])
-  state <- found$state[1]
-  if (same_text(state, "active")) {
-    out$id <- found$artifact_id[1]
-  } else if (same_text(state, "retracted")) {
-    out$gone <- paste0("artifact ", found$artifact_id[1], ", which was retracted")
-  } else if (same_text(state, "superseded")) {
-    out$gone <- paste0("artifact ", found$artifact_id[1], ", which was superseded by artifact ",
-                       found$superseded_by[1])
-  }
-  out
+  sql <- paste0("SELECT ", private$t("fn_record_event"), "(", bound$text(text, "::jsonb"), ", ",
+                bound$text(cleaned), ", ", bound$add(missing_inputs == "skip"), ") AS answer")
+  answer <- tryCatch(private$fetch(sql, bound$values()),
+                     error = function(e) record_event_failure(e))
+  answer <- json_parse(answer$answer[1])
+  list(event_id = answer$event_id, outcome = answer$outcome,
+       output_ids = vapply(answer$outputs, function(o) o$artifact_id %||% NA_character_,
+                           character(1)),
+       unchanged = vapply(answer$outputs, function(o) isTRUE(o$unchanged), logical(1)),
+       skipped_inputs = as.character(unlist(answer$skipped_inputs)),
+       skipped_replaces = as.character(unlist(answer$skipped_replaces)))
 })
 
 # ---------------------------------------------------------------------------
