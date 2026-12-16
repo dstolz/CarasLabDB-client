@@ -1108,7 +1108,9 @@ test_that("a moved file is recorded in one transaction", {
   recording <- w$recording()
   artifact <- w$artifact(recording, "raw.dat", role = "raw", size_bytes = 10,
                          attributes = json_text('{"a": 1.50}'))
-  db$add_tag("artifact", artifact, "pilot")
+  db$add_tag("artifact", artifact, c("pilot", "stage:raw"))
+  depth <- paste("move depth", w$subject)
+  db$set_variable("artifact", artifact, depth, 1350.5, units = "um")
   row <- db$get_artifacts(artifact_id = artifact)
   there <- paste0(w$subject, "/archive/raw.dat")
   out <- db$record_artifact_move(artifact, storage_root_id = w$root, relative_path = there,
@@ -1123,7 +1125,18 @@ test_that("a moved file is recorded in one transaction", {
   expect_true(is.na(moved$supersedes))
   expect_equal(moved$size_bytes, 10)
   expect_equal(moved$attributes, '{"a": 1.50}')
-  expect_equal(nrow(db$get_entity_tags("artifact", moved$artifact_id)), 0)   # not a correction
+  # The tags and the variables follow the file; the old row keeps its own.
+  expect_equal(db$get_entity_tags("artifact", moved$artifact_id)$tag, c("stage:raw", "tag:pilot"))
+  expect_equal(out$tags_carried, c("stage:raw", "tag:pilot"))
+  expect_equal(out$variables_carried, 1)
+  expect_length(out$not_carried, 0)
+  expect_equal(db$get_entity_tags("artifact", artifact)$tag, c("stage:raw", "tag:pilot"))
+  carried <- db$get_variables("artifact", moved$artifact_id)
+  original <- db$get_variables("artifact", artifact)
+  expect_equal(carried$value, "1350.5")
+  expect_equal(carried$set_by, original$set_by)
+  expect_true(same_instant(carried$set_at, original$set_at))
+  expect_equal(carried$note, paste0("carried forward from ", artifact))
   check <- db$get_artifact_verifications(artifact_id = moved$artifact_id)
   expect_equal(c(check$status, check$observed_checksum), c("ok", row$checksum))
   expect_true(same_instant(check$verified_at, when(16)))
@@ -1182,7 +1195,11 @@ test_that("a copy is recorded in one transaction, and two files can be marked a 
   recording <- w$recording()
   source <- w$artifact(recording, "raw.dat", role = "raw", size_bytes = 10,
                        attributes = json_text('{"a": 1.50, "n": 12345678901234567}'))
-  db$add_tag("artifact", source, "pilot")
+  db$add_tag("artifact", source, c("pilot", "stage:raw"))
+  depth <- paste("copy depth", w$subject)
+  side <- paste("copy side", w$subject)
+  db$set_variable("artifact", source, depth, 120.5, units = "um")
+  db$set_variable("artifact", source, side, "left")
   row <- db$get_artifacts(artifact_id = source)
   there <- paste0(w$subject, "/backup/raw.dat")
   out <- db$record_artifact_copy(source, storage_root_id = w$root, relative_path = there,
@@ -1199,7 +1216,10 @@ test_that("a copy is recorded in one transaction, and two files can be marked a 
                              "FROM lab.artifact a, lab.artifact s ",
                              "WHERE a.artifact_id = $1::uuid AND s.artifact_id = $2::uuid"),
                       copy$artifact_id, source), "true")
-  expect_equal(nrow(db$get_entity_tags("artifact", copy$artifact_id)), 0)   # not a correction
+  expect_equal(db$get_entity_tags("artifact", copy$artifact_id)$tag, c("stage:raw", "tag:pilot"))
+  expect_equal(out$tags_carried, c("stage:raw", "tag:pilot"))
+  expect_equal(out$variables_carried, 2)
+  expect_equal(db$get_variables("artifact", copy$artifact_id)$value, c("120.5", "left"))
   check <- db$get_artifact_verifications(artifact_id = copy$artifact_id)
   expect_equal(c(check$status, check$observed_checksum), c("ok", row$checksum))
   expect_true(same_instant(check$verified_at, when(16)))
@@ -1215,9 +1235,22 @@ test_that("a copy is recorded in one transaction, and two files can be marked a 
   # A copy whose row is registered there already uses it.
   other <- paste0(w$subject, "/mirror/raw.dat")
   registered <- w$artifact(recording, "x", relative_path = other, checksum = row$checksum)
+  db$add_tag("artifact", registered, "stage:sorted")
+  db$set_variable("artifact", registered, side, "right")
   count <- w$count("artifact")
-  again <- db$record_artifact_copy(source, storage_root_id = w$root, relative_path = other)
+  expect_warning(
+    again <- db$record_artifact_copy(source, storage_root_id = w$root, relative_path = other),
+    class = "CarasLabDB_notCarried")
   expect_equal(again$copy_artifact_id, registered)
+  expect_equal(again$tags_carried, "tag:pilot")
+  expect_equal(again$variables_carried, 1)
+  expect_equal(again$not_carried, c(
+    "tag stage:raw: the row at the new place has stage:sorted in that single-valued namespace",
+    paste0("variable ", tolower(side), ": the row at the new place has right (kept), not left")))
+  expect_equal(db$get_entity_tags("artifact", registered)$tag, c("stage:sorted", "tag:pilot"))
+  vars <- db$get_variables("artifact", registered)
+  expect_equal(vars$value[vars$variable == tolower(side)], "right")
+  expect_equal(vars$value[vars$variable == tolower(depth)], "120.5")
   expect_false(again$registered)
   expect_true(is.na(again$verification_id))
   expect_equal(w$count("artifact"), count)

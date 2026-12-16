@@ -36,6 +36,11 @@ classdef Api
     %          recordArtifactCopy (the copy's row, its check and the copy
     %          record in one transaction), markArtifactCopy (two registered
     %          files are a copy and its source) and getArtifactCopies.
+    %     12   recordArtifactMove and recordArtifactCopy carry the file's
+    %          current tags and variables onto its row at the new place, in
+    %          their transaction, overwriting nothing there; their result
+    %          has TagsCarried, VariablesCarried and NotCarried, and what is
+    %          left out is a CarasLabDB:notCarried warning.
     %
     %   The version is about what programs call. The format of a record
     %   (labclient.Bundles.Format) and the schema of the database
@@ -44,7 +49,7 @@ classdef Api
     %   See also labclient.Bundles, labclient.Sync, labclient.CarasBackend.
 
     properties (Constant)
-        Version = 11   % see the list above when this changes, and add to it
+        Version = 12   % see the list above when this changes, and add to it
     end
 
     methods (Static)
