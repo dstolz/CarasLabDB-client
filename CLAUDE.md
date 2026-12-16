@@ -158,7 +158,7 @@ Key behaviors baked into the class:
   `lab.fn_normalized_path` (backslashes to `/`, white space at the ends, `//`,
   `.` segments and a trailing `/` removed) is the one definition, applied by
   the `trg_*_normalize_path` triggers; every client lookup by a given path
-  (`recordEvent` outputs, `recordArtifactMove`, `RelativePath=` of
+  (`recordEvent` outputs, `recordArtifactMove`, `recordArtifactCopy`, `RelativePath=` of
   `getArtifacts` / `getSessions`, in all three clients) compares with
   `lab.fn_normalized_path(<given>)` in SQL, never with the text as given.
   `CarasLabDB.jsonText(text)` (a `CarasLabDBJson` value, in
@@ -176,7 +176,15 @@ Key behaviors baked into the class:
   another path with the same bytes in one `pTransact`: the row there (an
   active present one, else a new row copied as exact text from the old one,
   not a correction, no tags or variables), the caller's `ok` check of it,
-  and the `moved` disposition. `getArtifactVerifications(ByFile=true)` lists
+  and the `moved` disposition. `recordArtifactCopy(sourceId, StorageRootId=,
+  RelativePath=, ObservedChecksum=, VerifiedAt=, Note=)` (own file) records a
+  copy kept alongside its source the same way in one `pTransact`: the row of
+  the copy (an active present one there, else a new row copied as exact text
+  from the source), the `ok` check, and one `lab.artifact_copy` row through
+  `markArtifactCopy(id, SourceArtifactId=, Note=, RecordedBy=)` (inline, one
+  INSERT; the database's `trg_artifact_copy_policy` refuses what is not a
+  copy). `getArtifactCopies(ArtifactId=, SourceArtifactId=)` reads the
+  records. `getArtifactVerifications(ByFile=true)` lists
   the checks of the file across every row describing it.
 - Colony and protocols (inline): `getBreederPairs`, `getLitters`,
   `getProtocols` (with `is_expired`), `assignProtocol(subjectId,

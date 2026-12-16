@@ -32,6 +32,10 @@ classdef Api
     %          column; Outbox methods that take an id find it among the
     %          registered tools, with Tool= to name one. CarasLabDB.recordEvent
     %          writes through the server function lab.fn_record_event.
+    %     11   Copies (the server's lab.artifact_copy): CarasLabDB
+    %          recordArtifactCopy (the copy's row, its check and the copy
+    %          record in one transaction), markArtifactCopy (two registered
+    %          files are a copy and its source) and getArtifactCopies.
     %
     %   The version is about what programs call. The format of a record
     %   (labclient.Bundles.Format) and the schema of the database
@@ -40,7 +44,7 @@ classdef Api
     %   See also labclient.Bundles, labclient.Sync, labclient.CarasBackend.
 
     properties (Constant)
-        Version = 10   % see the list above when this changes, and add to it
+        Version = 11   % see the list above when this changes, and add to it
     end
 
     methods (Static)

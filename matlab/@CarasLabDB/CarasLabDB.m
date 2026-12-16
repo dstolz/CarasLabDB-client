@@ -96,7 +96,8 @@ classdef CarasLabDB < handle
 %       updateSession, updateProject, updateProjectArtifact,
 %       addTagNamespace, registerTag, addTag, removeTag,
 %       setTag, getEntityTags, findByTags, setVariable, getVariables,
-%       defineVariable, recordEvent, recordArtifactMove, getScanDirectories,
+%       defineVariable, recordEvent, recordArtifactMove, recordArtifactCopy,
+%       getScanDirectories,
 %       addScanDirectory, updateScanDirectory, getScanRuns, getScanFiles.
 %   Defined in this file: the add/get methods of the reference, project,
 %   subject and session tables; updateProjectMember, removeProjectMember,
@@ -165,6 +166,10 @@ classdef CarasLabDB < handle
 %   and SHA-256 itself (static fileChecksum). recordArtifactMove records a
 %   file found at another path with the same bytes: the row of the new
 %   place, its check and the 'moved' disposition, in one transaction.
+%   recordArtifactCopy records a copy kept alongside the original: the row
+%   of the copy, its check and the lab.artifact_copy record, in one
+%   transaction; markArtifactCopy records that two registered files are a
+%   copy and its source, and getArtifactCopies reads those records.
 %
 %   Searching listed directories for new files. The directories that
 %   tools/import_nas_files.py searches, and how often, are rows of
@@ -253,6 +258,7 @@ classdef CarasLabDB < handle
         [artifactId, info] = addArtifactFromFile(obj, filePath, opts)
         out         = recordEvent(obj, eventType, opts)
         out         = recordArtifactMove(obj, artifactId, opts)
+        out         = recordArtifactCopy(obj, sourceArtifactId, opts)
         T           = getScanDirectories(obj, opts)
         scanDirectoryId = addScanDirectory(obj, opts)
         updateScanDirectory(obj, scanDirectoryId, opts)
@@ -833,6 +839,60 @@ classdef CarasLabDB < handle
             s = obj.pSet(s, "recorded_by", obj.pCreatedBy(opts.RecordedBy));
             dispositionId = double(obj.pInsertReturning(obj.pT("artifact_disposition"), ...
                 s, "disposition_id"));
+        end
+
+        function copyId = markArtifactCopy(obj, artifactId, opts)
+            %MARKARTIFACTCOPY Record that an artifact's file is a copy of another's; returns copy_id.
+            %   copyId = markArtifactCopy(artifactId, SourceArtifactId=sourceId)
+            %   copyId = markArtifactCopy(artifactId, SourceArtifactId=sourceId, Note="backup")
+            %
+            %   One lab.artifact_copy row: the file of ARTIFACTID was copied
+            %   from the file of SourceArtifactId, and both are kept (a move
+            %   is RECORDARTIFACTMOVE). Both rows must already be registered;
+            %   to register the copy's row and its check with the record, in
+            %   one transaction, use RECORDARTIFACTCOPY. The record belongs
+            %   to the two files, like a disposition, and the database
+            %   (trg_artifact_copy_policy) refuses one that is not a copy:
+            %   another checksum or algorithm, the same place, a file
+            %   already recorded as a copy of a file, or a chain of copies
+            %   that would come back to where it started. Nothing in the two
+            %   rows changes; the record is permanent. recorded_by is the
+            %   current person unless RecordedBy= names one.
+            arguments
+                obj (1,1) CarasLabDB
+                artifactId (1,1) string
+                opts.SourceArtifactId (1,1) string
+                opts.Note (1,1) string = string(missing)
+                opts.RecordedBy (1,1) string = string(missing)
+            end
+            s = struct("artifact_id", obj.pCheckUuid(artifactId, "artifactId"), ...
+                "source_artifact_id", obj.pCheckUuid(opts.SourceArtifactId, "SourceArtifactId"));
+            if ismissing(s.artifact_id) || ismissing(s.source_artifact_id)
+                error("CarasLabDB:invalidValue", "artifactId and SourceArtifactId are required.");
+            end
+            s = obj.pSet(s, "note", opts.Note);
+            s = obj.pSet(s, "recorded_by", obj.pCreatedBy(opts.RecordedBy));
+            copyId = double(obj.pInsertReturning(obj.pT("artifact_copy"), s, "copy_id"));
+        end
+
+        function T = getArtifactCopies(obj, opts)
+            %GETARTIFACTCOPIES The copy records (lab.artifact_copy), oldest first.
+            %   T = getArtifactCopies(ArtifactId=aid)        % what this row is a copy of
+            %   T = getArtifactCopies(SourceArtifactId=aid)  % the copies made of this row
+            %   As recorded, against the rows named when they were recorded
+            %   (a record belongs to the two files; a correction of either
+            %   row describes the same file). lab.provenance_edge lists the
+            %   same records as copy_of edges.
+            arguments
+                obj (1,1) CarasLabDB
+                opts.ArtifactId (1,1) string = string(missing)
+                opts.SourceArtifactId (1,1) string = string(missing)
+            end
+            f = struct();
+            f = obj.pSet(f, "artifact_id", obj.pCheckUuid(opts.ArtifactId, "ArtifactId"));
+            f = obj.pSet(f, "source_artifact_id", ...
+                obj.pCheckUuid(opts.SourceArtifactId, "SourceArtifactId"));
+            T = obj.pSelectFrom(obj.pT("artifact_copy"), f, OrderBy="copy_id");
         end
 
         function T = getArtifactDispositions(obj, opts)

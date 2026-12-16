@@ -491,3 +491,160 @@ class Artifacts:
                 artifact_id=artifact_id, disposition="moved", occurred_at=occurred_at,
                 successor_artifact_id=out["successor_artifact_id"], note=note)
             return out
+
+    def record_artifact_copy(self, source_artifact_id: str, *, storage_root_id: int,
+                             relative_path: str, observed_checksum: str | None = None,
+                             verified_at: Any = None, note: str | None = None) -> dict:
+        """Record a copy of an artifact's file at another path: its row, its check and the copy record.
+
+        A copy is the same bytes at another place, kept alongside the
+        original: the original's row and file are not touched (a move is
+        record_artifact_move). In one transaction:
+          1. The row of the copy at its path. An active row that already
+             describes it there (same storage root, path and checksum) is
+             used, if its file is present. Otherwise a new artifact row is
+             registered, its columns copied exactly as stored from the row
+             of SOURCE_ARTIFACT_ID; created_by is the current person. The
+             new row does not supersede the source and does not get its
+             tags or variables.
+          2. With observed_checksum=: one 'ok' verification of the row of
+             step 1, at verified_at -- the check the caller made of the
+             copy. It must be the source's checksum ("checksumMismatch"
+             otherwise, and nothing is written).
+          3. One lab.artifact_copy row: the file of step 1's row is a copy
+             of the file of SOURCE_ARTIFACT_ID, with note.
+
+        The database refuses the copy record (and so the whole transaction)
+        when the copy's file is already recorded as a copy of a file, or
+        when a chain of copies would come back to where it started.
+
+        Returns a dict: copy_artifact_id, registered (True when step 1
+        inserted that row), verification_id (None: none) and copy_id.
+
+        Errors (nothing is written): "artifactNotFound" (SOURCE_ARTIFACT_ID
+        is not an active row), "invalidValue" (the new place is the
+        source's, or verified_at is missing), "checksumMismatch",
+        "fileRecordedGone" (an active row describes these bytes at the new
+        path, but its file is recorded as gone: record it 'restored' first).
+        """
+        source_artifact_id = V.check_uuid(source_artifact_id, "source_artifact_id")
+        if source_artifact_id is None:
+            raise V.invalid("source_artifact_id is required.")
+        storage_root_id = V.as_integer(storage_root_id, "storage_root_id")
+        relative_path = V.as_text(relative_path, "relative_path")
+        if storage_root_id is None or relative_path is None or not relative_path.strip():
+            raise V.invalid("storage_root_id and relative_path are required.")
+        checked = V.is_provided(observed_checksum)
+        if checked and not V.is_provided(verified_at):
+            raise V.invalid(
+                "verified_at is required with observed_checksum: when the checksum was computed.")
+        if not checked and V.is_provided(verified_at):
+            raise V.invalid(
+                "verified_at is only recorded with observed_checksum: give the checksum computed.")
+        if checked:
+            verified_at = V.zoned(verified_at, "verified_at")
+
+        with self._transaction():
+            found = self._rows_as_text("artifact_active", "r.artifact_id = %s::uuid",
+                                       [source_artifact_id], "artifact_id")
+            if not found:
+                raise CarasLabDBError(
+                    "artifactNotFound",
+                    f"No active artifact with id {source_artifact_id}: a copy is recorded "
+                    "against the current row.")
+            src = found[0]
+            src_checksum = src["checksum"].text
+            given = relative_path
+            relative_path = self._fetch(
+                f"SELECT {self._t('fn_normalized_path')}(%s) AS relative_path",
+                [given])[0]["relative_path"]
+            if (int(src["storage_root_id"].text) == storage_root_id
+                    and src["relative_path"].text == relative_path):
+                raise V.invalid(
+                    f"{given} is the place of artifact {source_artifact_id} itself: "
+                    "a copy is at another path.")
+            observed = None
+            if checked:
+                observed = V.as_text(observed_checksum, "observed_checksum").strip().lower()
+                if observed != src_checksum:
+                    raise CarasLabDBError(
+                        "checksumMismatch",
+                        f"The file at {given} has checksum {observed}, not the "
+                        f"{src_checksum} of artifact {source_artifact_id}: it is not the same "
+                        "bytes, so it is not a copy of that file.")
+
+            # 1. The row of the copy: an active one, or a new one.
+            out = {"copy_artifact_id": None, "registered": False,
+                   "verification_id": None, "copy_id": None}
+            there = self.get_artifacts(storage_root_id=storage_root_id,
+                                       relative_path=relative_path, checksum=src_checksum,
+                                       active_only=True)
+            if there:
+                present = self.get_artifacts(
+                    storage_root_id=storage_root_id, relative_path=relative_path,
+                    checksum=src_checksum, present_only=True, active_only=True)
+                if not present:
+                    raise CarasLabDBError(
+                        "fileRecordedGone",
+                        f"Artifact {there[0]['artifact_id']} describes these bytes at "
+                        f"{relative_path}, but its file is recorded as replaced, moved or "
+                        "deleted. Record it 'restored' first, then the copy.")
+                out["copy_artifact_id"] = present[0]["artifact_id"]
+            else:
+                values = {"produced_by_event_id": src["produced_by_event_id"],
+                          "storage_root_id": storage_root_id,
+                          "relative_path": relative_path,
+                          "checksum": src["checksum"],
+                          "checksum_algo": src["checksum_algo"]}
+                for column in ("size_bytes", "role", "format", "subject_id", "session_id",
+                               "attributes"):
+                    _set(values, column, src.get(column))    # exact text; NULL left out
+                _set(values, "created_by", self.current_person_id)
+                out["copy_artifact_id"] = self._insert_returning(
+                    "artifact", values, "artifact_id")
+                out["registered"] = True
+
+            # 2. The check of the copy, as the caller made it.
+            if checked:
+                out["verification_id"] = self.add_artifact_verification(
+                    artifact_id=out["copy_artifact_id"], status="ok",
+                    observed_checksum=observed, verified_at=verified_at)
+
+            # 3. The copy record.
+            out["copy_id"] = self.mark_artifact_copy(
+                out["copy_artifact_id"], source_artifact_id=source_artifact_id, note=note)
+            return out
+
+    def mark_artifact_copy(self, artifact_id: str, *, source_artifact_id: str,
+                           note: str | None = None, recorded_by: str | None = None) -> int:
+        """Record that an artifact's file is a copy of another's; returns copy_id.
+
+        One lab.artifact_copy row: the file of ARTIFACT_ID was copied from
+        the file of source_artifact_id, and both are kept (a move is
+        record_artifact_move). Both rows must already be registered; to
+        register the copy's row and its check with the record, in one
+        transaction, use record_artifact_copy. The database refuses a record
+        that is not a copy: another checksum or algorithm, the same place, a
+        file already recorded as a copy of a file, or a chain of copies that
+        would come back to where it started. recorded_by is the current
+        person unless named.
+        """
+        values = {"artifact_id": V.check_uuid(artifact_id, "artifact_id"),
+                  "source_artifact_id": V.check_uuid(source_artifact_id, "source_artifact_id")}
+        if values["artifact_id"] is None or values["source_artifact_id"] is None:
+            raise V.invalid("artifact_id and source_artifact_id are required.")
+        _set(values, "note", V.as_text(note, "note"))
+        _set(values, "recorded_by", self._by(recorded_by, "recorded_by"))
+        return self._insert_returning("artifact_copy", values, "copy_id")
+
+    def get_artifact_copies(self, *, artifact_id: str | None = None,
+                            source_artifact_id: str | None = None) -> Rows:
+        """The copy records (lab.artifact_copy), oldest first.
+
+        artifact_id= gives what that row is a copy of, source_artifact_id=
+        the copies made of it; as recorded, against the rows named then.
+        lab.provenance_edge lists the same records as copy_of edges.
+        """
+        filters = {"artifact_id": V.check_uuid(artifact_id, "artifact_id"),
+                   "source_artifact_id": V.check_uuid(source_artifact_id, "source_artifact_id")}
+        return self._select_from("artifact_copy", filters, order_by="copy_id")
