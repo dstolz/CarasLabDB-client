@@ -26,6 +26,10 @@ Rules for every change:
   comment for one. A need of one program is met by something any could use.
 - **A change programs can see** raises `labclient.Api.Version` and keeps
   `INTEGRATING.md` right. Programs take it when they move their submodule.
+- **Programs are kept alike** by `INTEGRATING.md`, "One shape for every
+  program": the names in a program's door, where the lamp and the menu entry
+  are, the words a person reads, what a record says. Something every program
+  should do the same way is written there, in words any program can follow.
 - **A change that needs the server changed too** is two pull requests, the
   server's first.
 - The server is not live yet (2026-12-15): no code for older formats,

@@ -230,7 +230,115 @@ Before changing anything about it, read `external/CarasLabDB-client/INTEGRATING.
   pull request there; then move the submodule.
 - Run `python external/CarasLabDB-client/tools/check_integration.py .` before
   you finish.
+- The door, the lamp, the menu entry, the wording and the records follow
+  "One shape for every program" in `INTEGRATING.md`, so every lab program
+  looks and reads alike.
 ```
+
+## One shape for every program
+
+A person uses several of the lab's programs, and an agent works in several of
+their repositories. The database must look the same in each: the same
+functions in the door, the same light in the same corner, the same words, the
+same kind of record. Follow this section in new code. A program written
+before it moves toward it when its door is next changed; nothing is renamed
+for its own sake. `check_integration.py` does not check this section.
+
+### The door
+
+One package or class, with these names. A program that needs fewer leaves
+some out; it does not give one of them another name or another meaning.
+
+| Name | What it does | Without the client |
+|---|---|---|
+| `available()` | `[ok, why]`. Loads the client (step 2) and registers the tool (step 3), once per MATLAB | `false`, and `why` is one sentence for a person |
+| `start(Parent=fig)` | Starts the sender when the database is turned on here (`labclient.Sync.start`, `IfEnabled=true`) | Nothing |
+| `suspend()` | Returns the object to hold while a run goes (`labclient.Sync.suspend`) | An object whose clearing does nothing |
+| `flush(Budget=seconds)` | Sends now. Does nothing while `labclient.Sync.suspended()` | Nothing was sent, and it says so |
+| `lamp(grid, Row=, Column=, Parent=)` | The client's lamp (`labclient.Lamp`) | A grey button in the same place, see below |
+| `openWindow(Parent=fig)` | The Database window (`labclient.Panel.open`) | Says `why` |
+| `record<What>(...)` | One function per kind of event the program records. Returns whether a record was kept | `false` |
+| `isolate()` | For tests: temporary settings, folder and vault, no sender, until its result is cleared (step 8) | An object whose clearing does nothing |
+
+- Every one of them catches its own errors and never throws. The program calls
+  them with no `if available` and no `try` around them.
+- Whether to keep a record is the client's answer, `labclient.Sync.enabled()`.
+  The program has no switch of its own for it.
+- The tool's name is the repository's name in lower case, with `_` for any
+  other character.
+- What the door could not do goes to the program's own log, one line, never to
+  a dialog: `Lab database: the <what> was not recorded (<reason>).`
+
+### What a record says
+
+- **The subject** is the id as the person typed or chose it where the work was
+  done. It is never reformatted, completed or made canonical, and every record
+  the program makes about that animal names it the same way: a recording and
+  the analysis of it must reach the same subject.
+- **The step** is `pipeline_name` `<tool>/<step>`; `code_version` is the
+  commit, with `-dirty` when there were uncommitted changes; `status` is the
+  outcome; `started_at` and `finished_at` are the run's own.
+- **The person** is whoever did the work: the login and person set up on the
+  computer where it was done. A record put in an outbox later, or on another
+  computer, still names them.
+- **The same record everywhere.** Everything in a record comes from what is
+  kept with the result (a file beside it, the result itself), never from the
+  computer that queues it. Then it has one digest wherever it is queued from.
+  A path of this computer is no attribute.
+- **Ids are kept with the data**: the event's id and each output's artifact
+  id, in a file beside the outputs or in the result. They are what a later
+  record needs to name this one.
+- **A file written again.** Compare its SHA-256 with the version the program
+  recorded before, not its time. The same bytes are the same file: the same
+  artifact id, no `Replaces=`. Other bytes are a new file whose `Replaces=`
+  is the id of the file that was there. The database registers a file's bytes
+  once and keeps the first id, so an id minted for bytes it already has is an
+  id it never has, and every later record that names it points at nothing.
+- **Not recorded:** a test mode, a preview, a simulation, an autosave.
+
+### When it is recorded and sent
+
+- The object that owns a run holds `suspend()` from its start to its end.
+  The record is made when the run has ended, once.
+- `flush` is called only after a run, by a script or a batch that has no
+  window. A program with a window lets the timer send.
+- A script with no window calls `start()` once it has put a record in the
+  outbox, or `flush` when it ends. Otherwise nothing sends what it recorded.
+- The program's page about the database says what becomes of work done while
+  the database was off: whether it can be recorded afterwards, and how.
+
+### What a person sees
+
+- **The lamp** is at the right end of the status bar of every main window of
+  the program, in a column 190 pixels wide. Making it starts the sender.
+- **The menu entry** reads `Lab Database...` and opens the Database window. It
+  is in the File menu; in a program with no File menu, in Help. Where the
+  program has keyboard shortcuts it is Ctrl+Shift+D, listed with the others.
+- **Without the client** the lamp's place holds a grey button,
+  `Database: not available`, whose tooltip and click give `why`, and the menu
+  entry stays and says the same. A missing submodule is always this sentence:
+  `The lab database client is missing: run git submodule update --init.`
+- **Nothing else.** No window of the program's own for the server, the
+  password, the storage roots or the waiting records. No dialog when a record
+  is kept, held or refused: the lamp shows it, and the Database window is
+  where a person acts on it.
+- **The words** are the lamp's and the Database window's: the *lab database*,
+  the *Database window*, a *record*, *kept* on this computer, *sent*, *held*,
+  *needs you*. Do not use other words for these in the program's windows,
+  messages or pages.
+
+### What the program's pages say
+
+One page, called "Lab database", with these sections in this order: what is
+recorded; when it is sent; turning it on; records that need you; working
+without the client; for developers (the door, the tool's name, the tests).
+
+### Tests
+
+The program's test runner holds `isolate()` for the whole run, so a test that
+opens a window or runs an analysis cannot read a person's settings, put a
+record in their outbox or start their sender. The tests of the door set up
+the fake on top of it (step 8).
 
 ## Moving to a newer client
 
