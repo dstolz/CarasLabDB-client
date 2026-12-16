@@ -1213,12 +1213,19 @@ def test_record_artifact_move(world):
     recording = world.recording()
     artifact = world.artifact(recording, "raw.dat", role="raw", size_bytes=10,
                               attributes=JsonText('{"a": 1.50}'))
-    db.add_tag("artifact", artifact, "pilot")
+    db.add_tag("artifact", artifact, ["pilot", "stage:raw"])
+    gone = "topic:" + world.subject.lower().replace("-", "_") + "_gone"
+    db.add_tag("artifact", artifact, gone)
+    db.retire_tag(gone)
+    depth = f"move depth {world.subject}"
+    db.set_variable("artifact", artifact, depth, decimal.Decimal("1350.50"), units="um")
     row = db.get_artifacts(artifact_id=artifact)[0]
     there = f"{world.subject}/archive/raw.dat"
-    out = db.record_artifact_move(artifact, storage_root_id=world.root, relative_path=there,
-                                  occurred_at=when(15), observed_checksum=row["checksum"].upper(),
-                                  verified_at=when(16), note="found by its checksum")
+    with pytest.warns(CarasLabDBWarning, match="it is retired"):
+        out = db.record_artifact_move(artifact, storage_root_id=world.root, relative_path=there,
+                                      occurred_at=when(15),
+                                      observed_checksum=row["checksum"].upper(),
+                                      verified_at=when(16), note="found by its checksum")
     assert out["registered"] is True and out["verification_id"] and out["disposition_id"]
     moved = db.get_artifacts(artifact_id=out["successor_artifact_id"])[0]
     assert (moved["relative_path"], moved["checksum"], moved["size_bytes"], moved["role"],
@@ -1226,7 +1233,18 @@ def test_record_artifact_move(world):
         there, row["checksum"], 10, "raw", None, recording, world.person)
     assert world.text("SELECT attributes::text AS v FROM lab.artifact WHERE artifact_id = %s",
                       [moved["artifact_id"]]) == '{"a": 1.50}'
-    assert db.get_entity_tags("artifact", moved["artifact_id"]) == []     # not a correction
+    # The tags and the variables follow the file; the old row keeps its own.
+    assert db.get_entity_tags("artifact", moved["artifact_id"]).column("tag") == [
+        "stage:raw", "tag:pilot"]
+    assert (out["tags_carried"], out["variables_carried"], out["not_carried"]) == (
+        ["stage:raw", "tag:pilot"], 1,
+        [f"tag {gone}: it is retired, and a retired tag cannot be assigned"])
+    assert db.get_entity_tags("artifact", artifact).column("tag") == [
+        "stage:raw", "tag:pilot", gone]
+    carried = db.get_variables("artifact", moved["artifact_id"])[0]
+    original = db.get_variables("artifact", artifact)[0]
+    assert (carried["value"], carried["set_at"], carried["set_by"], carried["note"]) == (
+        "1350.50", original["set_at"], original["set_by"], f"carried forward from {artifact}")
     check = db.get_artifact_verifications(artifact_id=moved["artifact_id"])[0]
     assert (check["status"], check["verified_at"], check["observed_checksum"]) == (
         "ok", when(16), row["checksum"])
@@ -1248,7 +1266,8 @@ def test_record_artifact_move(world):
                                     relative_path=there.replace("/", "\\") + "\\",
                                     occurred_at=when(18))
     assert again == {"successor_artifact_id": moved["artifact_id"], "registered": False,
-                     "verification_id": None, "disposition_id": again["disposition_id"]}
+                     "verification_id": None, "disposition_id": again["disposition_id"],
+                     "tags_carried": [], "variables_carried": 0, "not_carried": []}
     assert db.run_query("SELECT count(*) AS n FROM lab.artifact")[0]["n"] == count
 
     third = world.artifact(recording, "third.dat")
@@ -1281,7 +1300,11 @@ def test_record_artifact_copy(world):
     recording = world.recording()
     source = world.artifact(recording, "raw.dat", role="raw", size_bytes=10,
                             attributes=JsonText('{"a": 1.50, "n": 12345678901234567}'))
-    db.add_tag("artifact", source, "pilot")
+    db.add_tag("artifact", source, ["pilot", "stage:raw"])
+    depth = f"copy depth {world.subject}"
+    side = f"copy side {world.subject}"
+    db.set_variable("artifact", source, depth, decimal.Decimal("120.50"), units="um")
+    db.set_variable("artifact", source, side, "left")
     row = db.get_artifacts(artifact_id=source)[0]
     there = f"{world.subject}/backup/raw.dat"
     out = db.record_artifact_copy(source, storage_root_id=world.root, relative_path=there,
@@ -1295,7 +1318,11 @@ def test_record_artifact_copy(world):
     assert world.text("SELECT (a.attributes = s.attributes)::text AS v FROM lab.artifact a, "
                       "lab.artifact s WHERE a.artifact_id = %s AND s.artifact_id = %s",
                       [copy["artifact_id"], source]) == "true"
-    assert db.get_entity_tags("artifact", copy["artifact_id"]) == []     # not a correction
+    assert db.get_entity_tags("artifact", copy["artifact_id"]).column("tag") == [
+        "stage:raw", "tag:pilot"]
+    assert (out["tags_carried"], out["variables_carried"], out["not_carried"]) == (
+        ["stage:raw", "tag:pilot"], 2, [])
+    assert db.get_variables("artifact", copy["artifact_id"]).column("value") == ["120.50", "left"]
     check = db.get_artifact_verifications(artifact_id=copy["artifact_id"])[0]
     assert (check["status"], check["verified_at"], check["observed_checksum"]) == (
         "ok", when(16), row["checksum"])
@@ -1310,14 +1337,29 @@ def test_record_artifact_copy(world):
         sorted([source, copy["artifact_id"]])
     assert db.get_artifact_dispositions(artifact_id=source) == []
 
-    # A copy whose row is registered there already uses it.
+    # A copy whose row is registered there already uses it, and nothing of
+    # that row's own tags and values is overwritten.
     other = f"{world.subject}/mirror/raw.dat"
     registered = world.artifact(recording, "x", relative_path=other,
                                 checksum=row["checksum"])
+    db.add_tag("artifact", registered, "stage:sorted")
+    db.set_variable("artifact", registered, side, "right")
     count = db.run_query("SELECT count(*) AS n FROM lab.artifact")[0]["n"]
-    again = db.record_artifact_copy(source, storage_root_id=world.root, relative_path=other)
+    with pytest.warns(CarasLabDBWarning, match="notCarried"):
+        again = db.record_artifact_copy(source, storage_root_id=world.root, relative_path=other)
     assert again == {"copy_artifact_id": registered, "registered": False,
-                     "verification_id": None, "copy_id": again["copy_id"]}
+                     "verification_id": None, "copy_id": again["copy_id"],
+                     "tags_carried": ["tag:pilot"], "variables_carried": 1,
+                     "not_carried": [
+                         "tag stage:raw: the row at the new place has stage:sorted in that "
+                         "single-valued namespace",
+                         f"variable {side.lower()}: the row at the new place has right (kept), "
+                         "not left"]}
+    assert db.get_entity_tags("artifact", registered).column("tag") == [
+        "stage:sorted", "tag:pilot"]
+    assert dict(zip(*[db.get_variables("artifact", registered).column(c)
+                      for c in ("variable", "value")])) == {depth.lower(): "120.50",
+                                                            side.lower(): "right"}
     assert db.run_query("SELECT count(*) AS n FROM lab.artifact")[0]["n"] == count
 
     # mark_artifact_copy: two registered files; the database refuses what is not a copy.

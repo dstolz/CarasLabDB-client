@@ -175,15 +175,24 @@ Key behaviors baked into the class:
   ObservedChecksum=, VerifiedAt=, Note=)` (own file) records a file found at
   another path with the same bytes in one `pTransact`: the row there (an
   active present one, else a new row copied as exact text from the old one,
-  not a correction, no tags or variables), the caller's `ok` check of it,
-  and the `moved` disposition. `recordArtifactCopy(sourceId, StorageRootId=,
+  not a correction), the caller's `ok` check of it, the `moved`
+  disposition, and last the old row's current tags and variables carried
+  onto that row (`pCarryToFile`: tags through `lab.fn_tag` noted "carried
+  forward from", variables through `lab.fn_carry_variables(...,
+  p_skip_existing => true)`, which keeps `set_at` / `set_by`; nothing of a
+  row that was there already is overwritten -- a tag it has, a tag of a
+  single-valued namespace in which it has another, a retired tag and a
+  variable it has a value for are left out, listed in `NotCarried` and a
+  `CarasLabDB:notCarried` warning). `recordArtifactCopy(sourceId, StorageRootId=,
   RelativePath=, ObservedChecksum=, VerifiedAt=, Note=)` (own file) records a
   copy kept alongside its source the same way in one `pTransact`: the row of
   the copy (an active present one there, else a new row copied as exact text
-  from the source), the `ok` check, and one `lab.artifact_copy` row through
+  from the source), the `ok` check, one `lab.artifact_copy` row through
   `markArtifactCopy(id, SourceArtifactId=, Note=, RecordedBy=)` (inline, one
   INSERT; the database's `trg_artifact_copy_policy` refuses what is not a
-  copy). `getArtifactCopies(ArtifactId=, SourceArtifactId=)` reads the
+  copy), and last the source's tags and variables, carried as a move
+  carries them. Python `_carry_to_file` and R `carry_to_file` are the same
+  step. `getArtifactCopies(ArtifactId=, SourceArtifactId=)` reads the
   records. `getArtifactVerifications(ByFile=true)` lists
   the checks of the file across every row describing it.
 - Colony and protocols (inline): `getBreederPairs`, `getLitters`,

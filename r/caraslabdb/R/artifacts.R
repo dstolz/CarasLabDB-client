@@ -349,16 +349,26 @@ CarasLabDB$set("public", "get_artifact_dispositions", function(
 #      its file is present. Otherwise a new artifact row is registered, its
 #      columns copied exactly as stored from the row of ARTIFACT_ID;
 #      created_by is the current person. The new row does not supersede the
-#      old one and does not get its tags or variables.
+#      old one.
 #   2. With observed_checksum =: one 'ok' verification of the row of step 1,
 #      at verified_at -- the check the caller made of the bytes at the new
 #      path. It must be the old row's checksum (CarasLabDB_checksumMismatch
 #      otherwise, and nothing is written).
 #   3. A 'moved' disposition of ARTIFACT_ID's file, successor the row of
 #      step 1, at occurred_at, with note.
+#   4. The old row's current tags and variables are carried onto the row of
+#      step 1. Nothing of a row that was there already is overwritten: a tag
+#      it has is not added again, a tag of a single-valued namespace in which
+#      it has another tag is left out, and a variable it has keeps its value;
+#      a retired tag is left out. Tags go through lab.fn_tag, noted "carried
+#      forward from <ARTIFACT_ID>"; variables through lab.fn_carry_variables,
+#      which keeps each value's set_at and set_by. What is left out is in
+#      not_carried and a CarasLabDB_notCarried warning.
 #
 # Returns a list: successor_artifact_id, registered (TRUE when step 1
-# inserted that row), verification_id (NA: none) and disposition_id.
+# inserted that row), verification_id (NA: none), disposition_id,
+# tags_carried (the tags added), variables_carried (a count) and not_carried
+# (what was left out, one sentence each).
 #
 # Errors (nothing is written): CarasLabDB_artifactNotFound (ARTIFACT_ID is
 # not an active row), CarasLabDB_invalidValue (the new path is the old one,
@@ -417,7 +427,9 @@ CarasLabDB$set("public", "record_artifact_move", function(
 
     # 1. The row of the bytes at the new path: an active one, or a new one.
     out <- list(successor_artifact_id = NA_character_, registered = FALSE,
-                verification_id = NA_real_, disposition_id = NA_real_)
+                verification_id = NA_real_, disposition_id = NA_real_,
+                tags_carried = character(0), variables_carried = 0,
+                not_carried = character(0))
     there <- self$get_artifacts(storage_root_id = storage_root_id,
                                 relative_path = relative_path, checksum = old_checksum,
                                 active_only = TRUE)
@@ -455,7 +467,10 @@ CarasLabDB$set("public", "record_artifact_move", function(
     out$disposition_id <- self$add_artifact_disposition(
       artifact_id = artifact_id, disposition = "moved", occurred_at = occurred_at,
       successor_artifact_id = out$successor_artifact_id, note = note)
-    out
+
+    # 4. The old row's tags and variables, onto that row (last, so that a move
+    #    the database refuses warns about nothing).
+    utils::modifyList(out, private$carry_to_file(artifact_id, out$successor_artifact_id))
   })
 })
 
@@ -469,21 +484,26 @@ CarasLabDB$set("public", "record_artifact_move", function(
 #      it there (same storage root, path and checksum) is used, if its file is
 #      present. Otherwise a new artifact row is registered, its columns copied
 #      exactly as stored from the row of SOURCE_ARTIFACT_ID; created_by is the
-#      current person. The new row does not supersede the source and does not
-#      get its tags or variables.
+#      current person. The new row does not supersede the source.
 #   2. With observed_checksum =: one 'ok' verification of the row of step 1,
 #      at verified_at -- the check the caller made of the copy. It must be the
 #      source's checksum (CarasLabDB_checksumMismatch otherwise, and nothing
 #      is written).
 #   3. One lab.artifact_copy row: the file of step 1's row is a copy of the
 #      file of SOURCE_ARTIFACT_ID, with note.
+#   4. The source's current tags and variables are carried onto the row of
+#      step 1, as record_artifact_move carries them (nothing of a row that was
+#      there already is overwritten; what is left out is in not_carried and a
+#      CarasLabDB_notCarried warning). From then on the two rows' tags and
+#      variables are separate.
 #
 # The database refuses the copy record (and so the whole transaction) when
 # the copy's file is already recorded as a copy of a file, or when a chain of
 # copies would come back to where it started.
 #
 # Returns a list: copy_artifact_id, registered (TRUE when step 1 inserted
-# that row), verification_id (NA: none) and copy_id.
+# that row), verification_id (NA: none), copy_id, tags_carried,
+# variables_carried and not_carried.
 #
 # Errors (nothing is written): CarasLabDB_artifactNotFound
 # (SOURCE_ARTIFACT_ID is not an active row), CarasLabDB_invalidValue (the new
@@ -539,7 +559,9 @@ CarasLabDB$set("public", "record_artifact_copy", function(
 
     # 1. The row of the copy: an active one, or a new one.
     out <- list(copy_artifact_id = NA_character_, registered = FALSE,
-                verification_id = NA_real_, copy_id = NA_real_)
+                verification_id = NA_real_, copy_id = NA_real_,
+                tags_carried = character(0), variables_carried = 0,
+                not_carried = character(0))
     there <- self$get_artifacts(storage_root_id = storage_root_id,
                                 relative_path = relative_path, checksum = src_checksum,
                                 active_only = TRUE)
@@ -576,8 +598,72 @@ CarasLabDB$set("public", "record_artifact_copy", function(
     # 3. The copy record.
     out$copy_id <- self$mark_artifact_copy(
       out$copy_artifact_id, source_artifact_id = source_artifact_id, note = note)
-    out
+
+    # 4. The source's tags and variables, onto the copy's row (last, so that a
+    #    copy the database refuses warns about nothing).
+    utils::modifyList(out, private$carry_to_file(source_artifact_id, out$copy_artifact_id))
   })
+})
+
+# Carry an artifact's current tags and variables onto the row of its file at a
+# new place, for record_artifact_move and record_artifact_copy, inside their
+# transaction. Nothing of NEW_ID's own is changed: a tag it has is not added
+# again; a retired tag, or one of a single-valued namespace in which NEW_ID
+# has another tag, is left out; a variable it has keeps its value
+# (lab.fn_carry_variables with p_skip_existing). Returns tags_carried,
+# variables_carried and not_carried; warns CarasLabDB_notCarried when
+# something was left out.
+CarasLabDB$set("private", "carry_to_file", function(old_id, new_id) {
+  out <- list(tags_carried = character(0), variables_carried = 0, not_carried = character(0))
+  if (same_text(old_id, new_id)) return(out)
+  tc <- private$t("tag_current")
+  rows <- private$fetch(paste0(
+    "SELECT c.tag, (t.retired_at IS NOT NULL) AS retired, ",
+    "EXISTS (SELECT 1 FROM ", tc, " n WHERE n.entity_kind = 'artifact' ",
+    "AND n.artifact_id = $1::uuid AND n.tag = c.tag) AS present, ",
+    "(SELECT string_agg(n.tag, ', ' ORDER BY n.tag) FROM ", tc, " n ",
+    "WHERE ns.cardinality = 'single' AND n.entity_kind = 'artifact' ",
+    "AND n.artifact_id = $1::uuid AND n.namespace = c.namespace AND n.tag <> c.tag) AS other ",
+    "FROM ", tc, " c JOIN ", private$t("tag"), " t ON t.tag = c.tag ",
+    "JOIN ", private$t("tag_namespace"), " ns ON ns.namespace = t.namespace ",
+    "WHERE c.entity_kind = 'artifact' AND c.artifact_id = $2::uuid ORDER BY c.tag"),
+    list(new_id, old_id))
+  for (k in seq_len(nrow(rows))) {
+    tag <- rows$tag[k]
+    if (isTRUE(as.logical(rows$present[k]))) next
+    if (isTRUE(as.logical(rows$retired[k]))) {
+      out$not_carried <- c(out$not_carried, paste0(
+        "tag ", tag, ": it is retired, and a retired tag cannot be assigned"))
+    } else if (!is.na(rows$other[k]) && nzchar(rows$other[k])) {
+      out$not_carried <- c(out$not_carried, paste0(
+        "tag ", tag, ": the row at the new place has ", rows$other[k],
+        " in that single-valued namespace"))
+    } else {
+      private$fn_tag("artifact", new_id, tag, "add", paste0("carried forward from ", old_id),
+                     private$by(NULL))
+      out$tags_carried <- c(out$tags_carried, tag)
+    }
+  }
+  vc <- private$t("variable_current")
+  differ <- private$fetch(paste0(
+    "SELECT s.variable, s.value AS was, n.value AS here FROM ", vc, " s JOIN ", vc, " n ",
+    "ON n.entity_kind = s.entity_kind AND n.variable = s.variable ",
+    "AND n.entity_id = $1::uuid::text WHERE s.entity_kind = 'artifact' ",
+    "AND s.entity_id = $2::uuid::text AND n.value IS DISTINCT FROM s.value ",
+    "ORDER BY s.variable"), list(new_id, old_id))
+  for (k in seq_len(nrow(differ))) {
+    out$not_carried <- c(out$not_carried, paste0(
+      "variable ", differ$variable[k], ": the row at the new place has ", differ$here[k],
+      " (kept), not ", differ$was[k]))
+  }
+  out$variables_carried <- as.numeric(private$fetch(paste0(
+    "SELECT ", private$t("fn_carry_variables"), "('artifact', $1::uuid, $2::uuid, true) AS n"),
+    list(old_id, new_id))$n[1])
+  if (length(out$not_carried)) {
+    caras_warn("notCarried", "Artifact ", old_id, ": not carried onto artifact ", new_id, ": ",
+               paste(out$not_carried, collapse = "; "))
+  }
+  out
 })
 
 # Record that an artifact's file is a copy of another's; returns copy_id.

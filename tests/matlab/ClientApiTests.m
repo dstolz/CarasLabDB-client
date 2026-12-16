@@ -722,6 +722,9 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             w = fx.makeWorld("move", 2);
             aid = w.ArtifactIds(1);
             chk = LabScratchDb.column(db.getArtifacts(ArtifactId=aid), "checksum");
+            db.addTag("artifact", aid, ["pilot", "stage:raw"]);
+            depth = "move depth " + w.Key;
+            db.setVariable("artifact", aid, depth, 1350.5, Units="um");
             t = datetime(2026, 11, 3, 9, 0, 0, "TimeZone", "UTC");
             newRel = "mt/" + w.Key + "/archive/f.dat";
             before = fx.counts();
@@ -759,6 +762,22 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             tc.verifyEqual(LabScratchDb.column(V, "status"), "ok");
             tc.verifyEqual(LabScratchDb.column(V, "observed_checksum"), chk);
             tc.verifyEqual(double(V.verification_id(1)), out.VerificationId);
+            % The tags and the variables follow the file; the old row keeps its own.
+            tc.verifyEqual(sort(LabScratchDb.column(db.getEntityTags("artifact", out.SuccessorArtifactId), ...
+                "tag")), ["stage:raw"; "tag:pilot"]);
+            tc.verifyEqual(out.TagsCarried, ["stage:raw", "tag:pilot"]);
+            tc.verifyEqual(out.VariablesCarried, 1);
+            tc.verifyEmpty(out.NotCarried);
+            tc.verifyEqual(sort(LabScratchDb.column(db.getEntityTags("artifact", aid), "tag")), ...
+                ["stage:raw"; "tag:pilot"]);
+            C = db.getVariables("artifact", out.SuccessorArtifactId);
+            O = db.getVariables("artifact", aid);
+            tc.verifyEqual(LabScratchDb.column(C, "value"), "1350.5");
+            tc.verifyEqual(LabScratchDb.column(C, "note"), "carried forward from " + aid);
+            tc.verifyEqual(LabScratchDb.column(C, "set_by"), LabScratchDb.column(O, "set_by"));
+            tc.verifyEqual(string(fx.scalar("SELECT (n.set_at = o.set_at)::text FROM lab.variable_current n, " + ...
+                "lab.variable_current o WHERE n.entity_id = " + LabScratchDb.quote(out.SuccessorArtifactId) + ...
+                " AND o.entity_id = " + LabScratchDb.quote(aid))), "true", "the value keeps when it was set");
 
             before = fx.counts();
             tc.verifyError(@() db.recordArtifactMove(aid, StorageRootId=fx.RootId, ...
@@ -790,6 +809,9 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             w = fx.makeWorld("copy", 1);
             aid = w.ArtifactIds(1);
             chk = LabScratchDb.column(db.getArtifacts(ArtifactId=aid), "checksum");
+            db.addTag("artifact", aid, ["pilot", "stage:raw"]);
+            side = "copy side " + w.Key;
+            db.setVariable("artifact", aid, side, "left");
             t = datetime(2026, 11, 3, 9, 0, 0, "TimeZone", "UTC");
             newRel = "mt/" + w.Key + "/backup/f.dat";
             before = fx.counts();
@@ -830,12 +852,25 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
                 out.CopyArtifactId);
             E = db.getProvenanceEdges(FromId=out.CopyArtifactId, EdgeType="copy_of");
             tc.verifyEqual(LabScratchDb.column(E, "to_id"), aid, "a copy_of edge from the copy to its source");
+            tc.verifyEqual(out.TagsCarried, ["stage:raw", "tag:pilot"]);
+            tc.verifyEqual(out.VariablesCarried, 1);
+            tc.verifyEqual(LabScratchDb.column(db.getVariables("artifact", out.CopyArtifactId), "value"), "left");
 
             % The bytes are registered at the new path already: that row is used.
             otherRel = "mt/" + w.Key + "/mirror/f.dat";
             there = db.addArtifact(ProducedByEventId=w.EventId, StorageRootId=fx.RootId, ...
                 RelativePath=otherRel, Checksum=chk, SubjectId=w.SubjectId, SessionId=w.SessionId);
-            out2 = db.recordArtifactCopy(aid, StorageRootId=fx.RootId, RelativePath=otherRel);
+            db.addTag("artifact", there, "stage:sorted");
+            db.setVariable("artifact", there, side, "right");
+            out2 = tc.verifyWarning(@() db.recordArtifactCopy(aid, StorageRootId=fx.RootId, ...
+                RelativePath=otherRel), "CarasLabDB:notCarried", "nothing of the row there is overwritten");
+            tc.verifyEqual(out2.TagsCarried, "tag:pilot");
+            tc.verifyEqual(out2.NotCarried, [ ...
+                "tag stage:raw: the row at the new place has stage:sorted in that single-valued namespace"; ...
+                "variable " + lower(side) + ": the row at the new place has right (kept), not left"]);
+            tc.verifyEqual(sort(LabScratchDb.column(db.getEntityTags("artifact", there), "tag")), ...
+                ["stage:sorted"; "tag:pilot"]);
+            tc.verifyEqual(LabScratchDb.column(db.getVariables("artifact", there), "value"), "right");
             tc.verifyFalse(out2.Registered);
             tc.verifyEqual(out2.CopyArtifactId, there);
             tc.verifyTrue(isnan(out2.VerificationId), "no checksum given: no check recorded");

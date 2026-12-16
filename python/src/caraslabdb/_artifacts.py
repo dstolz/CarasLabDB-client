@@ -6,7 +6,7 @@ import os
 from typing import Any, Callable, Mapping
 
 from . import _values as V
-from ._errors import CarasLabDBError
+from ._errors import CarasLabDBError, warn
 from ._events import _only_keys
 from ._reference import _set
 from ._rows import Rows
@@ -378,17 +378,27 @@ class Artifacts:
              used, if its file is present. Otherwise a new artifact row is
              registered, its columns copied exactly as stored from the row
              of ARTIFACT_ID; created_by is the current person. The new row
-             does not supersede the old one and does not get its tags or
-             variables.
+             does not supersede the old one.
           2. With observed_checksum=: one 'ok' verification of the row of
              step 1, at verified_at -- the check the caller made of the
              bytes at the new path. It must be the old row's checksum
              ("checksumMismatch" otherwise, and nothing is written).
           3. A 'moved' disposition of ARTIFACT_ID's file, successor the row
              of step 1, at occurred_at, with note.
+          4. The old row's current tags and variables are carried onto the
+             row of step 1. Nothing of a row that was there already is
+             overwritten: a tag it has is not added again, a tag of a
+             single-valued namespace in which it has another tag is left
+             out, and a variable it has keeps its value; a retired tag is
+             left out. Tags go through lab.fn_tag, noted "carried forward
+             from <ARTIFACT_ID>"; variables through lab.fn_carry_variables,
+             which keeps each value's set_at and set_by. What is left out is
+             in not_carried and a "notCarried" warning.
 
         Returns a dict: successor_artifact_id, registered (True when step 1
-        inserted that row), verification_id (None: none) and disposition_id.
+        inserted that row), verification_id (None: none), disposition_id,
+        tags_carried (the tags added), variables_carried (a count) and
+        not_carried (what was left out, one sentence each).
 
         Errors (nothing is written): "artifactNotFound" (ARTIFACT_ID is not
         an active row), "invalidValue" (the new path is the old one, or
@@ -451,7 +461,8 @@ class Artifacts:
 
             # 1. The row of the bytes at the new path: an active one, or a new one.
             out = {"successor_artifact_id": None, "registered": False,
-                   "verification_id": None, "disposition_id": None}
+                   "verification_id": None, "disposition_id": None,
+                   "tags_carried": [], "variables_carried": 0, "not_carried": []}
             there = self.get_artifacts(storage_root_id=storage_root_id,
                                        relative_path=relative_path, checksum=old_checksum,
                                        active_only=True)
@@ -490,6 +501,10 @@ class Artifacts:
             out["disposition_id"] = self.add_artifact_disposition(
                 artifact_id=artifact_id, disposition="moved", occurred_at=occurred_at,
                 successor_artifact_id=out["successor_artifact_id"], note=note)
+
+            # 4. The old row's tags and variables, onto that row (last, so that
+            #    a move the database refuses warns about nothing).
+            out.update(self._carry_to_file(artifact_id, out["successor_artifact_id"]))
             return out
 
     def record_artifact_copy(self, source_artifact_id: str, *, storage_root_id: int,
@@ -505,21 +520,26 @@ class Artifacts:
              used, if its file is present. Otherwise a new artifact row is
              registered, its columns copied exactly as stored from the row
              of SOURCE_ARTIFACT_ID; created_by is the current person. The
-             new row does not supersede the source and does not get its
-             tags or variables.
+             new row does not supersede the source.
           2. With observed_checksum=: one 'ok' verification of the row of
              step 1, at verified_at -- the check the caller made of the
              copy. It must be the source's checksum ("checksumMismatch"
              otherwise, and nothing is written).
           3. One lab.artifact_copy row: the file of step 1's row is a copy
              of the file of SOURCE_ARTIFACT_ID, with note.
+          4. The source's current tags and variables are carried onto the
+             row of step 1, as record_artifact_move carries them (nothing
+             of a row that was there already is overwritten; what is left
+             out is in not_carried and a "notCarried" warning). From then
+             on the two rows' tags and variables are separate.
 
         The database refuses the copy record (and so the whole transaction)
         when the copy's file is already recorded as a copy of a file, or
         when a chain of copies would come back to where it started.
 
         Returns a dict: copy_artifact_id, registered (True when step 1
-        inserted that row), verification_id (None: none) and copy_id.
+        inserted that row), verification_id (None: none), copy_id,
+        tags_carried, variables_carried and not_carried.
 
         Errors (nothing is written): "artifactNotFound" (SOURCE_ARTIFACT_ID
         is not an active row), "invalidValue" (the new place is the
@@ -575,7 +595,8 @@ class Artifacts:
 
             # 1. The row of the copy: an active one, or a new one.
             out = {"copy_artifact_id": None, "registered": False,
-                   "verification_id": None, "copy_id": None}
+                   "verification_id": None, "copy_id": None,
+                   "tags_carried": [], "variables_carried": 0, "not_carried": []}
             there = self.get_artifacts(storage_root_id=storage_root_id,
                                        relative_path=relative_path, checksum=src_checksum,
                                        active_only=True)
@@ -613,7 +634,70 @@ class Artifacts:
             # 3. The copy record.
             out["copy_id"] = self.mark_artifact_copy(
                 out["copy_artifact_id"], source_artifact_id=source_artifact_id, note=note)
+
+            # 4. The source's tags and variables, onto the copy's row (last, so
+            #    that a copy the database refuses warns about nothing).
+            out.update(self._carry_to_file(source_artifact_id, out["copy_artifact_id"]))
             return out
+
+    def _carry_to_file(self, old_id: str, new_id: str) -> dict:
+        """Carry an artifact's current tags and variables onto the row of its file at a new place.
+
+        For record_artifact_move and record_artifact_copy, inside their
+        transaction. Nothing of NEW_ID's own is changed: a tag it has is not
+        added again; a retired tag, or one of a single-valued namespace in
+        which NEW_ID has another tag, is left out; a variable it has keeps
+        its value (lab.fn_carry_variables with p_skip_existing). Returns
+        tags_carried, variables_carried and not_carried; warns
+        "notCarried" when something was left out.
+        """
+        out = {"tags_carried": [], "variables_carried": 0, "not_carried": []}
+        if str(old_id) == str(new_id):
+            return out
+        tc, tag, ns = self._t("tag_current"), self._t("tag"), self._t("tag_namespace")
+        rows = self._fetch(
+            "SELECT c.tag, (t.retired_at IS NOT NULL) AS retired, "
+            f"EXISTS (SELECT 1 FROM {tc} n WHERE n.entity_kind = 'artifact' "
+            "AND n.artifact_id = %s::uuid AND n.tag = c.tag) AS present, "
+            f"(SELECT string_agg(n.tag, ', ' ORDER BY n.tag) FROM {tc} n "
+            "WHERE ns.cardinality = 'single' AND n.entity_kind = 'artifact' "
+            "AND n.artifact_id = %s::uuid AND n.namespace = c.namespace "
+            "AND n.tag <> c.tag) AS other "
+            f"FROM {tc} c JOIN {tag} t ON t.tag = c.tag "
+            f"JOIN {ns} ns ON ns.namespace = t.namespace "
+            "WHERE c.entity_kind = 'artifact' AND c.artifact_id = %s::uuid ORDER BY c.tag",
+            [new_id, new_id, old_id])
+        for row in rows:
+            if row["present"]:
+                continue
+            if row["retired"]:
+                out["not_carried"].append(
+                    f"tag {row['tag']}: it is retired, and a retired tag cannot be assigned")
+            elif row["other"]:
+                out["not_carried"].append(
+                    f"tag {row['tag']}: the row at the new place has {row['other']} in that "
+                    "single-valued namespace")
+            else:
+                self._fn_tag("artifact", str(new_id), row["tag"], "add",
+                             f"carried forward from {old_id}", self.current_person_id)
+                out["tags_carried"].append(row["tag"])
+        vc = self._t("variable_current")
+        for row in self._fetch(
+                f"SELECT s.variable, s.value AS was, n.value AS here FROM {vc} s JOIN {vc} n "
+                "ON n.entity_kind = s.entity_kind AND n.variable = s.variable "
+                "AND n.entity_id = %s::uuid::text WHERE s.entity_kind = 'artifact' "
+                "AND s.entity_id = %s::uuid::text AND n.value IS DISTINCT FROM s.value "
+                "ORDER BY s.variable", [new_id, old_id]):
+            out["not_carried"].append(
+                f"variable {row['variable']}: the row at the new place has {row['here']} "
+                f"(kept), not {row['was']}")
+        out["variables_carried"] = int(self._fetch(
+            f"SELECT {self._t('fn_carry_variables')}('artifact', %s::uuid, %s::uuid, true) AS n",
+            [old_id, new_id])[0]["n"])
+        if out["not_carried"]:
+            warn("notCarried", f"Artifact {old_id}: not carried onto artifact {new_id}: "
+                 + "; ".join(out["not_carried"]))
+        return out
 
     def mark_artifact_copy(self, artifact_id: str, *, source_artifact_id: str,
                            note: str | None = None, recorded_by: str | None = None) -> int:

@@ -325,8 +325,11 @@ These are the MATLAB class's workflows, unchanged:
   (`lab.fn_normalized_path`), here and in `record_artifact_move`,
   `record_artifact_copy` and the `relative_path` filter of `get_artifacts` /
   `get_sessions`.
-- `record_artifact_move`, `record_artifact_copy`, `mark_artifact_copy`,
-  `get_artifact_copies`, `add_artifact_disposition`,
+- `record_artifact_move`, `record_artifact_copy` (both carry the file's
+  current tags and variables onto its row at the new place, overwriting
+  nothing there, and return `tags_carried`, `variables_carried` and
+  `not_carried`), `mark_artifact_copy`, `get_artifact_copies`,
+  `add_artifact_disposition`,
   `add_artifact_verification`, `add_husbandry_batch` (a list of dicts or a
   DataFrame in Python, a data frame in R) and the scan-directory methods
   work as in MATLAB.

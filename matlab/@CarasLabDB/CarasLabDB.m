@@ -2369,6 +2369,96 @@ classdef CarasLabDB < handle
                 src + " AND t.retired_at IS NULL ORDER BY c.tag;");
         end
 
+        function c = pCarryToFile(obj, oldId, newId)
+            %PCARRYTOFILE Carry an artifact's current tags and variables onto the row of its file at a new place.
+            %   c = pCarryToFile(obj, oldId, newId), for RECORDARTIFACTMOVE and
+            %   RECORDARTIFACTCOPY, inside their PTRANSACT. Nothing of NEWID's
+            %   own is changed or overwritten:
+            %     * each current tag of OLDID that NEWID does not have is added
+            %       (lab.fn_tag, noted "carried forward from <OLDID>"), except a
+            %       retired tag (it cannot be assigned) and a tag of a
+            %       single-valued namespace in which NEWID has another tag;
+            %     * each current variable of OLDID that NEWID has no value for is
+            %       copied by lab.fn_carry_variables(p_skip_existing => true),
+            %       keeping its set_at and set_by; a variable NEWID has with
+            %       another value keeps that value.
+            %   C has TagsCarried (string row), VariablesCarried (count) and
+            %   NotCarried (string column, one sentence per tag or variable left
+            %   out); when NotCarried is not empty a CarasLabDB:notCarried
+            %   warning says the same.
+            arguments
+                obj (1,1) CarasLabDB
+                oldId (1,1) string
+                newId (1,1) string
+            end
+            if oldId == newId
+                c = struct("TagsCarried", strings(1, 0), "VariablesCarried", 0, ...
+                    "NotCarried", strings(0, 1));
+                return
+            end
+            litOld = obj.sqlLiteral(oldId) + "::uuid";
+            litNew = obj.sqlLiteral(newId) + "::uuid";
+            c = struct("TagsCarried", strings(1, 0), "VariablesCarried", 0, ...
+                "NotCarried", strings(0, 1));
+
+            T = obj.pSelect("SELECT c.tag, (t.retired_at IS NOT NULL) AS retired, " + ...
+                "EXISTS (SELECT 1 FROM " + obj.pT("tag_current") + " n WHERE n.entity_kind = " + ...
+                "'artifact' AND n.artifact_id = " + litNew + " AND n.tag = c.tag) AS present, " + ...
+                "(SELECT string_agg(n.tag, ', ' ORDER BY n.tag) FROM " + obj.pT("tag_current") + ...
+                " n WHERE ns.cardinality = 'single' AND n.entity_kind = 'artifact' AND " + ...
+                "n.artifact_id = " + litNew + " AND n.namespace = c.namespace AND n.tag <> c.tag) " + ...
+                "AS other FROM " + obj.pT("tag_current") + " c JOIN " + obj.pT("tag") + ...
+                " t ON t.tag = c.tag JOIN " + obj.pT("tag_namespace") + ...
+                " ns ON ns.namespace = t.namespace WHERE c.entity_kind = 'artifact' AND " + ...
+                "c.artifact_id = " + litOld + " ORDER BY c.tag");
+            if height(T) > 0
+                tags = CarasLabDB.pColText(T.tag);
+                retired = logical(T.retired);
+                present = logical(T.present);
+                other = CarasLabDB.pColText(T.other);
+                for k = 1:numel(tags)
+                    if present(k)
+                        continue
+                    elseif retired(k)
+                        c.NotCarried(end+1, 1) = "tag " + tags(k) + ": it is retired, " + ...
+                            "and a retired tag cannot be assigned";
+                    elseif ~ismissing(other(k)) && strlength(other(k)) > 0
+                        c.NotCarried(end+1, 1) = "tag " + tags(k) + ": the row at the new " + ...
+                            "place has " + other(k) + " in that single-valued namespace";
+                    else
+                        obj.pFnTag("artifact", newId, tags(k), "add", ...
+                            "carried forward from " + oldId, obj.CurrentPersonId);
+                        c.TagsCarried(end+1) = tags(k);
+                    end
+                end
+            end
+
+            V = obj.pSelect("SELECT s.variable, s.value AS was, n.value AS here FROM " + ...
+                obj.pT("variable_current") + " s JOIN " + obj.pT("variable_current") + ...
+                " n ON n.entity_kind = s.entity_kind AND n.variable = s.variable AND " + ...
+                "n.entity_id = " + litNew + "::text WHERE s.entity_kind = 'artifact' AND " + ...
+                "s.entity_id = " + litOld + "::text AND n.value IS DISTINCT FROM s.value " + ...
+                "ORDER BY s.variable");
+            if height(V) > 0
+                names = CarasLabDB.pColText(V.variable);
+                was = CarasLabDB.pColText(V.was);
+                here = CarasLabDB.pColText(V.here);
+                for k = 1:numel(names)
+                    c.NotCarried(end+1, 1) = "variable " + names(k) + ": the row at the new " + ...
+                        "place has " + here(k) + " (kept), not " + was(k);
+                end
+            end
+            R = obj.pWrite("SELECT " + obj.pT("fn_carry_variables") + "('artifact', " + ...
+                litOld + ", " + litNew + ", true) AS n;");
+            c.VariablesCarried = double(R.n(1));
+
+            if ~isempty(c.NotCarried)
+                warning("CarasLabDB:notCarried", ...
+                    "Artifact %s: not carried onto artifact %s:\n  %s", oldId, newId, ...
+                    strjoin(reshape(c.NotCarried, 1, []), newline + "  "));
+            end
+        end
+
         function out = pTransact(obj, fn)
             %PTRANSACT Run FN() as one transaction: commit on success, roll back on error.
             %   OUT = pTransact(obj, @() ...) returns FN's single output. FN's

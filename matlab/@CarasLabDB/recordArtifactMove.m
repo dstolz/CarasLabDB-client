@@ -20,7 +20,7 @@ function out = recordArtifactMove(obj, artifactId, opts)
 %        ARTIFACTID: produced_by_event_id, checksum, checksum_algo,
 %        size_bytes, role, format, subject_id, session_id and attributes;
 %        created_by is the current person. The new row does not supersede
-%        the old one, and it does not get the old row's tags or variables.
+%        the old one.
 %     2. With ObservedChecksum=: one lab.artifact_verification row with
 %        status 'ok' for the row of step 1, observed_checksum
 %        ObservedChecksum and verified_at VerifiedAt -- the check the
@@ -30,6 +30,17 @@ function out = recordArtifactMove(obj, artifactId, opts)
 %        nothing is written.
 %     3. A 'moved' disposition of ARTIFACTID's file, successor the row of
 %        step 1, occurred_at OccurredAt, with Note.
+%     4. The old row's current tags and variables are carried onto the row
+%        of step 1, so the file at its new path is found by the same tag
+%        filters and has the same values. Nothing of a row that was there
+%        already is overwritten: a tag it has is not added again, a tag of a
+%        single-valued namespace in which it has another tag is left out,
+%        and a variable it has keeps its value; a retired tag cannot be
+%        assigned and is left out. Tags are added through lab.fn_tag, noted
+%        "carried forward from <ARTIFACTID>"; variables through
+%        lab.fn_carry_variables, which keeps each value's set_at and set_by.
+%        What is left out is listed in NotCarried and in a
+%        CarasLabDB:notCarried warning. The old row keeps its own.
 %
 %   The old row stays active and leaves lab.artifact_present; the integrity
 %   checks and tools/verify_artifacts.py then look for the file at its new
@@ -54,6 +65,9 @@ function out = recordArtifactMove(obj, artifactId, opts)
 %       Registered           true when step 1 inserted that row
 %       VerificationId       the verification row of step 2 (NaN: none)
 %       DispositionId        the disposition row of step 3
+%       TagsCarried          the tags added to that row (string row)
+%       VariablesCarried     how many variable values were carried
+%       NotCarried           what was left out, one sentence each (string column)
 %
 %   Errors (nothing is written): CarasLabDB:artifactNotFound (ARTIFACTID is
 %   not an active row), CarasLabDB:invalidValue (the new path is the old
@@ -137,7 +151,8 @@ function out = local_write(obj, artifactId, opts, checked)
     there = obj.getArtifacts(StorageRootId=opts.StorageRootId, ...
         RelativePath=newPath, Checksum=old.checksum, ActiveOnly=true);
     out = struct("SuccessorArtifactId", string(missing), "Registered", false, ...
-        "VerificationId", NaN, "DispositionId", NaN);
+        "VerificationId", NaN, "DispositionId", NaN, "TagsCarried", strings(1, 0), ...
+        "VariablesCarried", 0, "NotCarried", strings(0, 1));
     if height(there) > 0
         ids = CarasLabDB.pColText(there.artifact_id);
         present = obj.getArtifacts(StorageRootId=opts.StorageRootId, ...
@@ -173,4 +188,11 @@ function out = local_write(obj, artifactId, opts, checked)
     % 3. The old file: moved, to that row.
     out.DispositionId = obj.addArtifactDisposition(ArtifactId=artifactId, Disposition="moved", ...
         OccurredAt=opts.OccurredAt, SuccessorArtifactId=out.SuccessorArtifactId, Note=opts.Note);
+
+    % 4. The old row's tags and variables, onto that row (last, so that a move
+    %    the database refuses warns about nothing).
+    carried = obj.pCarryToFile(artifactId, out.SuccessorArtifactId);
+    out.TagsCarried = carried.TagsCarried;
+    out.VariablesCarried = carried.VariablesCarried;
+    out.NotCarried = carried.NotCarried;
 end

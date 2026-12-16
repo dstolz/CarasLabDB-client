@@ -19,7 +19,7 @@ function out = recordArtifactCopy(obj, sourceArtifactId, opts)
 %        SOURCEARTIFACTID: produced_by_event_id, checksum, checksum_algo,
 %        size_bytes, role, format, subject_id, session_id and attributes;
 %        created_by is the current person. The new row does not supersede
-%        the source, and it does not get the source's tags or variables.
+%        the source.
 %     2. With ObservedChecksum=: one lab.artifact_verification row with
 %        status 'ok' for the row of step 1, observed_checksum
 %        ObservedChecksum and verified_at VerifiedAt -- the check the
@@ -29,6 +29,11 @@ function out = recordArtifactCopy(obj, sourceArtifactId, opts)
 %        written.
 %     3. One lab.artifact_copy row: the file of step 1's row is a copy of
 %        the file of SOURCEARTIFACTID, with Note.
+%     4. The source's current tags and variables are carried onto the row
+%        of step 1, as RECORDARTIFACTMOVE carries them (nothing of a row
+%        that was there already is overwritten; what is left out is listed
+%        in NotCarried and in a CarasLabDB:notCarried warning). From then on
+%        the two rows' tags and variables are separate.
 %
 %   The database refuses the copy record (and so the whole transaction) when
 %   the file at the new path is already recorded as a copy of a file, or
@@ -53,6 +58,9 @@ function out = recordArtifactCopy(obj, sourceArtifactId, opts)
 %       Registered       true when step 1 inserted that row
 %       VerificationId   the verification row of step 2 (NaN: none)
 %       CopyId           the lab.artifact_copy row of step 3
+%       TagsCarried      the tags added to the copy's row (string row)
+%       VariablesCarried how many variable values were carried
+%       NotCarried       what was left out, one sentence each (string column)
 %
 %   Errors (nothing is written): CarasLabDB:artifactNotFound
 %   (SOURCEARTIFACTID is not an active row), CarasLabDB:invalidValue (the
@@ -136,7 +144,8 @@ function out = local_write(obj, sourceArtifactId, opts, checked)
     there = obj.getArtifacts(StorageRootId=opts.StorageRootId, ...
         RelativePath=newPath, Checksum=src.checksum, ActiveOnly=true);
     out = struct("CopyArtifactId", string(missing), "Registered", false, ...
-        "VerificationId", NaN, "CopyId", NaN);
+        "VerificationId", NaN, "CopyId", NaN, "TagsCarried", strings(1, 0), ...
+        "VariablesCarried", 0, "NotCarried", strings(0, 1));
     if height(there) > 0
         ids = CarasLabDB.pColText(there.artifact_id);
         present = obj.getArtifacts(StorageRootId=opts.StorageRootId, ...
@@ -172,4 +181,11 @@ function out = local_write(obj, sourceArtifactId, opts, checked)
     % 3. The copy record.
     out.CopyId = obj.markArtifactCopy(out.CopyArtifactId, ...
         SourceArtifactId=sourceArtifactId, Note=opts.Note);
+
+    % 4. The source's tags and variables, onto the copy's row (last, so that a
+    %    copy the database refuses warns about nothing).
+    carried = obj.pCarryToFile(sourceArtifactId, out.CopyArtifactId);
+    out.TagsCarried = carried.TagsCarried;
+    out.VariablesCarried = carried.VariablesCarried;
+    out.NotCarried = carried.NotCarried;
 end
