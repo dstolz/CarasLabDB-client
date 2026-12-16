@@ -1276,6 +1276,85 @@ def test_record_artifact_move(world):
     assert db.get_artifact_dispositions(artifact_id=third) == []
 
 
+def test_record_artifact_copy(world):
+    db = world.db
+    recording = world.recording()
+    source = world.artifact(recording, "raw.dat", role="raw", size_bytes=10,
+                            attributes=JsonText('{"a": 1.50, "n": 12345678901234567}'))
+    db.add_tag("artifact", source, "pilot")
+    row = db.get_artifacts(artifact_id=source)[0]
+    there = f"{world.subject}/backup/raw.dat"
+    out = db.record_artifact_copy(source, storage_root_id=world.root, relative_path=there,
+                                  observed_checksum=row["checksum"].upper(),
+                                  verified_at=when(16), note="backup")
+    assert out["registered"] is True and out["verification_id"] and out["copy_id"]
+    copy = db.get_artifacts(artifact_id=out["copy_artifact_id"])[0]
+    assert (copy["relative_path"], copy["checksum"], copy["size_bytes"], copy["role"],
+            copy["supersedes"], copy["produced_by_event_id"], copy["created_by"]) == (
+        there, row["checksum"], 10, "raw", None, recording, world.person)
+    assert world.text("SELECT (a.attributes = s.attributes)::text AS v FROM lab.artifact a, "
+                      "lab.artifact s WHERE a.artifact_id = %s AND s.artifact_id = %s",
+                      [copy["artifact_id"], source]) == "true"
+    assert db.get_entity_tags("artifact", copy["artifact_id"]) == []     # not a correction
+    check = db.get_artifact_verifications(artifact_id=copy["artifact_id"])[0]
+    assert (check["status"], check["verified_at"], check["observed_checksum"]) == (
+        "ok", when(16), row["checksum"])
+    records = db.get_artifact_copies(artifact_id=copy["artifact_id"])
+    assert [(r["copy_id"], r["source_artifact_id"], r["note"], r["recorded_by"])
+            for r in records] == [(out["copy_id"], source, "backup", world.person)]
+    assert db.get_artifact_copies(source_artifact_id=source).column("artifact_id") == [
+        copy["artifact_id"]]
+    # Both files are present; nothing is disposed of.
+    assert sorted(db.get_artifacts(present_only=True, active_only=True,
+                                   produced_by_event_id=recording).column("artifact_id")) == \
+        sorted([source, copy["artifact_id"]])
+    assert db.get_artifact_dispositions(artifact_id=source) == []
+
+    # A copy whose row is registered there already uses it.
+    other = f"{world.subject}/mirror/raw.dat"
+    registered = world.artifact(recording, "x", relative_path=other,
+                                checksum=row["checksum"])
+    count = db.run_query("SELECT count(*) AS n FROM lab.artifact")[0]["n"]
+    again = db.record_artifact_copy(source, storage_root_id=world.root, relative_path=other)
+    assert again == {"copy_artifact_id": registered, "registered": False,
+                     "verification_id": None, "copy_id": again["copy_id"]}
+    assert db.run_query("SELECT count(*) AS n FROM lab.artifact")[0]["n"] == count
+
+    # mark_artifact_copy: two registered files; the database refuses what is not a copy.
+    third = world.artifact(recording, "third.dat", relative_path=f"{world.subject}/c/raw.dat",
+                           checksum=row["checksum"])
+    marked = db.mark_artifact_copy(third, source_artifact_id=copy["artifact_id"], note="chain")
+    assert db.get_artifact_copies(artifact_id=third).column("copy_id") == [marked]
+    with pytest.raises(psycopg.Error):              # already a copy of a file
+        db.mark_artifact_copy(third, source_artifact_id=source)
+    with pytest.raises(psycopg.Error):              # a chain back to its start
+        db.mark_artifact_copy(source, source_artifact_id=third)
+    with pytest.raises(psycopg.Error):              # other bytes
+        db.mark_artifact_copy(world.artifact(recording, "other.dat"), source_artifact_id=source)
+
+    count = db.run_query("SELECT count(*) AS n FROM lab.artifact")[0]["n"]
+    args = dict(storage_root_id=world.root, relative_path=f"{world.subject}/c2/raw.dat")
+    with raises("checksumMismatch"):
+        db.record_artifact_copy(source, observed_checksum=sha("other bytes"),
+                                verified_at=when(20), **args)
+    with raises("invalidValue"):                    # the checksum without its time
+        db.record_artifact_copy(source, observed_checksum=sha("x"), **args)
+    with raises("invalidValue"):                    # the time without the checksum
+        db.record_artifact_copy(source, verified_at=when(20), **args)
+    with raises("invalidValue"):                    # the source's own place, spelt another way
+        db.record_artifact_copy(source, storage_root_id=world.root,
+                                relative_path=f"{world.subject}\\s1\\./raw.dat")
+    with raises("artifactNotFound"):
+        db.record_artifact_copy(new_id(), **args)
+    with pytest.raises(psycopg.Error):              # the copy's file has a source already
+        db.record_artifact_copy(source, storage_root_id=world.root,
+                                relative_path=f"{world.subject}/c/raw.dat")
+    assert db.run_query("SELECT count(*) AS n FROM lab.artifact")[0]["n"] == count, \
+        "nothing of a refused copy is written"
+    with raises("invalidValue"):
+        db.mark_artifact_copy("x", source_artifact_id=source)
+
+
 # ---------------------------------------------------------------------------
 # record_event: a record that is safe to send twice
 # ---------------------------------------------------------------------------

@@ -458,3 +458,156 @@ CarasLabDB$set("public", "record_artifact_move", function(
     out
   })
 })
+
+# Record a copy of an artifact's file at another path: its row, its check and
+# the copy record.
+#
+# A copy is the same bytes at another place, kept alongside the original:
+# the original's row and file are not touched (a move is
+# record_artifact_move). In one transaction:
+#   1. The row of the copy at its path. An active row that already describes
+#      it there (same storage root, path and checksum) is used, if its file is
+#      present. Otherwise a new artifact row is registered, its columns copied
+#      exactly as stored from the row of SOURCE_ARTIFACT_ID; created_by is the
+#      current person. The new row does not supersede the source and does not
+#      get its tags or variables.
+#   2. With observed_checksum =: one 'ok' verification of the row of step 1,
+#      at verified_at -- the check the caller made of the copy. It must be the
+#      source's checksum (CarasLabDB_checksumMismatch otherwise, and nothing
+#      is written).
+#   3. One lab.artifact_copy row: the file of step 1's row is a copy of the
+#      file of SOURCE_ARTIFACT_ID, with note.
+#
+# The database refuses the copy record (and so the whole transaction) when
+# the copy's file is already recorded as a copy of a file, or when a chain of
+# copies would come back to where it started.
+#
+# Returns a list: copy_artifact_id, registered (TRUE when step 1 inserted
+# that row), verification_id (NA: none) and copy_id.
+#
+# Errors (nothing is written): CarasLabDB_artifactNotFound
+# (SOURCE_ARTIFACT_ID is not an active row), CarasLabDB_invalidValue (the new
+# place is the source's, or verified_at is missing),
+# CarasLabDB_checksumMismatch, CarasLabDB_fileRecordedGone (an active row
+# describes these bytes at the new path, but its file is recorded as gone:
+# record it 'restored' first).
+CarasLabDB$set("public", "record_artifact_copy", function(
+    source_artifact_id, storage_root_id, relative_path, observed_checksum = NULL,
+    verified_at = NULL, note = NULL) {
+  source_artifact_id <- required(check_uuid(source_artifact_id, "source_artifact_id"),
+                                 "source_artifact_id")
+  storage_root_id <- required(as_integer(storage_root_id, "storage_root_id"),
+                              "storage_root_id")
+  relative_path <- required(as_text(relative_path, "relative_path"), "relative_path")
+  if (!nzchar(trimws(relative_path))) invalid("relative_path is required.")
+  checked <- is_provided(observed_checksum)
+  verified_at <- as_time(verified_at, "verified_at")
+  if (checked && is.null(verified_at)) {
+    invalid("verified_at is required with observed_checksum: when the checksum was computed.")
+  }
+  if (!checked && !is.null(verified_at)) {
+    invalid("verified_at is only recorded with observed_checksum: give the checksum computed.")
+  }
+
+  private$transact(function() {
+    found <- private$rows_as_text("artifact_active", "r.artifact_id = $1::uuid",
+                                  source_artifact_id, "artifact_id")
+    if (!length(found)) {
+      caras_stop("artifactNotFound", "No active artifact with id ", source_artifact_id,
+                 ": a copy is recorded against the current row.")
+    }
+    src <- found[[1]]
+    src_checksum <- stored_text(src$checksum)
+    given <- relative_path
+    relative_path <- private$fetch(
+      paste0("SELECT ", private$t("fn_normalized_path"), "($1::text) AS relative_path"),
+      list(given))$relative_path[1]
+    if (as.numeric(stored_text(src$storage_root_id)) == storage_root_id &&
+          same_text(stored_text(src$relative_path), relative_path)) {
+      invalid(given, " is the place of artifact ", source_artifact_id,
+              " itself: a copy is at another path.")
+    }
+    observed <- NULL
+    if (checked) {
+      observed <- tolower(trimws(as_text(observed_checksum, "observed_checksum")))
+      if (!same_text(observed, src_checksum)) {
+        caras_stop("checksumMismatch", "The file at ", given, " has checksum ",
+                   observed, ", not the ", src_checksum, " of artifact ", source_artifact_id,
+                   ": it is not the same bytes, so it is not a copy of that file.")
+      }
+    }
+
+    # 1. The row of the copy: an active one, or a new one.
+    out <- list(copy_artifact_id = NA_character_, registered = FALSE,
+                verification_id = NA_real_, copy_id = NA_real_)
+    there <- self$get_artifacts(storage_root_id = storage_root_id,
+                                relative_path = relative_path, checksum = src_checksum,
+                                active_only = TRUE)
+    if (nrow(there)) {
+      present <- self$get_artifacts(storage_root_id = storage_root_id,
+                                    relative_path = relative_path, checksum = src_checksum,
+                                    present_only = TRUE, active_only = TRUE)
+      if (!nrow(present)) {
+        caras_stop("fileRecordedGone", "Artifact ", there$artifact_id[1],
+                   " describes these bytes at ", relative_path, ", but its file is recorded ",
+                   "as replaced, moved or deleted. Record it 'restored' first, then the copy.")
+      }
+      out$copy_artifact_id <- present$artifact_id[1]
+    } else {
+      values <- list(produced_by_event_id = src$produced_by_event_id,
+                     storage_root_id = storage_root_id, relative_path = relative_path,
+                     checksum = src$checksum, checksum_algo = src$checksum_algo)
+      for (column in c("size_bytes", "role", "format", "subject_id", "session_id",
+                       "attributes")) {
+        values <- set_if(values, column, src[[column]])   # exact text; NULL left out
+      }
+      values <- set_if(values, "created_by", private$by(NULL))
+      out$copy_artifact_id <- private$insert_returning("artifact", values, "artifact_id")
+      out$registered <- TRUE
+    }
+
+    # 2. The check of the copy, as the caller made it.
+    if (checked) {
+      out$verification_id <- self$add_artifact_verification(
+        artifact_id = out$copy_artifact_id, status = "ok",
+        observed_checksum = observed, verified_at = verified_at)
+    }
+
+    # 3. The copy record.
+    out$copy_id <- self$mark_artifact_copy(
+      out$copy_artifact_id, source_artifact_id = source_artifact_id, note = note)
+    out
+  })
+})
+
+# Record that an artifact's file is a copy of another's; returns copy_id.
+#
+# One lab.artifact_copy row: the file of ARTIFACT_ID was copied from the file
+# of source_artifact_id, and both are kept (a move is record_artifact_move).
+# Both rows must already be registered; to register the copy's row and its
+# check with the record, in one transaction, use record_artifact_copy. The
+# database refuses a record that is not a copy: another checksum or
+# algorithm, the same place, a file already recorded as a copy of a file, or
+# a chain of copies that would come back to where it started. recorded_by is
+# the current person unless named.
+CarasLabDB$set("public", "mark_artifact_copy", function(
+    artifact_id, source_artifact_id, note = NULL, recorded_by = NULL) {
+  values <- list(
+    artifact_id = required(check_uuid(artifact_id, "artifact_id"), "artifact_id"),
+    source_artifact_id = required(check_uuid(source_artifact_id, "source_artifact_id"),
+                                  "source_artifact_id"))
+  values <- set_if(values, "note", as_text(note, "note"))
+  values <- set_if(values, "recorded_by", private$by(recorded_by, "recorded_by"))
+  as.numeric(private$insert_returning("artifact_copy", values, "copy_id"))
+})
+
+# The copy records (lab.artifact_copy), oldest first. artifact_id = gives what
+# that row is a copy of, source_artifact_id = the copies made of it; as
+# recorded, against the rows named then. lab.provenance_edge lists the same
+# records as copy_of edges.
+CarasLabDB$set("public", "get_artifact_copies", function(
+    artifact_id = NULL, source_artifact_id = NULL) {
+  filters <- list(artifact_id = check_uuid(artifact_id, "artifact_id"),
+                  source_artifact_id = check_uuid(source_artifact_id, "source_artifact_id"))
+  private$select_from("artifact_copy", filters, order_by = "copy_id")
+})

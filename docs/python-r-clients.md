@@ -322,9 +322,11 @@ These are the MATLAB class's workflows, unchanged:
   file's active row; one whose rows are all withdrawn is refused
   (`fileWithdrawn`, `CLB04`). Any other database error reaches the caller
   unwrapped. Paths are compared as the database writes them
-  (`lab.fn_normalized_path`), here and in `record_artifact_move` and the
-  `relative_path` filter of `get_artifacts` / `get_sessions`.
-- `record_artifact_move`, `add_artifact_disposition`,
+  (`lab.fn_normalized_path`), here and in `record_artifact_move`,
+  `record_artifact_copy` and the `relative_path` filter of `get_artifacts` /
+  `get_sessions`.
+- `record_artifact_move`, `record_artifact_copy`, `mark_artifact_copy`,
+  `get_artifact_copies`, `add_artifact_disposition`,
   `add_artifact_verification`, `add_husbandry_batch` (a list of dicts or a
   DataFrame in Python, a data frame in R) and the scan-directory methods
   work as in MATLAB.
@@ -364,7 +366,7 @@ are `CarasLabDBWarning` (Python) and conditions of class
 | Session time zone | set to the workstation's | left as it is; `time_zone=` | UTC, shown in this computer's zone; `time_zone =` |
 | `numeric` and `jsonb` columns read | as the Database Toolbox returns them | `Decimal`; parsed JSON | double; JSON text |
 | Several outputs (`setTag`, `addArtifactFromFile`) | `[id, changed] = ...` | one dict | one list |
-| `recordEvent`, `recordArtifactMove`, `canEditScanDirectories` result | struct (`out.EventId`) | dict (`out["event_id"]`) | list (`out$event_id`) |
+| `recordEvent`, `recordArtifactMove`, `recordArtifactCopy`, `canEditScanDirectories` result | struct (`out.EventId`) | dict (`out["event_id"]`) | list (`out$event_id`) |
 | `addHusbandryBatch` input | table | list of dicts or DataFrame | data frame |
 | `normalizeTag`, `displayTag`, `normalizeVariableName` | arrays | one value | vectors |
 | Progress while hashing a file | `ProgressFcn=` | `progress=` | none |

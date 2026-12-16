@@ -13,7 +13,8 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
 %   not have yet skipped and added later with addEventInput(IfExists="skip")), JSON text sent as written
 %   (CarasLabDB.jsonText, CarasLabDBJson.withMember), the file-location
 %   filters of getArtifacts / getSessions, file dispositions and
-%   recordArtifactMove (a file found at another path), the checks of a
+%   recordArtifactMove (a file found at another path), recordArtifactCopy
+%   and markArtifactCopy (a copy kept alongside its source), the checks of a
 %   file across its rows (getArtifactVerifications ByFile=), and the time
 %   limits (ConnectTimeout=, StatementTimeout=, LockTimeout=).
 %
@@ -467,6 +468,28 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             tc.verifySubstring(conn.Log(end), "a.artifact_id = '" + ClientApiTests.OutputId + "'::uuid");
         end
 
+        function recordArtifactCopyChecksItsArgumentsFirst(tc)
+            % Wrong arguments are refused before anything is sent.
+            [db, conn] = ClientApiTests.recordingDb();
+            t = datetime(2026, 11, 3, 9, 0, 0, "TimeZone", "UTC");
+            tc.verifyError(@() db.recordArtifactCopy("x", StorageRootId=1, RelativePath="a/b.dat"), ...
+                "CarasLabDB:invalidValue");
+            tc.verifyError(@() db.recordArtifactCopy(ClientApiTests.OutputId, StorageRootId=1, ...
+                RelativePath="a/b.dat", ObservedChecksum=ClientApiTests.Hash), ...
+                "CarasLabDB:invalidValue", "a checksum needs the time it was computed");
+            tc.verifyError(@() db.recordArtifactCopy(ClientApiTests.OutputId, StorageRootId=1, ...
+                RelativePath="a/b.dat", VerifiedAt=t), ...
+                "CarasLabDB:invalidValue", "a check time needs the checksum");
+            tc.verifyError(@() db.recordArtifactCopy(ClientApiTests.OutputId, StorageRootId=1, ...
+                RelativePath=" "), "CarasLabDB:invalidValue");
+            tc.verifyError(@() db.markArtifactCopy("x", SourceArtifactId=ClientApiTests.OutputId), ...
+                "CarasLabDB:invalidValue");
+            tc.verifyEmpty(conn.Log, "nothing was sent");
+            db.getArtifactCopies(SourceArtifactId=ClientApiTests.OutputId);
+            tc.verifySubstring(conn.Log(end), "artifact_copy");
+            tc.verifySubstring(conn.Log(end), "source_artifact_id = '" + ClientApiTests.OutputId + "'");
+        end
+
         function presentOnlyReadsArtifactPresent(tc)
             [db, conn] = ClientApiTests.recordingDb();
             db.getArtifacts(PresentOnly=true);
@@ -753,6 +776,85 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             tc.verifyFalse(out2.Registered);
             tc.verifyEqual(out2.SuccessorArtifactId, there);
             tc.verifyTrue(isnan(out2.VerificationId), "no checksum given: no check recorded");
+        end
+
+        function copyRecordsTheCopyAndItsSource(tc)
+            % recordArtifactCopy: the copy's row (copied from the source, as
+            % stored), the check made of it and the lab.artifact_copy record,
+            % in one transaction; the source and its file stay as they are; a
+            % row already registered there is used; a wrong checksum, the
+            % source's own place, or a file that already has a source write
+            % nothing. markArtifactCopy records two registered files.
+            db = tc.requireDb();
+            fx = tc.Fx;
+            w = fx.makeWorld("copy", 1);
+            aid = w.ArtifactIds(1);
+            chk = LabScratchDb.column(db.getArtifacts(ArtifactId=aid), "checksum");
+            t = datetime(2026, 11, 3, 9, 0, 0, "TimeZone", "UTC");
+            newRel = "mt/" + w.Key + "/backup/f.dat";
+            before = fx.counts();
+            tc.verifyError(@() db.recordArtifactCopy(aid, StorageRootId=fx.RootId, RelativePath=newRel, ...
+                ObservedChecksum=fx.checksum(fx.next()), VerifiedAt=t), "CarasLabDB:checksumMismatch");
+            tc.verifyError(@() db.recordArtifactCopy(aid, StorageRootId=fx.RootId, ...
+                RelativePath=LabScratchDb.column(db.getArtifacts(ArtifactId=aid), "relative_path")), ...
+                "CarasLabDB:invalidValue", "a copy is at another path");
+            tc.verifyEqual(fx.counts(), before, "nothing written");
+
+            out = db.recordArtifactCopy(aid, StorageRootId=fx.RootId, RelativePath=newRel, ...
+                ObservedChecksum=upper(chk), VerifiedAt=t + hours(1), Note="backup");
+            tc.verifyTrue(out.Registered);
+            tc.verifyEqual(fx.counts().artifacts - before.artifacts, 1);
+            S = db.getArtifacts(ArtifactId=out.CopyArtifactId, PresentOnly=true);
+            tc.assertEqual(height(S), 1);
+            tc.verifyEqual(LabScratchDb.column(S, "relative_path"), newRel);
+            tc.verifyEqual(LabScratchDb.column(S, "checksum"), chk);
+            tc.verifyEqual(LabScratchDb.column(S, "produced_by_event_id"), w.EventId);
+            tc.verifyEqual(LabScratchDb.column(S, "role"), "raw");
+            tc.verifyEqual(LabScratchDb.column(S, "subject_id"), w.SubjectId);
+            tc.verifyEqual(LabScratchDb.column(S, "session_id"), w.SessionId);
+            tc.verifyTrue(ismissing(string(S.supersedes(1))) || string(S.supersedes(1)) == "", ...
+                "the copy's row is not a correction of the source");
+            tc.verifyNumElements(LabScratchDb.column(db.getArtifacts(ArtifactId=aid, PresentOnly=true), ...
+                "artifact_id"), 1, "the source's file is still present");
+            tc.verifyEmpty(db.getArtifactDispositions(ArtifactId=aid), "a copy disposes of nothing");
+            V = db.getArtifactVerifications(ArtifactId=out.CopyArtifactId);
+            tc.verifyEqual(LabScratchDb.column(V, "status"), "ok");
+            tc.verifyEqual(LabScratchDb.column(V, "observed_checksum"), chk);
+            tc.verifyEqual(double(V.verification_id(1)), out.VerificationId);
+            C = db.getArtifactCopies(ArtifactId=out.CopyArtifactId);
+            tc.assertEqual(height(C), 1);
+            tc.verifyEqual(double(C.copy_id(1)), out.CopyId);
+            tc.verifyEqual(LabScratchDb.column(C, "source_artifact_id"), aid);
+            tc.verifyEqual(LabScratchDb.column(C, "note"), "backup");
+            tc.verifyEqual(LabScratchDb.column(db.getArtifactCopies(SourceArtifactId=aid), "artifact_id"), ...
+                out.CopyArtifactId);
+            E = db.getProvenanceEdges(FromId=out.CopyArtifactId, EdgeType="copy_of");
+            tc.verifyEqual(LabScratchDb.column(E, "to_id"), aid, "a copy_of edge from the copy to its source");
+
+            % The bytes are registered at the new path already: that row is used.
+            otherRel = "mt/" + w.Key + "/mirror/f.dat";
+            there = db.addArtifact(ProducedByEventId=w.EventId, StorageRootId=fx.RootId, ...
+                RelativePath=otherRel, Checksum=chk, SubjectId=w.SubjectId, SessionId=w.SessionId);
+            out2 = db.recordArtifactCopy(aid, StorageRootId=fx.RootId, RelativePath=otherRel);
+            tc.verifyFalse(out2.Registered);
+            tc.verifyEqual(out2.CopyArtifactId, there);
+            tc.verifyTrue(isnan(out2.VerificationId), "no checksum given: no check recorded");
+
+            % A file that already has a source: the database refuses, nothing is written.
+            before = fx.counts();
+            tc.verifyError(@() db.recordArtifactCopy(out.CopyArtifactId, StorageRootId=fx.RootId, ...
+                RelativePath=otherRel), ?MException, "a file is a copy of one file");
+            tc.verifyEqual(fx.counts(), before);
+            tc.verifyNumElements(LabScratchDb.column(db.getArtifactCopies(ArtifactId=there), "copy_id"), 1);
+
+            % markArtifactCopy: two registered files; a chain back to its start is refused.
+            chainRel = "mt/" + w.Key + "/chain/f.dat";
+            third = db.addArtifact(ProducedByEventId=w.EventId, StorageRootId=fx.RootId, ...
+                RelativePath=chainRel, Checksum=chk, SubjectId=w.SubjectId, SessionId=w.SessionId);
+            id = db.markArtifactCopy(third, SourceArtifactId=out.CopyArtifactId, Note="chain");
+            tc.verifyEqual(double(LabScratchDb.column(db.getArtifactCopies(ArtifactId=third), "copy_id")), id);
+            tc.verifyError(@() db.markArtifactCopy(aid, SourceArtifactId=third), ?MException, ...
+                "a chain of copies back to its start");
         end
 
         function verificationsByFileFollowACorrection(tc)

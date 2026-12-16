@@ -1175,6 +1175,82 @@ test_that("a moved file is recorded in one transaction", {
   expect_equal(nrow(db$get_artifact_dispositions(artifact_id = third)), 0)
 })
 
+test_that("a copy is recorded in one transaction, and two files can be marked a copy", {
+  skip_without_db()
+  w <- new_world()
+  db <- w$db
+  recording <- w$recording()
+  source <- w$artifact(recording, "raw.dat", role = "raw", size_bytes = 10,
+                       attributes = json_text('{"a": 1.50, "n": 12345678901234567}'))
+  db$add_tag("artifact", source, "pilot")
+  row <- db$get_artifacts(artifact_id = source)
+  there <- paste0(w$subject, "/backup/raw.dat")
+  out <- db$record_artifact_copy(source, storage_root_id = w$root, relative_path = there,
+                                 observed_checksum = toupper(row$checksum),
+                                 verified_at = when(16), note = "backup")
+  expect_true(out$registered)
+  expect_false(is.na(out$verification_id) || is.na(out$copy_id))
+  copy <- db$get_artifacts(artifact_id = out$copy_artifact_id)
+  expect_equal(c(copy$relative_path, copy$checksum, copy$role, copy$produced_by_event_id,
+                 copy$created_by), c(there, row$checksum, "raw", recording, w$person))
+  expect_true(is.na(copy$supersedes))
+  expect_equal(copy$size_bytes, 10)
+  expect_equal(w$text(paste0("SELECT (a.attributes = s.attributes)::text AS v ",
+                             "FROM lab.artifact a, lab.artifact s ",
+                             "WHERE a.artifact_id = $1::uuid AND s.artifact_id = $2::uuid"),
+                      copy$artifact_id, source), "true")
+  expect_equal(nrow(db$get_entity_tags("artifact", copy$artifact_id)), 0)   # not a correction
+  check <- db$get_artifact_verifications(artifact_id = copy$artifact_id)
+  expect_equal(c(check$status, check$observed_checksum), c("ok", row$checksum))
+  expect_true(same_instant(check$verified_at, when(16)))
+  records <- db$get_artifact_copies(artifact_id = copy$artifact_id)
+  expect_equal(records$copy_id, out$copy_id)
+  expect_equal(c(records$source_artifact_id, records$note, records$recorded_by),
+               c(source, "backup", w$person))
+  expect_equal(db$get_artifact_copies(source_artifact_id = source)$artifact_id,
+               copy$artifact_id)
+  expect_equal(nrow(db$get_artifact_dispositions(artifact_id = source)), 0)
+  expect_equal(nrow(db$get_artifacts(artifact_id = source, present_only = TRUE)), 1)
+
+  # A copy whose row is registered there already uses it.
+  other <- paste0(w$subject, "/mirror/raw.dat")
+  registered <- w$artifact(recording, "x", relative_path = other, checksum = row$checksum)
+  count <- w$count("artifact")
+  again <- db$record_artifact_copy(source, storage_root_id = w$root, relative_path = other)
+  expect_equal(again$copy_artifact_id, registered)
+  expect_false(again$registered)
+  expect_true(is.na(again$verification_id))
+  expect_equal(w$count("artifact"), count)
+
+  # mark_artifact_copy: two registered files; the database refuses what is not a copy.
+  third <- w$artifact(recording, "third.dat", relative_path = paste0(w$subject, "/c/raw.dat"),
+                      checksum = row$checksum)
+  marked <- db$mark_artifact_copy(third, source_artifact_id = copy$artifact_id, note = "chain")
+  expect_equal(db$get_artifact_copies(artifact_id = third)$copy_id, marked)
+  expect_db_error(db$mark_artifact_copy(third, source_artifact_id = source))
+  expect_db_error(db$mark_artifact_copy(source, source_artifact_id = third))
+  expect_db_error(db$mark_artifact_copy(w$artifact(recording, "other.dat"),
+                                        source_artifact_id = source))
+
+  count <- w$count("artifact")
+  copy_to <- function(id = source, ...) {
+    db$record_artifact_copy(id, storage_root_id = w$root,
+                            relative_path = paste0(w$subject, "/c2/raw.dat"), ...)
+  }
+  expect_caras(copy_to(observed_checksum = sha("other bytes"), verified_at = when(20)),
+               "checksumMismatch")
+  expect_caras(copy_to(observed_checksum = sha("x")), "invalidValue")
+  expect_caras(copy_to(verified_at = when(20)), "invalidValue")
+  expect_caras(db$record_artifact_copy(source, storage_root_id = w$root,   # its own place
+                                       relative_path = paste0(w$subject, "\\s1\\./raw.dat")),
+               "invalidValue")
+  expect_caras(copy_to(id = new_id()), "artifactNotFound")
+  expect_db_error(db$record_artifact_copy(source, storage_root_id = w$root,
+                                          relative_path = paste0(w$subject, "/c/raw.dat")))
+  expect_equal(w$count("artifact"), count)
+  expect_caras(db$mark_artifact_copy("x", source_artifact_id = source), "invalidValue")
+})
+
 # ---------------------------------------------------------------------------
 # record_event: a record that is safe to send twice
 # ---------------------------------------------------------------------------
