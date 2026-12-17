@@ -22,7 +22,8 @@ classdef FileCacheTests < matlab.unittest.TestCase
 %   lookups offline (by row and by artifact id), by artifact id alone and by
 %   storage root id alone; a claim held by another MATLAB (busy) and by one
 %   that stopped (taken over); a folder fetched with every present file; the
-%   Windows path length; folderProblem; the memory layer (load, bytes,
+%   Windows path length; folderProblem (macOS's synced folders too); the
+%   default memory limit; the memory layer (load, bytes,
 %   labclient.MemoryCache); pin, unpin, remove, removeAll, verify, status and
 %   list; the Cache field of labclient.Settings.
 %
@@ -648,8 +649,8 @@ classdef FileCacheTests < matlab.unittest.TestCase
             a = tc.artifact("SUBJ-1/s1/raw.dat", FileCacheTests.someBytes(100, 100));
             lock = string(fullfile(tc.cache(), "locks", tc.keyOf(a)));
             mkdir(lock);
-            host = string(getenv("COMPUTERNAME"));
-            if host == ""; host = string(getenv("HOSTNAME")); end
+            host = labclient.Bundles.host();   % this computer's name, as a claim records it
+            tc.assertNotEqual(host, "", "this computer has a name");
             started = string(datetime("now", "TimeZone", "UTC", "Format", "yyyy-MM-dd'T'HH:mm:ss'Z'"));
             owner = fullfile(lock, "owner.json");
             FileCacheTests.writeBytes(owner, unicode2native(jsonencode(struct("pid", feature("getpid"), ...
@@ -759,6 +760,38 @@ classdef FileCacheTests < matlab.unittest.TestCase
             [~, info] = labclient.FileCache.pathOf(a);
             tc.verifyEqual(string(info.Where), "nas");
             tc.verifyFalse(isfolder(fullfile(tc.Top, "cache", "files")), "nothing written into the root");
+        end
+
+        function aFolderMacOSSyncsIsAWarning(tc)
+            % the folders of macOS's cloud clients, under a home made up for the test (on every platform)
+            home = string(fullfile(tempdir, "madeUpHome"));
+            if isenv("HOME")
+                tc.addTeardown(@setenv, "HOME", getenv("HOME"));   % put back however the test ends
+            else
+                tc.addTeardown(@unsetenv, "HOME");
+            end
+            setenv("HOME", char(home));
+            s = labclient.Settings.load();
+            for sub = ["Library/CloudStorage/Box-Box/cache" "Library/Mobile Documents/com~apple~CloudDocs/cache"]
+                folder = home + "/" + sub;
+                [p, w] = labclient.FileCache.folderProblem(folder, s);
+                tc.verifyEqual(string(p), "", sub);
+                tc.verifyNotEqual(string(w), "", sub + ": synced");
+                [~, w] = labclient.FileCache.folderProblem(upper(folder), s);
+                if labclient.caseBlind()
+                    tc.verifyNotEqual(string(w), "", sub + " in other letters: the same folder here");
+                else
+                    tc.verifyEqual(string(w), "", sub + " in other letters: another folder here");
+                end
+            end
+            [p, w] = labclient.FileCache.folderProblem(home + "/Library/Application Support/caraslabdb/client/filecache", s);
+            tc.verifyEqual(string(p), "");
+            tc.verifyEqual(string(w), "", "the client folder on macOS is not synced");
+        end
+
+        function theDefaultMemoryLimitIsPositive(tc)
+            b = labclient.MemoryCache.defaultLimitBytes();
+            tc.verifyTrue(isscalar(b) && isfinite(b) && b > 0, "a quarter of the memory, or 4 GB");
         end
 
         function theMemoryLayerCallsTheLoaderOnce(tc)

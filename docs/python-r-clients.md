@@ -415,7 +415,11 @@ reach the caller.
 
 Not checked anywhere yet: either client on Windows or macOS. The part that
 depends on the operating system is `add_artifact_from_file` (how a path is
-made relative to the storage root's mount). On a Windows workstation,
+made relative to the storage root's mount: letter case is ignored on Windows
+and macOS, as in the MATLAB class, and counts on Linux; on both the relative
+path is spelled as on disk, on macOS by `_disk_spelling` / `disk_spelling`).
+On a Windows workstation or a Mac,
 register the first few files this way and compare the `relative_path` and
-the checksum (`certutil -hashfile <file> SHA256`) with what you expect, as
+the checksum (`certutil -hashfile <file> SHA256`; `shasum -a 256 <file>` on
+a Mac) with what you expect, as
 the MATLAB class's help asks for its own method.

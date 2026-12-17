@@ -335,15 +335,58 @@ classdef LabClientTests < matlab.unittest.TestCase
             tc.verifyEqual(rel, "Gone/Sub/A.mat", "and so do folders that are not");
             [~, rel] = labclient.Roots.locate(string(fullfile(top, "nas", "Rig", "Late")) + filesep, s);
             tc.verifyEqual(rel, "Rig/Late", "a trailing separator: the same path");
-            if ispc
-                % Windows: what is on disk is spelled as it is there, the rest as given; the
-                % root's folder may be written in any case
+            if labclient.caseBlind()
+                % Windows and macOS: what is on disk is spelled as it is there, the rest as
+                % given; the root's folder may be written in any case
                 [~, rel] = labclient.Roots.locate(string(fullfile(top, "nas", "rig", "Session1.mat")), s);
                 tc.verifyEqual(rel, "Rig/Session1.mat");
                 s.Roots.Path = upper(string(fullfile(top, "nas")));
                 [root, rel] = labclient.Roots.locate(string(fullfile(top, "nas", "Rig", "Session1.mat")), s);
                 tc.verifyEqual([root, rel], ["nas", "Rig/Session1.mat"]);
+            else
+                % Linux: another spelling is another path, kept as given
+                [~, rel] = labclient.Roots.locate(string(fullfile(top, "nas", "rig", "Session1.mat")), s);
+                tc.verifyEqual(rel, "rig/Session1.mat");
+                s.Roots.Path = upper(string(fullfile(top, "nas")));
+                root = labclient.Roots.locate(string(fullfile(top, "nas", "Rig", "Session1.mat")), s);
+                tc.verifyEqual(root, "", "the root's folder in other letters is another folder");
             end
+        end
+
+        function pathsIgnoreCaseOnWindowsAndMacOS(tc)
+            tc.verifyEqual(labclient.caseBlind(), ispc || ismac);
+            k = labclient.pathKey(["A\B/" "a/b"]);
+            if labclient.caseBlind()
+                tc.verifyEqual(k, ["a/b" "a/b"], "one key for two spellings");
+            else
+                tc.verifyEqual(k, ["A/B" "a/b"], "two keys");
+            end
+        end
+
+        function theClientFolderFollowsEachPlatform(tc)
+            env = struct("LOCALAPPDATA", "C:\Users\jdoe\AppData\Local\", "HOME", "/Users/jdoe/", ...
+                "XDG_DATA_HOME", "");
+            tc.verifyEqual(labclient.DB.folderFor("windows", env), "C:\Users\jdoe\AppData\Local\caraslabdb\client");
+            tc.verifyEqual(labclient.DB.folderFor("mac", env), "/Users/jdoe/Library/Application Support/caraslabdb/client");
+            tc.verifyEqual(labclient.DB.folderFor("linux", env), "/Users/jdoe/.local/share/caraslabdb/client");
+            env.XDG_DATA_HOME = "/data/jdoe/share";
+            tc.verifyEqual(labclient.DB.folderFor("linux", env), "/data/jdoe/share/caraslabdb/client", "XDG_DATA_HOME first");
+            env.XDG_DATA_HOME = "relative/share";
+            tc.verifyEqual(labclient.DB.folderFor("linux", env), "/Users/jdoe/.local/share/caraslabdb/client", ...
+                "a relative XDG_DATA_HOME is not used");
+            none = struct("LOCALAPPDATA", "", "HOME", "", "XDG_DATA_HOME", "");
+            for platform = ["windows" "mac" "linux"]
+                tc.verifyEqual(labclient.DB.folderFor(platform, none), "", platform + ": nothing given");
+                tc.verifyEqual(labclient.DB.folderFor(platform, struct()), "", platform + ": no variable at all");
+            end
+            tc.verifyEqual(labclient.DB.folderFor("windows", struct("HOME", "/Users/jdoe")), "", "Windows asks LOCALAPPDATA only");
+        end
+
+        function thisComputerHasAName(tc)
+            h = labclient.Bundles.host();
+            tc.verifyClass(h, "string");
+            tc.verifyTrue(isscalar(h) && strlength(h) > 0, "the host a record names");
+            tc.verifyEqual(labclient.Bundles.capturedBy().host, h);
         end
 
         function offUntilSetUp(tc)

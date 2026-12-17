@@ -60,13 +60,19 @@ MATLAB. Two copies of a package on the path would be mixed file by file, so:
   puts a second copy on the path and never throws.
 - `labclient.Api.Version` is a whole number that goes up by one in every pull
   request that changes what a program can call. It continues from 9, so that
-  a package from before the split (9 or less) is refused: this contract is
-  version **10**.
+  a package from before the split (9 or less) is refused: this contract
+  began at version **10** and is **14** now (the list in `Api.m` says what
+  each version added).
 
 ## 4. Per computer and per program
 
-In `labclient.DB.folder()` (`%LOCALAPPDATA%\caraslabdb\client`, or
-`CARASLABDB_CLIENT_DIR`):
+In `labclient.DB.folder()` (`CARASLABDB_CLIENT_DIR` when it is set; else
+`%LOCALAPPDATA%\caraslabdb\client` on Windows,
+`~/Library/Application Support/caraslabdb/client` on macOS,
+`$XDG_DATA_HOME/caraslabdb/client` on Linux, or `~/.local/share/caraslabdb/client`
+when `XDG_DATA_HOME` is not set (an absolute path only); the temporary
+folder only when none of those can be found. `labclient.DB.folderFor(platform,
+env)` is that rule, pure, for any platform):
 
 | What | Scope | Where |
 |---|---|---|
@@ -219,8 +225,18 @@ Rules:
   `byid/` and `roots.json` are enough to find a copy.
 - A path of this computer is never recorded, in the database or in a record.
 - The cache folder is not inside a storage root. It should not be a folder a
-  cloud client syncs or backs up (OneDrive, Google Drive, Dropbox, ...); the
-  client warns when it looks like one.
+  cloud client syncs or backs up (OneDrive, Google Drive, Dropbox, ...; on
+  macOS anything under `~/Library/CloudStorage` or `~/Library/Mobile
+  Documents`); the client warns when it looks like one
+  (`FileCache.folderProblem`).
+- Whether two paths are the same ignores letter case on Windows and macOS
+  (their usual volumes do not tell `A.dat` from `a.dat`) and does not on
+  Linux; `labclient.caseBlind` is the one place that says which. A macOS
+  volume formatted case-sensitive is still taken as ignoring case. The
+  entry's `key` is built from the root and the path as the database has
+  them, never from a local spelling. Entries are made only by a fetch of a
+  registered row, so a file the system leaves in the cache folder (macOS
+  Finder's `.DS_Store`) is never one.
 - On Windows a destination path over 259 characters is refused, with the
   reason: choose a shorter cache folder.
 

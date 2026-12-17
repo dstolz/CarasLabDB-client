@@ -267,9 +267,11 @@ classdef Hasher
                 c = {'powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', ...
                     '-EncodedCommand', enc};
             elseif ismac
-                c = {'/bin/sh', '-c', 'shasum -a 256 -- "$LABHASH_FILE" > "$LABHASH_TMP" && mv -f "$LABHASH_TMP" "$LABHASH_OUT"'};
+                % the file on standard input: a name with a backslash or a new line would make
+                % shasum start its line with "\", and the hash would not be read
+                c = {'/bin/sh', '-c', '/usr/bin/shasum -a 256 < "$LABHASH_FILE" > "$LABHASH_TMP" && mv -f "$LABHASH_TMP" "$LABHASH_OUT"'};
             else
-                c = {'/bin/sh', '-c', 'sha256sum -- "$LABHASH_FILE" > "$LABHASH_TMP" && mv -f "$LABHASH_TMP" "$LABHASH_OUT"'};
+                c = {'/bin/sh', '-c', 'sha256sum < "$LABHASH_FILE" > "$LABHASH_TMP" && mv -f "$LABHASH_TMP" "$LABHASH_OUT"'};
             end
         end
 

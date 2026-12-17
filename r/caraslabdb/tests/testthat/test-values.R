@@ -365,3 +365,11 @@ test_that("a path is taken relative to where the storage root is mounted", {
   expect_caras(relative_to_root(file.path(root, "missing.dat"), root), "fileNotFound")
   expect_caras(relative_to_root(inside, file.path(folder, "nope")), "rootNotFound")
 })
+
+test_that("macOS's step spells each part of a path as it is on disk", {
+  folder <- withr::local_tempdir()
+  dir.create(file.path(folder, "Rig", "Day1"), recursive = TRUE)
+  writeBin(as.raw(1), file.path(folder, "Rig", "Day1", "A.dat"))
+  expect_equal(disk_spelling(folder, "rig/DAY1/a.dat"), "Rig/Day1/A.dat")
+  expect_equal(disk_spelling(folder, "rig/Gone/B.dat"), "Rig/Gone/B.dat")
+})

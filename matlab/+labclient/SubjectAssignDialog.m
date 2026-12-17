@@ -20,7 +20,7 @@ classdef SubjectAssignDialog < handle
     %   never changed. The records held for them are then sent again
     %   (labclient.Sync.release).
     %
-    %   Keys: Enter OK · Esc cancel · Ctrl+? list the keys.
+    %   Keys (Cmd in place of Ctrl on macOS): Enter OK · Esc cancel · Ctrl+? list the keys.
     %
     %   Methods, the same paths as the controls (tests): choose("create" |
     %   "existing"), pick(subjectId), ok(), cancel(). Result is "" until OK,
@@ -219,9 +219,9 @@ classdef SubjectAssignDialog < handle
             ctrl = any(mods == "control") || any(mods == "command");
             key = string(e.Key);
             if ctrl && (ismember(key, ["slash", "questionmark"]) || string(e.Character) == "?")
-                uialert(obj.Fig, sprintf(['Enter    OK: create or assign\n' ...
+                uialert(obj.Fig, keyText(sprintf(['Enter    OK: create or assign\n' ...
                     'Esc      Cancel (the records stay held)\n' ...
-                    'Ctrl+?   This list']), "Keyboard shortcuts", "Icon", "info");
+                    'Ctrl+?   This list'])), "Keyboard shortcuts", "Icon", "info");
             elseif key == "return"
                 obj.ok();
             elseif key == "escape"

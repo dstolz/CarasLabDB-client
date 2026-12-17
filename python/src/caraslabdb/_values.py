@@ -21,6 +21,7 @@ import math
 import numbers
 import os
 import re
+import sys
 import uuid
 from typing import Any, Callable, Iterable, Sequence
 
@@ -652,11 +653,14 @@ def relative_to_root(file_path: str | os.PathLike, root_path: str | os.PathLike)
     """(absolute file path, path relative to ROOT_PATH with forward slashes).
 
     ROOT_PATH is where a storage root is mounted on this computer. On Windows
-    the comparison ignores letter case and both paths are taken as they are
-    on disk, not as typed. A file that is not under the root raises
-    CarasLabDBError "fileNotUnderRoot".
+    and macOS the comparison ignores letter case (on Linux it does not), and
+    the relative path is spelled as it is on disk, not as typed (Windows:
+    the real path; macOS: each part below the root, ``_disk_spelling``). A
+    file that is not under the root raises CarasLabDBError
+    "fileNotUnderRoot".
     """
     windows = os.name == "nt"
+    case_blind = windows or sys.platform == "darwin"
     resolve: Callable[[Any], str] = os.path.realpath if windows else os.path.abspath
     if not os.path.isfile(file_path):
         raise CarasLabDBError("fileNotFound", f"No file at {file_path}.")
@@ -666,7 +670,11 @@ def relative_to_root(file_path: str | os.PathLike, root_path: str | os.PathLike)
     file_abs = resolve(file_path)
     root_abs = resolve(root_path).rstrip(os.sep)
     prefix = root_abs + os.sep
-    if not os.path.normcase(file_abs).startswith(os.path.normcase(prefix)):
+    if case_blind:
+        under = file_abs.lower().startswith(prefix.lower())
+    else:
+        under = file_abs.startswith(prefix)
+    if not under:
         raise CarasLabDBError(
             "fileNotUnderRoot",
             f"{file_abs} is not under root_path {root_abs}, so it has no path relative "
@@ -674,7 +682,30 @@ def relative_to_root(file_path: str | os.PathLike, root_path: str | os.PathLike)
     relative = file_abs[len(prefix):]
     if windows:
         relative = relative.replace("\\", "/")
+    elif case_blind:
+        relative = _disk_spelling(root_abs, relative)
     return file_abs, relative
+
+
+def _disk_spelling(folder: str, relative: str) -> str:
+    """RELATIVE (below FOLDER, forward slashes) with each part spelled as on disk.
+
+    For macOS, which ignores letter case but keeps the spelling typed in an
+    absolute path (the real path would also follow symbolic links). A part
+    with no single match on disk keeps the spelling given.
+    """
+    parts = relative.split("/")
+    here = folder
+    for k, part in enumerate(parts):
+        try:
+            names = os.listdir(here)
+        except OSError:
+            names = []
+        hits = [name for name in names if name.lower() == part.lower()]
+        if len(hits) == 1:
+            parts[k] = hits[0]
+        here = os.path.join(here, parts[k])
+    return "/".join(parts)
 
 
 def unique_in_order(values: Iterable) -> list:

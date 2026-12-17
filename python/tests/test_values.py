@@ -332,6 +332,15 @@ def test_relative_to_root(tmp_path):
         V.relative_to_root(inside, tmp_path / "nope")
 
 
+def test_disk_spelling(tmp_path):
+    # macOS's step, on any computer: each part as on disk, the rest as given
+    (tmp_path / "Rig" / "Day1").mkdir(parents=True)
+    (tmp_path / "Rig" / "Day1" / "A.dat").write_bytes(b"x")
+    assert V._disk_spelling(str(tmp_path), "Rig/Day1/A.dat") == "Rig/Day1/A.dat"
+    assert V._disk_spelling(str(tmp_path), "rig/DAY1/a.dat") == "Rig/Day1/A.dat"
+    assert V._disk_spelling(str(tmp_path), "rig/Gone/B.dat") == "Rig/Gone/B.dat"
+
+
 # --- Rows -------------------------------------------------------------------
 
 def test_rows_know_their_columns():

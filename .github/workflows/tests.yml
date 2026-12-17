@@ -162,3 +162,25 @@ jobs:
         timeout-minutes: 20
         with:
           command: addpath("tests"); run_matlab_tests
+
+  # The same tests on macOS, without a database: the tests that need none run
+  # (the file cache, the offline client, useLabClient, the guide) and
+  # run_matlab_tests leaves out the ones that need one. There is no display to
+  # start: the runner's own desktop is there.
+  matlab-macos:
+    name: MATLAB client (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up MATLAB
+        uses: matlab-actions/setup-matlab@v3
+        with:
+          release: latest
+          products: Database_Toolbox
+          cache: true
+      - name: Run the MATLAB tests
+        uses: matlab-actions/run-command@v3
+        timeout-minutes: 20
+        with:
+          command: addpath("tests"); run_matlab_tests
