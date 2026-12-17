@@ -175,6 +175,22 @@ T = labclient.SubjectCache.status(ids);  % weights and baselines kept on this co
 Keep working when the answer is `[]`. What is read is for showing and finding;
 an analysis result must not depend on whether the server answered.
 
+A program that reads a registered file asks the client for a path, and reads
+from it (needs `useLabClient(13)`):
+
+```matlab
+[p, info] = labclient.FileCache.pathOf(row);   % row: a row of getArtifacts, or an artifact id
+if p ~= "", x = readmatrix(p); end             % info.Where: "cache", "nas" or "none"
+v = labclient.FileCache.load(row, @loadSession);   % a loaded value kept in memory
+```
+
+`p` is the local copy when there is one, else the path on the storage root,
+and `""` when neither. It must work the same with the cache off: the cache
+is only faster. Given a row or an id, the one error `pathOf` raises is
+`labclient:FileCache:Mismatch`: the file on the storage root is not the bytes
+the database describes. Do not analyse it. `load` raises it too, and
+`labclient:FileCache:NotAvailable` when the file can be read from nowhere.
+
 ### Step 8: test without a server
 
 ```matlab
@@ -318,6 +334,9 @@ some out; it does not give one of them another name or another meaning.
   `Database: not available`, whose tooltip and click give `why`, and the menu
   entry stays and says the same. A missing submodule is always this sentence:
   `The lab database client is missing: run git submodule update --init.`
+- **The local cache** is set in the Local cache window, opened from the
+  Database window. A program has no cache window or cache settings of its
+  own, never writes into the cache folder and never records a path inside it.
 - **Nothing else.** No window of the program's own for the server, the
   password, the storage roots or the waiting records. No dialog when a record
   is kept, held or refused: the lamp shows it, and the Database window is

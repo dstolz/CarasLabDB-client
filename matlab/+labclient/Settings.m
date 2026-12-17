@@ -30,6 +30,17 @@ classdef Settings
     %                       "\\nas\data"; see labclient.Roots
     %     HashInProcessMB   files up to this size are hashed in MATLAB;
     %                       larger ones out of process (default 256)
+    %     Cache             the local cache of registered files, a struct
+    %                       (labclient.Settings.cacheDefaults; see
+    %                       labclient.FileCache): Enabled (default false),
+    %                       Folder ("" = filecache in labclient.DB.folder()),
+    %                       Layers "disk" | "memory" | "both", Fetch
+    %                       "on demand" | "prefetch only", Unit "file" |
+    %                       "folder", LimitGB, MinFreeGB, MaxAgeDays (0 =
+    %                       never), Recheck "none" | "size" | "size+mtime" |
+    %                       "hash", RecheckEveryDays, IncludeRoles,
+    %                       ExcludeRoles, MaxFileGB (0 = any size),
+    %                       MemoryLimitGB (0 = a quarter of the memory)
     %
     %   The password is not here: it is in the MATLAB vault (labclient.Secrets).
     %
@@ -55,7 +66,27 @@ classdef Settings
                 "ConnectTimeout", 5, ...
                 "StatementTimeout", 30, ...
                 "Roots", struct("Name", {}, "Path", {}), ...
-                "HashInProcessMB", 256);
+                "HashInProcessMB", 256, ...
+                "Cache", labclient.Settings.cacheDefaults());
+        end
+
+        function c = cacheDefaults()
+            %cacheDefaults  The settings of the local file cache when none were saved: off.
+            c = struct( ...
+                "Enabled", false, ...
+                "Folder", "", ...
+                "Layers", "disk", ...
+                "Fetch", "on demand", ...
+                "Unit", "file", ...
+                "LimitGB", 100, ...
+                "MinFreeGB", 20, ...
+                "MaxAgeDays", 0, ...
+                "Recheck", "size+mtime", ...
+                "RecheckEveryDays", 30, ...
+                "IncludeRoles", strings(1, 0), ...
+                "ExcludeRoles", strings(1, 0), ...
+                "MaxFileGB", 0, ...
+                "MemoryLimitGB", 0);
         end
 
         function s = load()
@@ -171,6 +202,58 @@ classdef Settings
                         out(end+1) = struct("Name", n, "Path", p); %#ok<AGROW>
                     end
                     v = out;
+                case "Cache"
+                    v = labclient.Settings.checkCache(v);
+            end
+        end
+
+        function c = checkCache(v)
+            %checkCache  V as the Cache settings: every field checked, a missing one from the defaults.
+            c = labclient.Settings.cacheDefaults();
+            if isempty(v)
+                return
+            end
+            if ~isstruct(v) || ~isscalar(v)
+                error("must be a struct (labclient.Settings.cacheDefaults)");
+            end
+            choices = struct("Layers", ["disk" "memory" "both"], "Fetch", ["on demand" "prefetch only"], ...
+                "Unit", ["file" "folder"], "Recheck", ["none" "size" "size+mtime" "hash"]);
+            for f = reshape(string(fieldnames(c)), 1, [])
+                if ~isfield(v, f); continue; end
+                x = v.(f);
+                switch f
+                    case "Enabled"
+                        if ~(islogical(x) || isnumeric(x)) || ~isscalar(x)
+                            error("Cache.Enabled must be true or false");
+                        end
+                        c.(f) = logical(x);
+                    case "Folder"
+                        c.(f) = labclient.Settings.text(x);
+                    case {"Layers", "Fetch", "Unit", "Recheck"}
+                        x = labclient.Settings.text(x);
+                        if ~any(x == choices.(f))
+                            error("Cache.%s must be one of: %s", f, strjoin(choices.(f), ", "));
+                        end
+                        c.(f) = x;
+                    case {"IncludeRoles", "ExcludeRoles"}
+                        if isempty(x)
+                            c.(f) = strings(1, 0);
+                            continue
+                        end
+                        if ~(ischar(x) || isstring(x) || iscellstr(x))
+                            error("Cache.%s must be text (role names)", f);
+                        end
+                        x = strtrim(reshape(string(x), 1, []));
+                        c.(f) = unique(x(~ismissing(x) & x ~= ""), "stable");
+                    otherwise   % the numbers
+                        if ~isnumeric(x) || ~isscalar(x) || ~isfinite(x) || x < 0
+                            error("Cache.%s must be a number, 0 or more", f);
+                        end
+                        if f == "LimitGB" && x == 0
+                            error("Cache.LimitGB must be more than 0");
+                        end
+                        c.(f) = double(x);
+                end
             end
         end
 

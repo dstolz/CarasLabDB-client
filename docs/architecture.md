@@ -73,9 +73,12 @@ In `labclient.DB.folder()` (`%LOCALAPPDATA%\caraslabdb\client`, or
 | Server, login, storage roots, options | computer | MATLAB preference group `CarasLabDBClient` |
 | Password | computer | MATLAB vault |
 | Subject cache | computer | `subject_cache.json` |
+| Local file cache | computer | `filecache/`, or the folder the settings name |
 | **Outbox** | **program** | `tools/<tool>/outbox/<state>/` |
 | **Hash jobs** | **program** | `tools/<tool>/hashing/` |
 
+- The cache settings (`Cache` in `labclient.Settings`) are part of the
+  computer's settings, with the rest of them.
 - A tool's name matches `^[a-z][a-z0-9_]*$` (it is a folder name).
 - Every record names its tool in a top-level member `tool`
   (`Bundles.event/files/edges(Tool=...)`, required). There is no untagged
@@ -171,3 +174,53 @@ submodule or looks for a checkout of it, holds a copy of the client, takes
 the client from another path than `external/CarasLabDB-client`, calls
 something of `+labclient` that its pinned copy does not have, or sends SQL to
 schema `lab`.
+
+## 7. The local file cache
+
+`labclient.FileCache` keeps copies of registered files on this computer, for
+programs that read files from a slow storage root. The layout is format
+`caraslabdb-filecache/1`. It is a contract: the Python and R clients will
+share it, so a change to it is a new format number.
+
+```
+<cache>/format.json                         {"format":"caraslabdb-filecache/1"}
+<cache>/files/<root name>/<relative_path>   the version in force of a path (mirrors the storage root)
+<cache>/versions/<first 16 hex of checksum>/<root name>/<relative_path>   another version of the same path
+<cache>/index/<key(1:2)>/<key>.json         one entry per cached file
+<cache>/byid/<id(1:2)>/<artifact_id>        text file holding the key (lookup by artifact id, offline)
+<cache>/locks/<key>/owner.json              fetch claim: the directory is the lock (atomic mkdir)
+<cache>/tmp/<token>.partial                 a copy in progress (same volume, so the rename is atomic)
+<cache>/roots.json                          storage root id -> name, as the database last said
+```
+
+`key` is the SHA-256 (lower-case hex) of the text `<root>|<relative_path>|<algo>|<checksum>`:
+`relative_path` with forward slashes, `checksum` in lower case.
+
+An entry (`index/`) is one JSON object with the members `key`, `root`,
+`root_id`, `relative_path`, `checksum`, `algo`, `size`, `role`, `subject_id`,
+`session_id`, `artifact_ids` (array of text), `local` (path relative to the
+cache, forward slashes), `local_bytes`, `local_mtime` (the local copy's
+modification time in milliseconds since 1970-01-01 UTC; a copy whose time
+differs by 2 seconds or more fails the size and time check), `fetched_at`, `verified_at`, `last_used_at`, `checked_at` (UTC
+text `yyyy-MM-dd'T'HH:mm:ss'Z'`, `""` when never), `pinned`, `stale`,
+`stale_why` and `source` (`nas` or `local copy`). It is written atomically.
+
+Rules:
+
+- It is optional and off by default. It only reads: the files on the storage
+  root and the database are never written.
+- Bytes enter only by a fetch, which hashes the copy against the row's
+  checksum. A mismatch keeps nothing and writes nothing to the database.
+- Whether a copy is still the file is the Recheck setting: none, size, size
+  and modification time, or hash (again after `RecheckEveryDays`).
+- An entry is stale when no present row describes its file any more. It is
+  served only to a request that names an artifact id of the entry.
+- It works with the database and the storage root out of reach: the entries,
+  `byid/` and `roots.json` are enough to find a copy.
+- A path of this computer is never recorded, in the database or in a record.
+- The cache folder is not inside a storage root. It should not be a folder a
+  cloud client syncs or backs up (OneDrive, Google Drive, Dropbox, ...); the
+  client warns when it looks like one.
+- On Windows a destination path over 259 characters is refused, with the
+  reason: choose a shorter cache folder.
+

@@ -10,7 +10,7 @@ program.
 
 | Folder | What |
 |---|---|
-| `matlab/+labclient` | Recording from a program, also while the server is out of reach: an outbox on disk, a sender, a status light, a settings window |
+| `matlab/+labclient` | Recording from a program, also while the server is out of reach: an outbox on disk, a sender, a status light, a settings window, an optional local cache of registered files |
 | `matlab/@CarasLabDB` | The whole database from a MATLAB script, while the server is up |
 | `python/`, `r/caraslabdb/` | The same methods for Python and R |
 | `useLabClient.m` | The one function a MATLAB program calls to load the client |

@@ -41,6 +41,11 @@ classdef Api
     %          their transaction, overwriting nothing there; their result
     %          has TagsCarried, VariablesCarried and NotCarried, and what is
     %          left out is a CarasLabDB:notCarried warning.
+    %     13   The local file cache: labclient.FileCache (pathOf, fetch, folder,
+    %          prefetch, entryAt, load, bytes, pin, unpin, remove, removeAll,
+    %          tidy, verify, list, status, refresh), labclient.MemoryCache, the
+    %          Cache settings (labclient.Settings) and the Local cache window
+    %          (labclient.CachePanel, opened from the Database window).
     %
     %   The version is about what programs call. The format of a record
     %   (labclient.Bundles.Format) and the schema of the database
@@ -49,7 +54,7 @@ classdef Api
     %   See also labclient.Bundles, labclient.Sync, labclient.CarasBackend.
 
     properties (Constant)
-        Version = 12   % see the list above when this changes, and add to it
+        Version = 13   % see the list above when this changes, and add to it
     end
 
     methods (Static)
