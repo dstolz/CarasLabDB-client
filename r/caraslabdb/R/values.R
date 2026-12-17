@@ -880,7 +880,10 @@ absolute_path <- function(path) {
 
 # list(file = absolute file path, relative = path relative to ROOT_PATH with
 # forward slashes). ROOT_PATH is where a storage root is mounted on this
-# computer. On Windows the comparison ignores letter case.
+# computer. On Windows and macOS the comparison ignores letter case (on Linux
+# it does not), and the relative path is spelled as it is on disk, not as
+# typed (Windows: normalizePath; macOS: each part below the root,
+# disk_spelling).
 relative_to_root <- function(file_path, root_path) {
   if (!is.character(file_path) || length(file_path) != 1L || is.na(file_path) ||
         !file.exists(file_path) || dir.exists(file_path)) {
@@ -896,7 +899,8 @@ relative_to_root <- function(file_path, root_path) {
   file_abs <- absolute_path(file_path)
   root_abs <- sub(if (windows) "\\\\+$" else "/+$", "", absolute_path(root_path))
   prefix <- paste0(root_abs, separator)
-  under <- if (windows) {
+  case_blind <- windows || Sys.info()[["sysname"]] == "Darwin"
+  under <- if (case_blind) {
     startsWith(tolower(file_abs), tolower(prefix))
   } else {
     startsWith(file_abs, prefix)
@@ -906,6 +910,26 @@ relative_to_root <- function(file_path, root_path) {
                ", so it has no path relative to that storage root.")
   }
   relative <- substring(file_abs, nchar(prefix) + 1L)
-  if (windows) relative <- gsub("\\", "/", relative, fixed = TRUE)
+  if (windows) {
+    relative <- gsub("\\", "/", relative, fixed = TRUE)
+  } else if (case_blind) {
+    relative <- disk_spelling(root_abs, relative)
+  }
   list(file = file_abs, relative = relative)
+}
+
+# RELATIVE (below FOLDER, forward slashes) with each part spelled as on disk:
+# for macOS, which ignores letter case but keeps the spelling typed in an
+# absolute path (the real path would also follow symbolic links). A part with
+# no single match on disk keeps the spelling given.
+disk_spelling <- function(folder, relative) {
+  parts <- strsplit(relative, "/", fixed = TRUE)[[1]]
+  here <- folder
+  for (k in seq_along(parts)) {
+    names <- list.files(here, all.files = TRUE, no.. = TRUE)
+    hit <- names[tolower(names) == tolower(parts[[k]])]
+    if (length(hit) == 1L) parts[[k]] <- hit
+    here <- file.path(here, parts[[k]])
+  }
+  paste(parts, collapse = "/")
 }

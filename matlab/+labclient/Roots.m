@@ -17,8 +17,9 @@ classdef Roots
     %   sits at the top of each root. A mapping whose folder holds the marker
     %   of another root is refused, so a mistyped drive letter or a share
     %   mounted at another letter cannot file data under the wrong root.
-    %   Paths below a root use forward slashes; on Windows they keep the
-    %   spelling the file has on disk.
+    %   Paths below a root use forward slashes; where paths ignore case
+    %   (labclient.caseBlind: Windows, macOS) they keep the spelling the
+    %   file has on disk.
     %
     %   See also labclient.Settings, labclient.DB.
 
@@ -43,7 +44,7 @@ classdef Roots
                 why = "no storage roots are mapped on this computer";
                 return
             end
-            % matched in lower case on Windows, but REL is cut from FILE as it was
+            % matched in lower case where paths ignore case, but REL is cut from FILE as it was
             % spelled: a part that is not on disk (any more) keeps its case
             given = labclient.Roots.slashed(file);
             f = labclient.Roots.normal(file);
@@ -179,10 +180,10 @@ classdef Roots
 
     methods (Static, Access = private)
         function p = normal(p)
-            %normal  P with forward slashes, no trailing slash, and lower case on Windows.
+            %normal  P with forward slashes, no trailing slash, and lower case where paths ignore case.
             %   slashed(P) in lower case: the two have the same length, character for character.
             p = labclient.Roots.slashed(p);
-            if ispc
+            if labclient.caseBlind()
                 p = lower(p);
             end
         end
@@ -200,11 +201,11 @@ classdef Roots
         end
 
         function rel = diskSpelling(folder, rel)
-            %diskSpelling  REL with each part spelled as on disk (Windows; elsewhere as given).
+            %diskSpelling  REL with each part spelled as on disk where paths ignore case (elsewhere as given).
             %   The database compares paths exactly, case included, while
-            %   Windows does not: a path typed in another case must not
-            %   become a second file.
-            if ~ispc
+            %   Windows and macOS do not: a path typed in another case must
+            %   not become a second file.
+            if ~labclient.caseBlind()
                 return
             end
             parts = split(rel, "/");

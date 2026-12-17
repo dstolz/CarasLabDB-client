@@ -28,6 +28,9 @@ classdef UseLabClientTests < matlab.unittest.TestCase
             tc.Top = string(tempname);
             mkdir(tc.Top);
             tc.addTeardown(@() rmdir(tc.Top, "s"));              % runs after the path is back (last in, first out)
+            % the folder as which() names what is in it: macOS's temporary folder is under /var, a
+            % link to /private/var (and Windows' may be spelled with short names)
+            tc.Top = string(char(java.io.File(char(tc.Top)).getCanonicalPath()));
             tc.addTeardown(@() path(tc.SavedPath));
             tc.RealFunction = string(which("useLabClient"));
             tc.assertNotEqual(tc.RealFunction, "", "useLabClient.m of this repository is on the path");

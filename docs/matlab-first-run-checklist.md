@@ -3,7 +3,8 @@
 The MATLAB class (`@CarasLabDB`) and the shared client (`+labclient`) are under
 `matlab/`. The test suite in `tests/matlab` has been run **in MATLAB, in CI**:
 R2024b, R2025a and R2026b on Linux, against PostgreSQL 16
-(`.github/workflows/tests.yml`, job `matlab`), and on the Windows workstation
+(`.github/workflows/tests.yml`, job `matlab`), on macOS in the newest release
+without a database (job `matlab-macos`: the tests that need none), and on the Windows workstation
 with `tests\Run-MatlabTests.ps1`. That first execution found and
 fixed problems in the test fixture, in the GUI tests, and in how the class
 uses transactions
@@ -21,7 +22,11 @@ addpath(fullfile(pwd, "matlab"))          % @CarasLabDB and +labclient
 results = runtests("tests/matlab")
 ```
 
-On Windows run them with `tests\Run-MatlabTests.ps1 [-Admin <login>]
+On macOS and Linux run `addpath("tests"); run_matlab_tests` in MATLAB (the
+commands above, which is also what CI runs); the database tests are included
+when `CARASLABDB_MTEST_ADMIN` is set (and `CARASLABDB_MTEST_ADMIN_PASSWORD`,
+`_HOST`, `_PORT`, `CARASLABDB_SERVER_DIR`), and left out otherwise. On
+Windows run them with `tests\Run-MatlabTests.ps1 [-Admin <login>]
 [-Database <name>] [-PrefDir <folder>] [-ServerDir <folder>] [Class[/method] ...]`: MATLAB then runs on a
 desktop that is never shown (`-Visible` to watch).
 
@@ -76,6 +81,19 @@ Still to do by hand, on Windows:
       warns instead. (CI checks this with a fake connection only.)
 - [ ] **`addHusbandryBatch` input types.** String, cellstr and categorical
       `subject_id` columns all work.
+
+Still to do by hand, on a Mac (CI runs only the tests that need no database
+there):
+
+- [ ] **Run the suite with a database**, `CARASLABDB_MTEST_ADMIN` set.
+- [ ] **macOS path case.** Register a file typed in the wrong case under
+      `/Volumes/...` and check `info.relative_path` has the on-disk spelling.
+- [ ] **The windows' keys.** In the Database, Local cache and subject
+      windows, Cmd+S, Cmd+E (verify), Cmd+? and the others act and are shown
+      as "Cmd"; none is taken by macOS first.
+- [ ] **A long hash.** Record an output over the hashing limit and check the
+      out-of-process `shasum` job finishes with the same hash as
+      `shasum -a 256 <file>`.
 
 ## 2. GUI
 

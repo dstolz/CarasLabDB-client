@@ -30,8 +30,12 @@ classdef DB < handle
     %   labclient.DB.lost(message) says a connection broke while it was used: it is
     %   closed, and the next try waits as after a failed one.
     %
-    %   The folder is %LOCALAPPDATA%\caraslabdb\client (tempdir without
-    %   LOCALAPPDATA) or the one CARASLABDB_CLIENT_DIR names; useTemporary() points
+    %   The folder is the one CARASLABDB_CLIENT_DIR names, else this
+    %   platform's folder for a user's application data (labclient.DB.folderFor):
+    %     Windows  %LOCALAPPDATA%\caraslabdb\client
+    %     macOS    ~/Library/Application Support/caraslabdb/client
+    %     Linux    $XDG_DATA_HOME/caraslabdb/client, else ~/.local/share/caraslabdb/client
+    %   and tempdir's caraslabdb/client only when none can be found. useTemporary() points
     %   it at a new folder until the object it returns is cleared, and
     %   useBackend(factory) makes labclient.DB use another backend (tests:
     %   labclient.FakeBackend) until the object it returns is cleared.
@@ -119,16 +123,62 @@ classdef DB < handle
 
         function d = folder()
             %folder  This computer's database folder (created when missing).
+            %   CARASLABDB_CLIENT_DIR when it is set, else folderFor(this
+            %   platform, this environment), else caraslabdb/client in tempdir.
             d = string(getenv(labclient.DB.EnvVar));
             if d == ""
-                base = string(getenv("LOCALAPPDATA"));
-                if base == ""
-                    base = string(tempdir);
+                if ispc
+                    platform = "windows";
+                elseif ismac
+                    platform = "mac";
+                else
+                    platform = "linux";
                 end
-                d = string(fullfile(base, "caraslabdb", "client"));
+                env = struct("LOCALAPPDATA", string(getenv("LOCALAPPDATA")), ...
+                    "HOME", string(getenv("HOME")), "XDG_DATA_HOME", string(getenv("XDG_DATA_HOME")));
+                d = labclient.DB.folderFor(platform, env);
+                if d == ""
+                    d = string(fullfile(tempdir, "caraslabdb", "client"));
+                end
             end
             if ~isfolder(d)
                 mkdir(d);
+            end
+        end
+
+        function d = folderFor(platform, env)
+            %folderFor  The database folder of PLATFORM for the environment ENV, "" when ENV gives none.
+            %   PLATFORM is "windows", "mac" or "linux"; ENV a struct of
+            %   environment variables (LOCALAPPDATA, HOME, XDG_DATA_HOME; a
+            %   missing field or "" is not set). Pure: it reads nothing of
+            %   this computer, so every platform's rule can be checked on any.
+            %     windows  <LOCALAPPDATA>\caraslabdb\client
+            %     mac      <HOME>/Library/Application Support/caraslabdb/client
+            %     linux    <XDG_DATA_HOME>/caraslabdb/client when it is an
+            %              absolute path, else <HOME>/.local/share/caraslabdb/client
+            arguments
+                platform (1,1) string {mustBeMember(platform, ["windows" "mac" "linux"])}
+                env (1,1) struct
+            end
+            d = "";
+            switch platform
+                case "windows"
+                    base = labclient.DB.envValue(env, "LOCALAPPDATA");
+                    if base == ""; return; end
+                    d = base + "\caraslabdb\client";
+                case "mac"
+                    home = labclient.DB.envValue(env, "HOME");
+                    if home == ""; return; end
+                    d = home + "/Library/Application Support/caraslabdb/client";
+                case "linux"
+                    base = labclient.DB.envValue(env, "XDG_DATA_HOME");
+                    if startsWith(base, "/")
+                        d = base + "/caraslabdb/client";
+                        return
+                    end
+                    home = labclient.DB.envValue(env, "HOME");
+                    if home == ""; return; end
+                    d = home + "/.local/share/caraslabdb/client";
             end
         end
 
@@ -267,6 +317,17 @@ classdef DB < handle
     end
 
     methods (Static, Access = private)
+        function v = envValue(env, name)
+            %envValue  ENV.(NAME) as trimmed text without trailing separators; "" when not set.
+            v = "";
+            if ~isfield(env, name); return; end
+            x = env.(name);
+            if isempty(x) || ~(isstring(x) || ischar(x)); return; end
+            x = strtrim(string(x));
+            if ~isscalar(x) || ismissing(x); return; end
+            v = regexprep(x, "(?<=.)[\\/]+$", "");
+        end
+
         function m = offMessage(s)
             if ~s.Enabled
                 m = "The lab database is turned off on this computer (File > Database...).";

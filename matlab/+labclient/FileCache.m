@@ -135,7 +135,10 @@ classdef FileCache
             %   PROBLEM: FOLDER is a mapped storage root, is inside one, or
             %   holds one. WARN: FOLDER is under a folder a cloud client
             %   syncs or backs up (OneDrive, Google Drive, Dropbox, iCloud,
-            %   Box). Never an error.
+            %   Box; on macOS anything under ~/Library/CloudStorage or
+            %   ~/Library/Mobile Documents). Paths are compared with
+            %   labclient.pathKey (case ignored where paths ignore it).
+            %   Never an error.
             problem = "";
             warn = "";
             try
@@ -165,6 +168,18 @@ classdef FileCache
                     if f == ek || startsWith(f, ek + "/")
                         why = "it is under " + e;
                         break
+                    end
+                end
+                home = regexprep(string(getenv("HOME")), "[\\/]+$", "");
+                if why == "" && home ~= ""
+                    % macOS: OneDrive, Google Drive, Dropbox and Box sync under
+                    % Library/CloudStorage, iCloud Drive under Library/Mobile Documents
+                    for sub = ["Library/CloudStorage" "Library/Mobile Documents"]
+                        sk = labclient.pathKey(home + "/" + sub);
+                        if f == sk || startsWith(f, sk + "/")
+                            why = "it is under " + string(fullfile(home, sub));
+                            break
+                        end
                     end
                 end
                 if why == ""
@@ -1367,7 +1382,7 @@ classdef FileCache
         end
 
         function owner = ownerOf(E, local)
-            %ownerOf  The entry of E whose copy is at LOCAL ([] when none); on Windows case is ignored.
+            %ownerOf  The entry of E whose copy is at LOCAL ([] when none); case is ignored where paths ignore it.
             owner = [];
             lk = labclient.pathKey(local);
             for k = 1:numel(E)
@@ -1545,11 +1560,8 @@ classdef FileCache
         end
 
         function h = host()
-            %host  This computer's name as a claim records it: COMPUTERNAME, else HOSTNAME, else "".
-            h = string(getenv("COMPUTERNAME"));
-            if h == ""
-                h = string(getenv("HOSTNAME"));
-            end
+            %host  This computer's name as a claim records it (hostName; "" when it cannot be found).
+            h = hostName();
         end
 
         % ------------------------------------------------------------------
@@ -2353,7 +2365,8 @@ classdef FileCache
         end
 
         function tf = samePath(a, b)
-            if ispc
+            %samePath  A and B are one path: compared without case where paths ignore it (labclient.caseBlind).
+            if labclient.caseBlind()
                 tf = strcmpi(a, b);
             else
                 tf = a == b;

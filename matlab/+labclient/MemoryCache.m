@@ -35,13 +35,30 @@ classdef MemoryCache < handle
 
         function b = defaultLimitBytes()
             %defaultLimitBytes  A quarter of the physical memory (4 GB when it cannot be read).
-            b = 4 * 2^30;
+            %   Windows: memory(); macOS: sysctl hw.memsize (bytes); Linux:
+            %   MemTotal of /proc/meminfo (kB).
+            total = NaN;
             try
                 if ispc
                     [~, sys] = memory;
-                    b = double(sys.PhysicalMemory.Total) / 4;
+                    total = double(sys.PhysicalMemory.Total);
+                elseif ismac
+                    [st, out] = system('/usr/sbin/sysctl -n hw.memsize');
+                    if st == 0
+                        total = str2double(strtrim(out));
+                    end
+                else
+                    tok = regexp(fileread('/proc/meminfo'), 'MemTotal:\s*(\d+)\s*kB', 'tokens', 'once');
+                    if ~isempty(tok)
+                        total = str2double(tok{1}) * 1024;
+                    end
                 end
             catch
+                total = NaN;
+            end
+            if isfinite(total) && total > 0
+                b = total / 4;
+            else
                 b = 4 * 2^30;
             end
         end

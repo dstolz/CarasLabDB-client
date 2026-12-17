@@ -17,9 +17,10 @@ function [artifactId, info] = addArtifactFromFile(obj, filePath, opts)
 %       where the storage root StorageRootId is mounted on THIS computer
 %       ("Z:\data" on one machine, "/Volumes/data" on another), so that the
 %       stored path resolves on every machine. A file that is not under
-%       RootPath raises CarasLabDB:fileNotUnderRoot. On Windows the
-%       comparison ignores letter case, and the stored path is spelled as
-%       the name is on disk, not as it was typed.
+%       RootPath raises CarasLabDB:fileNotUnderRoot. Where paths ignore
+%       letter case (labclient.caseBlind: Windows and macOS) the
+%       comparison ignores it, and the stored path is spelled as the name
+%       is on disk, not as it was typed.
 %   Nothing is written if any of these steps fails, and the file is only
 %   read, never changed.
 %
@@ -147,7 +148,7 @@ function relativePath = local_relativePath(fileAbs, rootAbs)
         root = extractBefore(root, strlength(root));
     end
     prefix = root + filesep;
-    if ~startsWith(fileAbs, prefix, "IgnoreCase", ispc)
+    if ~startsWith(fileAbs, prefix, "IgnoreCase", labclient.caseBlind())
         error("CarasLabDB:fileNotUnderRoot", ...
             "%s is not under RootPath %s, so it has no path relative to that storage root.", ...
             fileAbs, rootAbs);
@@ -155,5 +156,28 @@ function relativePath = local_relativePath(fileAbs, rootAbs)
     relativePath = extractAfter(fileAbs, strlength(prefix));
     if ispc
         relativePath = replace(relativePath, "\", "/");
+    elseif ismac
+        % macOS ignores letter case too, but fileattrib keeps the spelling
+        % typed (Windows has it from getCanonicalPath, which on macOS would
+        % also follow symbolic links): spell each part below the root as
+        % it is on disk
+        relativePath = local_diskSpelling(root, relativePath);
     end
+end
+
+function rel = local_diskSpelling(folder, rel)
+%LOCAL_DISKSPELLING REL (below FOLDER, forward slashes) with each part spelled as on disk.
+%   A part that has no single match on disk keeps the spelling given.
+    parts = split(rel, "/");
+    here = folder;
+    for k = 1:numel(parts)
+        d = dir(char(here));
+        names = string({d.name});
+        hit = names(strcmpi(names, parts(k)));
+        if isscalar(hit)
+            parts(k) = hit;
+        end
+        here = fullfile(here, parts(k));
+    end
+    rel = strjoin(parts, "/");
 end

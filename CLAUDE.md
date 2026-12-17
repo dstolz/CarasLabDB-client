@@ -22,6 +22,20 @@ Rules for every change:
   `CarasLabDB` folder beside this one). The data model, the rules the database
   enforces and the meaning of tags, variables and forms are documented there
   (`design_docs/`); this repository follows them and redefines none.
+- **Windows, macOS and Linux are all supported.** A change works on the
+  three; code that depends on the platform has a branch for each (`ispc`,
+  `ismac`, else), never only `ispc`/else by habit. Whether paths ignore case
+  is asked of `labclient.caseBlind` only (Windows and macOS yes, Linux no;
+  a case-sensitive macOS volume is taken as ignoring case too).
+  Per-user folders follow each platform's convention
+  (`labclient.DB.folderFor(platform, env)`, pure, is the rule behind
+  `DB.folder`; `FileCache.folderProblem` warns of a cache folder under
+  `~/Library/CloudStorage` or `~/Library/Mobile Documents`). The windows take
+  Ctrl and Cmd alike and show "Cmd" for "Ctrl" on macOS (`keyText` in
+  `+labclient/private`); no shortcut is one macOS takes first (Cmd+H, Cmd+M,
+  Cmd+Q). CI runs the MATLAB
+  tests on Linux and on macOS, and a pull request says what was not run on a
+  platform.
 - **No program is named or served specially**: no option, branch, method or
   comment for one. A need of one program is met by something any could use.
 - **A change programs can see** raises `labclient.Api.Version` and keeps
@@ -226,8 +240,11 @@ Rules a change must keep:
   (`docs/architecture.md` §4). Settings are one struct in the MATLAB
   preference group `CarasLabDBClient` (`labclient.Prefs`; tests use
   `Prefs.useTemporary`, env `CARASLABDB_CLIENT_PREFS_FILE`), the password is in
-  the MATLAB vault, the client folder is `%LOCALAPPDATA%\caraslabdb\client`
-  (env `CARASLABDB_CLIENT_DIR`; `DB.useTemporary` in tests), and a program's
+  the MATLAB vault, the client folder is `%LOCALAPPDATA%\caraslabdb\client` on Windows,
+  `~/Library/Application Support/caraslabdb/client` on macOS and
+  `$XDG_DATA_HOME/caraslabdb/client` (else `~/.local/share/caraslabdb/client`)
+  on Linux, the temporary folder only when none can be found (env
+  `CARASLABDB_CLIENT_DIR`; `DB.useTemporary` in tests), and a program's
   records are under `tools/<tool>/` in it. Read prefs with `ispref` before
   `getpref`.
 - **No program is named**, nor its classes or files, in code or in comments.
@@ -533,7 +550,11 @@ All of them need no production server and must never use one. On a computer
 whose environment sets `PGUSER`, `PGDATABASE` and so on, set every `PG*`
 variable yourself.
 
-- **MATLAB**, on Windows: `tests\Run-MatlabTests.ps1 [-Admin <login>]
+- **MATLAB**, on macOS and Linux: in MATLAB,
+  `addpath("tests"); run_matlab_tests` (what CI runs; no display is started
+  by hand on macOS). With `CARASLABDB_MTEST_ADMIN` set (and the other
+  `CARASLABDB_MTEST_*` variables, `CARASLABDB_SERVER_DIR`) the database tests
+  run; without it they are left out. On Windows: `tests\Run-MatlabTests.ps1 [-Admin <login>]
   [-PrefDir <folder>] [Class[/pattern] ...]`. MATLAB runs on a desktop that is
   never shown (`-Visible` to watch), with a timeout, and exit 3 with an
   `ACTION NEEDED` block if a dialog waits for a person. Without `-Admin` (or
@@ -550,4 +571,5 @@ variable yourself.
   tests/check_matlab_syntax.py` (needs Octave).
 
 CI (`.github/workflows/tests.yml`) runs all of these on Linux, with the
-server's default branch checked out for its schema.
+server's default branch checked out for its schema, and the MATLAB tests that
+need no database on macOS too (job `matlab-macos`).

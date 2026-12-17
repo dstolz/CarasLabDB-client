@@ -389,13 +389,8 @@ classdef Bundles
         end
 
         function h = host()
-            %host  This computer's name.
-            h = string(getenv('COMPUTERNAME'));
-            if h == ""; h = string(getenv('HOSTNAME')); end
-            if h == ""
-                [st, out] = system('hostname');
-                if st == 0; h = strtrim(string(out)); end
-            end
+            %host  This computer's name ("" when it cannot be found).
+            h = hostName();
         end
 
         function u = osUser()
@@ -703,7 +698,7 @@ classdef Bundles
                 catch
                 end
                 t = posixtime(datetime("now", "TimeZone", "UTC"));
-                seed = mod(floor(t * 1e6) + pid * 7919 + sum(double(char(getenv('COMPUTERNAME')))) * 104729, 2^32 - 1);
+                seed = mod(floor(t * 1e6) + pid * 7919 + sum(double(char(hostName()))) * 104729, 2^32 - 1);
                 stream = RandStream("threefry", "Seed", seed);
             end
             count = count + 1;

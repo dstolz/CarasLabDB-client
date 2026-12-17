@@ -46,6 +46,13 @@ classdef Api
     %          tidy, verify, list, status, refresh), labclient.MemoryCache, the
     %          Cache settings (labclient.Settings) and the Local cache window
     %          (labclient.CachePanel, opened from the Database window).
+    %     14   macOS and Linux: DB.folder() is ~/Library/Application
+    %          Support/caraslabdb/client on macOS and
+    %          $XDG_DATA_HOME/caraslabdb/client (else
+    %          ~/.local/share/caraslabdb/client) on Linux (DB.folderFor gives
+    %          each platform's rule); paths on macOS are taken as ignoring
+    %          letter case, as on Windows (labclient.caseBlind, used by
+    %          pathKey, Roots, FileCache and CarasLabDB.addArtifactFromFile).
     %
     %   The version is about what programs call. The format of a record
     %   (labclient.Bundles.Format) and the schema of the database
@@ -54,7 +61,7 @@ classdef Api
     %   See also labclient.Bundles, labclient.Sync, labclient.CarasBackend.
 
     properties (Constant)
-        Version = 13   % see the list above when this changes, and add to it
+        Version = 14   % see the list above when this changes, and add to it
     end
 
     methods (Static)
