@@ -19,8 +19,11 @@ classdef Panel < handle
     %   marked discarded, with who and why), Details (the record as
     %   written) and Assign subjects... (labclient.SubjectAssignDialog).
     %
+    %   Local cache... (labclient.CachePanel) opens the window that keeps
+    %   copies of registered files on this computer.
+    %
     %   Keys: Ctrl+S save · F5 test the connection · Ctrl+R send now ·
-    %   Esc or Ctrl+W close · Ctrl+? list the keys.
+    %   Ctrl+L local cache · Esc or Ctrl+W close · Ctrl+? list the keys.
     %
     %   The toolboxes open it from their File > Database... menu and from the Database lamp
     %   in their status bar (labclient.Lamp).
@@ -434,12 +437,12 @@ classdef Panel < handle
 
             % storage roots
             rp = uipanel(g, "Title", "Storage roots on this computer");
-            rg = uigridlayout(rp, [2 5]);
+            rg = uigridlayout(rp, [2 6]);
             rg.RowHeight = {'1x', 26};
-            rg.ColumnWidth = {'1x', 140, 'fit', 'fit', 'fit'};
+            rg.ColumnWidth = {'1x', 140, 'fit', 'fit', 'fit', 'fit'};
             c.Roots = uitable(rg, "ColumnName", {'Root', 'Folder here', 'Marker'}, ...
                 "ColumnWidth", {150, 'auto', 220}, "RowName", {});
-            c.Roots.Layout.Column = [1 5];
+            c.Roots.Layout.Column = [1 6];
             c.RootFolder = uieditfield(rg, "text", "Placeholder", "folder (Browse...)");
             c.RootName = uieditfield(rg, "text", "Placeholder", "root name, e.g. nas-main");
             uibutton(rg, "Text", "Browse...", "ButtonPushedFcn", @(~, ~) obj.browse());
@@ -448,6 +451,9 @@ classdef Panel < handle
             uibutton(rg, "Text", "Remove / Register...", "Tooltip", ...
                 "Remove the selected mapping, or register the selected root in the database", ...
                 "ButtonPushedFcn", @(~, ~) obj.rootAction());
+            uibutton(rg, "Text", "Local cache...", "Tooltip", ...
+                "Keep local copies of files for faster analysis (Ctrl+L)", ...
+                "ButtonPushedFcn", @(~, ~) obj.openCache());
 
             % the outbox
             c.OutboxPanel = uipanel(g, "Title", "Outbox");
@@ -498,12 +504,15 @@ classdef Panel < handle
                 uialert(obj.Fig, sprintf(['Ctrl+S   Save the settings\n' ...
                     'F5       Test the connection (saves first)\n' ...
                     'Ctrl+R   Send what waits in the outbox now\n' ...
+                    'Ctrl+L   Local cache window\n' ...
                     'Esc      Close (also Ctrl+W)\n' ...
                     'Ctrl+?   This list']), "Keyboard shortcuts", "Icon", "info");
             elseif ctrl && key == "s"
                 obj.save();
             elseif ctrl && key == "r"
                 obj.sendNow();
+            elseif ctrl && key == "l"
+                obj.openCache();
             elseif key == "f5"
                 obj.testConnection();
             elseif key == "escape" || (ctrl && key == "w")
@@ -518,6 +527,15 @@ classdef Panel < handle
             rows = unique(sel(:, 1)).';
             rows = rows(rows <= numel(obj.OutboxIds));
             ids = reshape(obj.OutboxIds(rows), 1, []);
+        end
+
+        function openCache(obj)
+            %openCache  The Local cache window (labclient.CachePanel), over this one (Ctrl+L).
+            try
+                labclient.CachePanel.open(Parent=obj.Fig);
+            catch ME
+                obj.say(string(ME.message), true);
+            end
         end
 
         function detailsOfSelected(obj)

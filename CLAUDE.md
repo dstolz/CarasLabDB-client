@@ -349,9 +349,27 @@ Rules a change must keep:
   vocabulary, so a token nothing carries matches nothing and `unmatched`
   names it. The package only READS tags and variables; they are written
   through `@CarasLabDB` and the GUI.
+- **`labclient.FileCache`** keeps copies of registered files (read-only;
+  `docs/architecture.md` §7 holds its layout, format `caraslabdb-filecache/1`,
+  a contract the Python and R clients will share). Rules a change must keep:
+  it is off by default (`Cache` in `labclient.Settings`, shown in the Local
+  cache window of the Database window); one cache per computer, shared by the
+  programs on it; **bytes enter only through the fetch**, hashed against the
+  row's checksum, and a mismatch is `labclient:FileCache:Mismatch`, keeps
+  nothing and writes nothing to the database; nothing else throws (a bad
+  artifact argument apart: `BadArtifact`), and nothing waits for the database
+  (`DB.connect(MaxWait=)`, `[]` is a state); an entry is one JSON file written
+  atomically, a fetch is claimed by an atomic `mkdir` of `locks/<key>`
+  (a stale claim is taken over); eviction is stale first, then least recently
+  used, never a pinned one; a stale entry (no present row describes the file)
+  is served only to a request that names one of its artifact ids; no local
+  path is in any record; the folder is not inside a storage root (refused),
+  a synced or backed-up folder is warned about, and on Windows a destination
+  path over 259 characters is refused with its reason.
 
 Tests: `tests/matlab/LabClientTests.m` (`FakeBackend`, temp prefs/vault/folder;
-no server, no Database Toolbox). Backend methods are the only seam to
+no server, no Database Toolbox), `tests/matlab/FileCacheTests.m` (the file
+cache). Backend methods are the only seam to
 `@CarasLabDB`; keep `Backend`, `CarasBackend` and `FakeBackend` in step.
 `tests/matlab/BackendContractTests.m` holds them to it: every test runs twice
 (`Kind` `fake` and `real`) with the same lines, sending records with
