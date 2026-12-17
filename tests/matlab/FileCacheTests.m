@@ -231,6 +231,11 @@ classdef FileCacheTests < matlab.unittest.TestCase
             fclose(fid);
         end
 
+        function v = failingLoad(~) %#ok<STOUT>
+            %failingLoad  A loader that fails (an anonymous @(p) error(...) cannot be asked for an output).
+            error("x:y", "the loader failed");
+        end
+
         function v = countingLoad(calls, p)
             %countingLoad  A loader that counts its calls in CALLS("n").
             calls("n") = calls("n") + 1;
@@ -789,7 +794,7 @@ classdef FileCacheTests < matlab.unittest.TestCase
             gone.storage_root = "other";
             gone.storage_root_id = 2;
             tc.verifyError(@() labclient.FileCache.load(gone, loader), "labclient:FileCache:NotAvailable");
-            tc.verifyError(@() labclient.FileCache.load(a, @(p) error("x:y", "the loader failed")), "x:y", ...
+            tc.verifyError(@() labclient.FileCache.load(a, @FileCacheTests.failingLoad), "x:y", ...
                 "what the loader throws is passed on");
         end
 
