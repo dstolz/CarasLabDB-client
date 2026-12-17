@@ -706,7 +706,7 @@ classdef FileCacheTests < matlab.unittest.TestCase
         end
 
         function aDestinationTooLongForWindowsIsRefused(tc)
-            tc.assumeTrue(ispc, "the path length is Windows's limit");
+            % the limit is Windows's: elsewhere the same long path is fetched
             base = string(tempname);
             tc.Extra(end + 1) = base;
             folder = string(fullfile(base, repmat('c', 1, 120)));
@@ -715,14 +715,20 @@ classdef FileCacheTests < matlab.unittest.TestCase
             name = string(repmat('r', 1, 90)) + ".dat";
             a = tc.artifact("SUBJ-1/" + name, FileCacheTests.someBytes(100, 120));
             n = strlength(string(fullfile(folder, "files", "nas", "SUBJ-1", name)));
-            tc.assumeGreaterThan(n, labclient.FileCache.MaxPathWindows);
+            tc.assertGreaterThan(n, labclient.FileCache.MaxPathWindows);
             [p, info] = labclient.FileCache.fetch(a);
-            tc.verifyEqual(string(info.Where), "none");
-            tc.verifyEqual(string(p), "");
-            tc.verifyTrue(contains(string(info.Why), string(n)), "the reason says how long it would be");
-            [~, info] = labclient.FileCache.pathOf(a);
-            tc.verifyEqual(string(info.Where), "nas");
-            tc.verifyEqual(height(tc.listed()), 0);
+            if ispc
+                tc.verifyEqual(string(info.Where), "none");
+                tc.verifyEqual(string(p), "");
+                tc.verifyTrue(contains(string(info.Why), string(n)), "the reason says how long it would be");
+                [~, info] = labclient.FileCache.pathOf(a);
+                tc.verifyEqual(string(info.Where), "nas");
+                tc.verifyEqual(height(tc.listed()), 0);
+            else
+                tc.verifyEqual(string(info.Where), "cache", "no such limit off Windows");
+                tc.verifyTrue(isfile(p));
+                tc.verifyEqual(height(tc.listed()), 1);
+            end
         end
 
         function aFolderInsideARootIsAProblemAndASyncedOneAWarning(tc)
