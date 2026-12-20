@@ -50,6 +50,158 @@ CarasLabDB$set("public", "get_protocols", function(code = NULL) {
   private$fetch(sql, bound$values())
 })
 
+# Insert a breeder pair (lab.breeder_pair); returns its pair_code. The dam
+# and sire are subjects that exist; either may be left out (not recorded).
+# arrived_on and retired_on are dates (a Date, or text written YYYY-MM-DD); a
+# retired pair has retired_on. A pair is changed with update_breeder_pair;
+# every change is in lab.row_history.
+CarasLabDB$set("public", "add_breeder_pair", function(pair_code, dam_subject_id = NULL,
+                                                      sire_subject_id = NULL, arrived_on = NULL,
+                                                      retired_on = NULL, notes = NULL,
+                                                      created_by = NULL) {
+  values <- list(pair_code = required(as_text(pair_code, "pair_code"), "pair_code"))
+  values <- set_if(values, "dam_subject_id", as_text(dam_subject_id, "dam_subject_id"))
+  values <- set_if(values, "sire_subject_id", as_text(sire_subject_id, "sire_subject_id"))
+  values <- set_if(values, "arrived_on", as_date(arrived_on, "arrived_on"))
+  values <- set_if(values, "retired_on", as_date(retired_on, "retired_on"))
+  values <- set_if(values, "notes", as_text(notes, "notes"))
+  values <- set_if(values, "created_by", private$by(created_by, "created_by"))
+  private$insert_returning("breeder_pair", values, "pair_code")
+})
+
+# In-place update of a breeder pair (lab.row_history records the change).
+# Only the arguments supplied are changed. clear = names columns to set to
+# NULL, any of dam_subject_id, sire_subject_id, arrived_on, retired_on,
+# notes. The pair_code and who created the pair are never changed.
+# CarasLabDB_breederPairNotFound when the code matches no pair.
+CarasLabDB$set("public", "update_breeder_pair", function(
+    pair_code, dam_subject_id = NULL, sire_subject_id = NULL, arrived_on = NULL,
+    retired_on = NULL, notes = NULL, clear = NULL) {
+  values <- list()
+  values <- set_if(values, "dam_subject_id", as_text(dam_subject_id, "dam_subject_id"))
+  values <- set_if(values, "sire_subject_id", as_text(sire_subject_id, "sire_subject_id"))
+  values <- set_if(values, "arrived_on", as_date(arrived_on, "arrived_on"))
+  values <- set_if(values, "retired_on", as_date(retired_on, "retired_on"))
+  values <- set_if(values, "notes", as_text(notes, "notes"))
+  values <- apply_clear(values, clear, c("dam_subject_id", "sire_subject_id", "arrived_on",
+                                         "retired_on", "notes"))
+  changed <- private$update("breeder_pair", values, "pair_code",
+                            required(as_text(pair_code, "pair_code"), "pair_code"))
+  if (identical(as.integer(changed), 0L)) {
+    caras_stop("breederPairNotFound", "No breeder pair with code ", pair_code, ".")
+  }
+  invisible(NULL)
+})
+
+# Insert a litter (lab.litter); returns its litter_id. n_pups is the count
+# the breeding record gives, kept as the record has it; scheduled_wean_on is
+# the date the record plans for weaning, not a wean that happened.
+# claimed_by is a person_id; litter_number the pair's 1st, 2nd, ... litter.
+# A litter is changed with update_litter.
+CarasLabDB$set("public", "add_litter", function(litter_id, pair_code = NULL, litter_number = NULL,
+                                                born_on = NULL, n_pups = NULL,
+                                                scheduled_wean_on = NULL, claimed_by = NULL,
+                                                notes = NULL, created_by = NULL) {
+  values <- list(litter_id = required(as_text(litter_id, "litter_id"), "litter_id"))
+  values <- set_if(values, "pair_code", as_text(pair_code, "pair_code"))
+  values <- set_if(values, "litter_number", as_integer(litter_number, "litter_number", 1))
+  values <- set_if(values, "born_on", as_date(born_on, "born_on"))
+  values <- set_if(values, "n_pups", as_integer(n_pups, "n_pups", 0))
+  values <- set_if(values, "scheduled_wean_on", as_date(scheduled_wean_on, "scheduled_wean_on"))
+  values <- set_if(values, "claimed_by", check_uuid(claimed_by, "claimed_by"))
+  values <- set_if(values, "notes", as_text(notes, "notes"))
+  values <- set_if(values, "created_by", private$by(created_by, "created_by"))
+  private$insert_returning("litter", values, "litter_id")
+})
+
+# In-place update of a litter (lab.row_history records the change). Only the
+# arguments supplied are changed. clear = names columns to set to NULL, any
+# of pair_code, litter_number, born_on, n_pups, scheduled_wean_on,
+# claimed_by, notes. The litter_id and who created the litter are never
+# changed. CarasLabDB_litterNotFound when the id matches no litter.
+CarasLabDB$set("public", "update_litter", function(
+    litter_id, pair_code = NULL, litter_number = NULL, born_on = NULL, n_pups = NULL,
+    scheduled_wean_on = NULL, claimed_by = NULL, notes = NULL, clear = NULL) {
+  values <- list()
+  values <- set_if(values, "pair_code", as_text(pair_code, "pair_code"))
+  values <- set_if(values, "litter_number", as_integer(litter_number, "litter_number", 1))
+  values <- set_if(values, "born_on", as_date(born_on, "born_on"))
+  values <- set_if(values, "n_pups", as_integer(n_pups, "n_pups", 0))
+  values <- set_if(values, "scheduled_wean_on", as_date(scheduled_wean_on, "scheduled_wean_on"))
+  values <- set_if(values, "claimed_by", check_uuid(claimed_by, "claimed_by"))
+  values <- set_if(values, "notes", as_text(notes, "notes"))
+  values <- apply_clear(values, clear, c("pair_code", "litter_number", "born_on", "n_pups",
+                                         "scheduled_wean_on", "claimed_by", "notes"))
+  changed <- private$update("litter", values, "litter_id",
+                            required(as_text(litter_id, "litter_id"), "litter_id"))
+  if (identical(as.integer(changed), 0L)) {
+    caras_stop("litterNotFound", "No litter with id ", litter_id, ".")
+  }
+  invisible(NULL)
+})
+
+# Insert an IACUC protocol (lab.protocol); returns its code. expires_on is
+# the last day of the approval: the protocol is in force through it
+# (lab.fn_protocol_expired). The approved number of animals per species is
+# set_protocol_species_limit. A protocol is changed with update_protocol.
+CarasLabDB$set("public", "add_protocol", function(code, title = NULL, description = NULL,
+                                                  approved_on = NULL, expires_on = NULL,
+                                                  created_by = NULL) {
+  values <- list(code = required(as_text(code, "code"), "code"))
+  values <- set_if(values, "title", as_text(title, "title"))
+  values <- set_if(values, "description", as_text(description, "description"))
+  values <- set_if(values, "approved_on", as_date(approved_on, "approved_on"))
+  values <- set_if(values, "expires_on", as_date(expires_on, "expires_on"))
+  values <- set_if(values, "created_by", private$by(created_by, "created_by"))
+  private$insert_returning("protocol", values, "code")
+})
+
+# In-place update of a protocol (lab.row_history records the change). Only
+# the arguments supplied are changed. clear = names columns to set to NULL,
+# any of title, description, approved_on, expires_on. The code and who
+# created the protocol are never changed. CarasLabDB_protocolNotFound when the
+# code matches no protocol.
+CarasLabDB$set("public", "update_protocol", function(code, title = NULL, description = NULL,
+                                                     approved_on = NULL, expires_on = NULL,
+                                                     clear = NULL) {
+  values <- list()
+  values <- set_if(values, "title", as_text(title, "title"))
+  values <- set_if(values, "description", as_text(description, "description"))
+  values <- set_if(values, "approved_on", as_date(approved_on, "approved_on"))
+  values <- set_if(values, "expires_on", as_date(expires_on, "expires_on"))
+  values <- apply_clear(values, clear, c("title", "description", "approved_on", "expires_on"))
+  changed <- private$update("protocol", values, "code", required(as_text(code, "code"), "code"))
+  if (identical(as.integer(changed), 0L)) {
+    caras_stop("protocolNotFound", "No protocol with code ", code, ".")
+  }
+  invisible(NULL)
+})
+
+# Set how many animals of a species a protocol is approved for, as the
+# approval letter states it (lab.protocol_species_limit). A species the
+# protocol has no number for yet gets one; one it has is changed (the
+# previous row is kept in lab.row_history). note replaces the note when given
+# and is left as it is when not; clear = "note" removes it. created_by names
+# who entered a new row (default: the current person) and is never changed on
+# an existing one. A number is not removed: set it to 0.
+CarasLabDB$set("public", "set_protocol_species_limit", function(protocol_code, species_code,
+                                                                approved_n, note = NULL,
+                                                                clear = NULL, created_by = NULL) {
+  values <- list(
+    protocol_code = required(as_text(protocol_code, "protocol_code"), "protocol_code"),
+    species_code = required(as_text(species_code, "species_code"), "species_code"),
+    approved_n = required(as_integer(approved_n, "approved_n", 0), "approved_n"))
+  values <- set_if(values, "note", as_text(note, "note"))
+  values <- apply_clear(values, clear, "note")
+  values <- set_if(values, "created_by", private$by(created_by, "created_by"))
+  update <- "approved_n = EXCLUDED.approved_n"
+  if ("note" %in% names(values)) update <- paste0(update, ", note = EXCLUDED.note")
+  private$insert("protocol_species_limit", values,
+                 suffix = paste0(" ON CONFLICT (protocol_code, species_code) DO UPDATE SET ",
+                                 update))
+  invisible(NULL)
+})
+
 # Put a subject on an IACUC protocol; returns the assignment_id. Appends a
 # row to the protocol log through lab.fn_assign_protocol. The subject's
 # protocol now is its latest assignment that has not been withdrawn; the

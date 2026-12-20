@@ -5,7 +5,8 @@ classdef (SharedTestFixtures = {LabScratchDb}) ProtocolTests < matlab.unittest.T
 %   results = runtests("tests/matlab", Tag="NoDatabase")  % no server needed
 %
 %   Covered: getBreederPairs, getLitters, getProtocols (with is_expired),
-%   assignProtocol, withdrawProtocolAssignment, getProtocolAssignments
+%   addBreederPair, updateBreederPair, addLitter, updateLitter, addProtocol,
+%   updateProtocol, setProtocolSpeciesLimit, assignProtocol, withdrawProtocolAssignment, getProtocolAssignments
 %   (CurrentOnly) and getProtocolUsage; a birth's LitterId= held to
 %   lab.litter; the database's refusals (the protocol a subject is on
 %   already, an earlier date, an assignment withdrawn twice) reaching the
@@ -104,6 +105,59 @@ classdef (SharedTestFixtures = {LabScratchDb}) ProtocolTests < matlab.unittest.T
             end
         end
 
+        function colonyWritesSendTheirStatements(tc)
+            % The SQL of the writes of pairs, litters, protocols and approved
+            % numbers: the columns given, the dates as yyyy-MM-dd, Clear= as
+            % NULL, and the approved number set on the pair that has one.
+            [db, conn] = ProtocolTests.recordingDb();
+            want = {
+                @() db.addBreederPair(PairCode="GG", DamSubjectId="BF-1", ArrivedOn=datetime(2026, 9, 1))
+                ["INSERT INTO lab.breeder_pair (pair_code, dam_subject_id, arrived_on, created_by) " + ...
+                    "VALUES ('GG', 'BF-1', '2026-09-01', ", " RETURNING pair_code;"]
+                @() db.updateBreederPair("GG", RetiredOn=datetime(2026, 12, 1), Clear="notes")
+                "UPDATE lab.breeder_pair SET retired_on = '2026-12-01', notes = NULL WHERE " + ...
+                    "pair_code = 'GG' RETURNING pair_code;"
+                @() db.addLitter(LitterId="L-1", PairCode="GG", LitterNumber=2, NPups=6)
+                "INSERT INTO lab.litter (litter_id, pair_code, litter_number, n_pups, created_by) " + ...
+                    "VALUES ('L-1', 'GG', 2, 6, "
+                @() db.updateLitter("L-1", NPups=5, Clear=["claimed_by", "scheduled_wean_on"])
+                "UPDATE lab.litter SET n_pups = 5, claimed_by = NULL, scheduled_wean_on = NULL " + ...
+                    "WHERE litter_id = 'L-1' RETURNING litter_id;"
+                @() db.addProtocol(Code="R-1", Title="t", ExpiresOn=datetime(2028, 6, 1))
+                "INSERT INTO lab.protocol (code, title, expires_on, created_by) VALUES ('R-1', 't', " + ...
+                    "'2028-06-01', "
+                @() db.updateProtocol("R-1", ExpiresOn=datetime(2029, 6, 1))
+                "UPDATE lab.protocol SET expires_on = '2029-06-01' WHERE code = 'R-1' RETURNING code;"
+                @() db.setProtocolSpeciesLimit("R-1", "meriones_unguiculatus", 120)
+                ["INSERT INTO lab.protocol_species_limit (protocol_code, species_code, approved_n, " + ...
+                    "created_by) VALUES ('R-1', 'meriones_unguiculatus', 120, ", ...
+                    " ON CONFLICT (protocol_code, species_code) DO UPDATE SET " + ...
+                    "approved_n = EXCLUDED.approved_n;"]
+                @() db.setProtocolSpeciesLimit("R-1", "meriones_unguiculatus", 0, Clear="note")
+                "DO UPDATE SET approved_n = EXCLUDED.approved_n, note = EXCLUDED.note;"};
+            for i = 1:2:numel(want)
+                conn.clearLog();
+                try
+                    want{i}();
+                catch
+                    % only the statement matters here
+                end
+                tc.assertNotEmpty(conn.Log, func2str(want{i}));
+                for part = reshape(want{i + 1}, 1, [])
+                    tc.verifySubstring(conn.Log(end), part, func2str(want{i}));
+                end
+            end
+            % Refused before anything is sent.
+            conn.clearLog();
+            tc.verifyError(@() db.updateBreederPair("GG", Notes="x", Clear="notes"), ...
+                "CarasLabDB:clearAndSet");
+            tc.verifyError(@() db.updateLitter("L-1", Clear="litter_id"), "CarasLabDB:invalidValue");
+            tc.verifyError(@() db.updateProtocol("R-1", Clear="code"), "CarasLabDB:invalidValue");
+            tc.verifyError(@() db.setProtocolSpeciesLimit("R-1", "sp", -1), ?MException);
+            tc.verifyError(@() db.addLitter(LitterId="L-2", NPups=1.5), ?MException);
+            tc.verifyEmpty(conn.Log, "SQL was sent: " + strjoin(conn.Log, newline));
+        end
+
         function fetchedWritesAreInTransactionsAndReadsAreBare(tc)
             % As VariableTests checks for the other methods: a fetched write
             % runs inside a transaction, and a read has no trailing semicolon.
@@ -149,7 +203,14 @@ classdef (SharedTestFixtures = {LabScratchDb}) ProtocolTests < matlab.unittest.T
                 @() db.getProtocolUsage(ProtocolCode=bad, SpeciesCode=bad)
                 @() db.getProtocols(Code=bad)
                 @() db.getBreederPairs(PairCode=bad, SubjectId=bad)
-                @() db.getLitters(LitterId=bad, PairCode=bad)};
+                @() db.getLitters(LitterId=bad, PairCode=bad)
+                @() db.addBreederPair(PairCode=bad, DamSubjectId=bad, Notes=bad)
+                @() db.updateBreederPair(bad, Notes=bad)
+                @() db.addLitter(LitterId=bad, PairCode=bad)
+                @() db.updateLitter(bad, Notes=bad)
+                @() db.addProtocol(Code=bad, Title=bad)
+                @() db.updateProtocol(bad, Description=bad)
+                @() db.setProtocolSpeciesLimit(bad, bad, 1, Note=bad)};
             for i = 1:numel(calls)
                 try
                     calls{i}();
@@ -177,7 +238,14 @@ classdef (SharedTestFixtures = {LabScratchDb}) ProtocolTests < matlab.unittest.T
                 @() db.assignProtocol("S-1", "R-1")
                 @() db.withdrawProtocolAssignment(42, "x")
                 @() db.getProtocolAssignments()
-                @() db.getProtocolUsage()};
+                @() db.getProtocolUsage()
+                @() db.addBreederPair(PairCode="A")
+                @() db.updateBreederPair("A", Notes="x")
+                @() db.addLitter(LitterId="L-1")
+                @() db.updateLitter("L-1", Notes="x")
+                @() db.addProtocol(Code="R-1")
+                @() db.updateProtocol("R-1", Title="x")
+                @() db.setProtocolSpeciesLimit("R-1", "sp", 1)};
             for i = 1:numel(calls)
                 try
                     calls{i}();
@@ -234,6 +302,55 @@ classdef (SharedTestFixtures = {LabScratchDb}) ProtocolTests < matlab.unittest.T
             err = tc.errorOf(@() db.addBirthEvent(OccurredAt=t, SubjectId=w.SubjectId, ...
                 LitterId="NO-" + w.Key));
             tc.verifySubstring(string(err.message), "birth_event_litter_id_fkey");
+            tc.verifyEqual(string(db.Connection.AutoCommit), "on");
+        end
+
+        function colonyRecordsAreWritten(tc)
+            % A pair, its litter, a protocol and its approved number written
+            % and changed through the class, read back as the database
+            % stores them; what matches nothing is an error, not a success.
+            fx = tc.requireDb();
+            db = fx.Db;
+            w = fx.makeWorld("colonyw", 0);
+            q = @LabScratchDb.quote;
+            dam = "BF-" + w.Key;
+            sire = "BM-" + w.Key;
+            pair = "PW-" + w.Key;
+            litter = "LW-" + w.Key;
+            code = "RW-" + w.Key;
+            db.addSubject(SubjectId=dam, ProjectId=w.ProjectId, SpeciesCode="meriones_unguiculatus", Sex="F");
+            db.addSubject(SubjectId=sire, ProjectId=w.ProjectId, SpeciesCode="meriones_unguiculatus", Sex="M");
+
+            tc.verifyEqual(db.addBreederPair(PairCode=pair, DamSubjectId=dam, SireSubjectId=sire, ...
+                ArrivedOn=datetime(2025, 1, 10), Notes="vendor"), pair);
+            db.updateBreederPair(pair, RetiredOn=datetime(2026, 3, 1), Clear="notes");
+            tc.verifyEqual(string(fx.scalar("SELECT arrived_on || '|' || retired_on || '|' || " + ...
+                "coalesce(notes, '-') AS v FROM lab.breeder_pair WHERE pair_code = " + q(pair))), ...
+                "2025-01-10|2026-03-01|-");
+            err = tc.errorOf(@() db.updateBreederPair("NO-" + w.Key, Notes="x"));
+            tc.verifyEqual(string(err.identifier), "CarasLabDB:breederPairNotFound");
+
+            tc.verifyEqual(db.addLitter(LitterId=litter, PairCode=pair, LitterNumber=1, ...
+                BornOn=datetime(2025, 5, 1), NPups=6), litter);
+            db.updateLitter(litter, NPups=5, Notes="one lost");
+            tc.verifyEqual(string(fx.scalar("SELECT n_pups || '|' || notes AS v FROM lab.litter " + ...
+                "WHERE litter_id = " + q(litter))), "5|one lost");
+            err = tc.errorOf(@() db.updateLitter("NO-" + w.Key, NPups=1));
+            tc.verifyEqual(string(err.identifier), "CarasLabDB:litterNotFound");
+
+            tc.verifyEqual(db.addProtocol(Code=code, Title="Test", ExpiresOn=datetime(2022, 6, 25)), code);
+            P = db.getProtocols(Code=code);
+            tc.verifyTrue(logical(P.is_expired(1)), "expired in 2022");
+            db.updateProtocol(code, ExpiresOn=datetime(2099, 6, 25));
+            P = db.getProtocols(Code=code);
+            tc.verifyFalse(logical(P.is_expired(1)), "renewed to 2099");
+            err = tc.errorOf(@() db.updateProtocol("NO-" + w.Key, Title="x"));
+            tc.verifyEqual(string(err.identifier), "CarasLabDB:protocolNotFound");
+
+            db.setProtocolSpeciesLimit(code, "meriones_unguiculatus", 10, Note="letter");
+            db.setProtocolSpeciesLimit(code, "meriones_unguiculatus", 12);
+            tc.verifyEqual(string(fx.scalar("SELECT approved_n || '|' || note AS v FROM " + ...
+                "lab.protocol_species_limit WHERE protocol_code = " + q(code))), "12|letter");
             tc.verifyEqual(string(db.Connection.AutoCommit), "on");
         end
 

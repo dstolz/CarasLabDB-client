@@ -98,7 +98,8 @@ classdef CarasLabDB < handle
 %       setTag, getEntityTags, findByTags, setVariable, getVariables,
 %       defineVariable, recordEvent, recordArtifactMove, recordArtifactCopy,
 %       getScanDirectories,
-%       addScanDirectory, updateScanDirectory, getScanRuns, getScanFiles.
+%       addScanDirectory, updateScanDirectory, getScanRuns, getScanFiles,
+%       updateBreederPair, updateLitter, updateProtocol.
 %   Defined in this file: the add/get methods of the reference, project,
 %   subject and session tables; updateProjectMember, removeProjectMember,
 %   removeProjectArtifact; getEvents, getEventDetail, getArtifacts and
@@ -107,6 +108,7 @@ classdef CarasLabDB < handle
 %   updateVariableDefinition, retireVariable; retractEvent,
 %   retractArtifact, getRetractions; checkIntegrity; getScanLayouts,
 %   canEditScanDirectories; getBreederPairs, getLitters, getProtocols,
+%   addBreederPair, addLitter, addProtocol, setProtocolSpeciesLimit,
 %   assignProtocol, withdrawProtocolAssignment, getProtocolAssignments,
 %   getProtocolUsage; and the static helpers
 %   sqlLiteral, jsonText, recordEventColumns, normalizeTag, parseTag,
@@ -264,6 +266,9 @@ classdef CarasLabDB < handle
         updateScanDirectory(obj, scanDirectoryId, opts)
         T           = getScanRuns(obj, opts)
         T           = getScanFiles(obj, opts)
+        updateBreederPair(obj, pairCode, opts)
+        updateLitter(obj, litterId, opts)
+        updateProtocol(obj, code, opts)
     end
 
     methods (Static)
@@ -1921,6 +1926,157 @@ classdef CarasLabDB < handle
                 obj.pWhere(f) + " ORDER BY p.code;");
         end
 
+        function pairCode = addBreederPair(obj, opts)
+            %ADDBREEDERPAIR Insert a breeder pair (lab.breeder_pair); returns its pair_code.
+            %   code = db.addBreederPair(PairCode="GG", DamSubjectId="BF-12", ...
+            %              SireSubjectId="BM-7", ArrivedOn=datetime(2026, 9, 1))
+            %
+            %   PairCode is the pair's code as the colony writes it ('A' ..
+            %   'FF'); the database refuses a blank one or one with spaces at
+            %   its ends. The dam and sire are subjects that exist; either
+            %   may be left out (not recorded). ArrivedOn and RetiredOn are
+            %   dates (the date part of the datetime, in its own zone); a
+            %   pair that is retired has RetiredOn. A pair is changed with
+            %   UPDATEBREEDERPAIR; every change is in lab.row_history.
+            %
+            %   See also UPDATEBREEDERPAIR, GETBREEDERPAIRS, ADDLITTER.
+            arguments
+                obj (1,1) CarasLabDB
+                opts.PairCode (1,1) string
+                opts.DamSubjectId (1,1) string = string(missing)
+                opts.SireSubjectId (1,1) string = string(missing)
+                opts.ArrivedOn (1,1) datetime = NaT
+                opts.RetiredOn (1,1) datetime = NaT
+                opts.Notes (1,1) string = string(missing)
+                opts.CreatedBy (1,1) string = string(missing)
+            end
+            s = struct("pair_code", opts.PairCode);
+            s = obj.pSet(s, "dam_subject_id", opts.DamSubjectId);
+            s = obj.pSet(s, "sire_subject_id", opts.SireSubjectId);
+            s = CarasLabDB.pSetDate(s, "arrived_on", opts.ArrivedOn);
+            s = CarasLabDB.pSetDate(s, "retired_on", opts.RetiredOn);
+            s = obj.pSet(s, "notes", opts.Notes);
+            s = obj.pSet(s, "created_by", obj.pCreatedBy(opts.CreatedBy));
+            pairCode = obj.pInsertReturning(obj.pT("breeder_pair"), s, "pair_code");
+        end
+
+        function litterId = addLitter(obj, opts)
+            %ADDLITTER Insert a litter (lab.litter); returns its litter_id.
+            %   id = db.addLitter(LitterId="LITTER-ID-31", PairCode="GG", ...
+            %            LitterNumber=1, BornOn=datetime(2026, 11, 2), NPups=6)
+            %
+            %   NPups is the count the breeding record gives, kept as the
+            %   record has it (never derived from the animals filed under
+            %   the litter). ScheduledWeanOn is the date the record plans for
+            %   weaning, not a wean that happened (that is a husbandry
+            %   event). ClaimedBy is a person_id. LitterNumber is the pair's
+            %   1st, 2nd, ... litter; the database refuses a second litter of
+            %   one pair with the same number. A litter is changed with
+            %   UPDATELITTER.
+            %
+            %   See also UPDATELITTER, GETLITTERS, ADDBIRTHEVENT.
+            arguments
+                obj (1,1) CarasLabDB
+                opts.LitterId (1,1) string
+                opts.PairCode (1,1) string = string(missing)
+                opts.LitterNumber double {mustBeInteger, mustBePositive, mustBeScalarOrEmpty} = []
+                opts.BornOn (1,1) datetime = NaT
+                opts.NPups double {mustBeInteger, mustBeNonnegative, mustBeScalarOrEmpty} = []
+                opts.ScheduledWeanOn (1,1) datetime = NaT
+                opts.ClaimedBy (1,1) string = string(missing)
+                opts.Notes (1,1) string = string(missing)
+                opts.CreatedBy (1,1) string = string(missing)
+            end
+            s = struct("litter_id", opts.LitterId);
+            s = obj.pSet(s, "pair_code", opts.PairCode);
+            s = obj.pSet(s, "litter_number", opts.LitterNumber);
+            s = CarasLabDB.pSetDate(s, "born_on", opts.BornOn);
+            s = obj.pSet(s, "n_pups", opts.NPups);
+            s = CarasLabDB.pSetDate(s, "scheduled_wean_on", opts.ScheduledWeanOn);
+            s = obj.pSet(s, "claimed_by", opts.ClaimedBy);
+            s = obj.pSet(s, "notes", opts.Notes);
+            s = obj.pSet(s, "created_by", obj.pCreatedBy(opts.CreatedBy));
+            litterId = obj.pInsertReturning(obj.pT("litter"), s, "litter_id");
+        end
+
+        function code = addProtocol(obj, opts)
+            %ADDPROTOCOL Insert an IACUC protocol (lab.protocol); returns its code.
+            %   code = db.addProtocol(Code="R-JUN-25-40", Title="Auditory learning", ...
+            %              ApprovedOn=datetime(2025, 6, 2), ExpiresOn=datetime(2028, 6, 1))
+            %
+            %   ExpiresOn is the last day of the approval: the protocol is in
+            %   force through it (lab.fn_protocol_expired). The number of
+            %   animals of each species it is approved for is
+            %   SETPROTOCOLSPECIESLIMIT. A protocol is changed with
+            %   UPDATEPROTOCOL; once an animal is assigned to it, its code
+            %   never changes.
+            %
+            %   See also UPDATEPROTOCOL, SETPROTOCOLSPECIESLIMIT, GETPROTOCOLS.
+            arguments
+                obj (1,1) CarasLabDB
+                opts.Code (1,1) string
+                opts.Title (1,1) string = string(missing)
+                opts.Description (1,1) string = string(missing)
+                opts.ApprovedOn (1,1) datetime = NaT
+                opts.ExpiresOn (1,1) datetime = NaT
+                opts.CreatedBy (1,1) string = string(missing)
+            end
+            s = struct("code", opts.Code);
+            s = obj.pSet(s, "title", opts.Title);
+            s = obj.pSet(s, "description", opts.Description);
+            s = CarasLabDB.pSetDate(s, "approved_on", opts.ApprovedOn);
+            s = CarasLabDB.pSetDate(s, "expires_on", opts.ExpiresOn);
+            s = obj.pSet(s, "created_by", obj.pCreatedBy(opts.CreatedBy));
+            code = obj.pInsertReturning(obj.pT("protocol"), s, "code");
+        end
+
+        function setProtocolSpeciesLimit(obj, protocolCode, speciesCode, approvedN, opts)
+            %SETPROTOCOLSPECIESLIMIT Set how many animals of a species a protocol is approved for.
+            %   db.setProtocolSpeciesLimit("R-JUN-25-40", "meriones_unguiculatus", 120)
+            %   db.setProtocolSpeciesLimit("R-JUN-25-40", "meriones_unguiculatus", 150, ...
+            %       Note="amendment 2")
+            %
+            %   The approved number as the approval letter states it
+            %   (lab.protocol_species_limit). A species the protocol has no
+            %   number for yet gets one; one it has is changed, and the
+            %   previous row is kept in lab.row_history. Note replaces the
+            %   note when given and is left as it is when not; Clear="note"
+            %   removes it. CreatedBy names who entered a new row (default:
+            %   the current person) and is never changed on an existing one.
+            %   A number is not removed (no member may delete one): an
+            %   approval that no longer allows a species is set to 0.
+            %   GETPROTOCOLUSAGE compares the numbers with the animals
+            %   assigned.
+            %
+            %   See also GETPROTOCOLUSAGE, ADDPROTOCOL.
+            arguments
+                obj (1,1) CarasLabDB
+                protocolCode (1,1) string
+                speciesCode (1,1) string
+                approvedN (1,1) double {mustBeInteger, mustBeNonnegative}
+                opts.Note (1,1) string = string(missing)
+                opts.Clear (1,:) string = strings(1, 0)
+                opts.CreatedBy (1,1) string = string(missing)
+            end
+            if ismissing(protocolCode) || ismissing(speciesCode)
+                error("CarasLabDB:invalidValue", "protocolCode and speciesCode are required.");
+            end
+            s = struct("protocol_code", protocolCode, "species_code", speciesCode, ...
+                "approved_n", approvedN);
+            s = obj.pSet(s, "note", opts.Note);
+            s = obj.pApplyClear(s, opts.Clear, "note");
+            s = obj.pSet(s, "created_by", obj.pCreatedBy(opts.CreatedBy));
+            % On a pair that has a number already: the number, and the note
+            % when it was given or cleared. The column names are this
+            % method's own.
+            upd = "approved_n = EXCLUDED.approved_n";
+            if isfield(s, "note")
+                upd = upd + ", note = EXCLUDED.note";
+            end
+            obj.pExec(CarasLabDB.pInsertSql(obj.pT("protocol_species_limit"), s) + ...
+                " ON CONFLICT (protocol_code, species_code) DO UPDATE SET " + upd + ";");
+        end
+
         function assignmentId = assignProtocol(obj, subjectId, protocolCode, opts)
             %ASSIGNPROTOCOL Put a subject on an IACUC protocol; returns the assignment_id.
             %   id = db.assignProtocol("G-0421", "R-JUN-22-31")
@@ -2951,6 +3107,13 @@ classdef CarasLabDB < handle
             %   database default (or NULL) applies.
             if CarasLabDB.pIsProvided(value)
                 s.(char(name)) = value;
+            end
+        end
+
+        function s = pSetDate(s, name, value)
+            %PSETDATE Add field NAME to S as the date part of datetime VALUE (yyyy-MM-dd), if given.
+            if CarasLabDB.pIsProvided(value)
+                s.(char(name)) = string(value, "yyyy-MM-dd");
             end
         end
 
