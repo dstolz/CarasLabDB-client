@@ -1787,6 +1787,80 @@ test_that("breeder pairs, litters and protocols are read", {
                                      litter_id = uniq("NO-")), "litter")
 })
 
+test_that("breeder pairs, litters and protocols are written", {
+  skip_without_db()
+  w <- new_world()
+  db <- w$db
+  dam <- uniq("BF-")
+  sire <- uniq("BM-")
+  other <- uniq("BF-")
+  pair <- uniq("P-")
+  litter <- uniq("L-")
+  code <- uniq("R-")
+  for (subject in c(dam, sire, other)) {
+    db$add_subject(subject_id = subject, project_id = w$project,
+                   species_code = "meriones_unguiculatus")
+  }
+
+  expect_equal(db$add_breeder_pair(pair, dam_subject_id = dam, sire_subject_id = sire,
+                                   arrived_on = "2025-01-10", notes = "from vendor"), pair)
+  row <- db$get_breeder_pairs(pair_code = pair)
+  expect_equal(row$arrived_on, as.Date("2025-01-10"))
+  expect_equal(row$created_by, w$person)
+  db$update_breeder_pair(pair, dam_subject_id = other, retired_on = as.Date("2026-03-01"),
+                         clear = "notes")
+  row <- db$get_breeder_pairs(pair_code = pair)
+  expect_equal(row$dam_subject_id, other)
+  expect_equal(row$sire_subject_id, sire)
+  expect_equal(row$retired_on, as.Date("2026-03-01"))
+  expect_true(is.na(row$notes))
+  expect_caras(db$update_breeder_pair(uniq("NO-"), notes = "x"), "breederPairNotFound")
+  expect_caras(db$update_breeder_pair(pair, notes = "x", clear = "notes"), "clearAndSet")
+  expect_caras(db$update_breeder_pair(pair, clear = "pair_code"), "invalidValue")
+  expect_db_error(db$update_breeder_pair(pair, retired_on = "2024-01-01"),
+                  "breeder_pair_dates_ck")
+
+  expect_equal(db$add_litter(litter, pair_code = pair, litter_number = 1,
+                             born_on = "2025-05-01", n_pups = 6,
+                             scheduled_wean_on = as.Date("2025-05-22")), litter)
+  db$update_litter(litter, n_pups = 5, claimed_by = w$person, notes = "one lost")
+  row <- db$get_litters(litter_id = litter)
+  expect_equal(row$n_pups, 5)
+  expect_equal(row$claimed_by, w$person)
+  db$update_litter(litter, clear = c("scheduled_wean_on", "claimed_by"))
+  row <- db$get_litters(litter_id = litter)
+  expect_true(is.na(row$scheduled_wean_on))
+  expect_true(is.na(row$claimed_by))
+  expect_caras(db$update_litter(litter, n_pups = -1), "invalidValue")
+  expect_caras(db$add_litter(uniq("L-"), litter_number = 1.5), "invalidValue")
+  expect_caras(db$update_litter(uniq("NO-"), n_pups = 1), "litterNotFound")
+  expect_db_error(db$add_litter(uniq("L-"), pair_code = pair, litter_number = 1),
+                  "uq_litter_pair_number")
+
+  expect_equal(db$add_protocol(code, title = "Test", approved_on = "2019-06-26",
+                               expires_on = "2022-06-25"), code)
+  expect_true(db$get_protocols(code = code)$is_expired)
+  db$update_protocol(code, expires_on = "2099-06-25", clear = "title")
+  row <- db$get_protocols(code = code)
+  expect_true(is.na(row$title))
+  expect_false(row$is_expired)
+  expect_caras(db$update_protocol(uniq("NO-"), title = "x"), "protocolNotFound")
+
+  db$set_protocol_species_limit(code, "meriones_unguiculatus", 10, note = "letter")
+  db$set_protocol_species_limit(code, "meriones_unguiculatus", 12)
+  usage <- db$get_protocol_usage(protocol_code = code)
+  expect_equal(usage$approved_n, 12)
+  expect_equal(usage$limit_note, "letter")
+  db$set_protocol_species_limit(code, "meriones_unguiculatus", 0, clear = "note")
+  expect_equal(w$text(paste0("SELECT approved_n || ':' || coalesce(note, '-') AS v ",
+                             "FROM lab.protocol_species_limit WHERE protocol_code = $1"), code),
+               "0:-")
+  expect_caras(db$set_protocol_species_limit(code, "meriones_unguiculatus", -1),
+               "invalidValue")
+  expect_caras(db$set_protocol_species_limit(code, "meriones_unguiculatus", 1, note = "x",
+                                             clear = "note"), "clearAndSet")
+})
+
 test_that("protocol assignments are a log with withdrawals", {
   skip_without_db()
   w <- new_world()

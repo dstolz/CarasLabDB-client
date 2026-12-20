@@ -53,6 +53,10 @@ classdef Api
     %          each platform's rule); paths on macOS are taken as ignoring
     %          letter case, as on Windows (labclient.caseBlind, used by
     %          pathKey, Roots, FileCache and CarasLabDB.addArtifactFromFile).
+    %     15   The breeding colony and IACUC protocols are written through
+    %          CarasLabDB too: addBreederPair / updateBreederPair, addLitter /
+    %          updateLitter, addProtocol / updateProtocol and
+    %          setProtocolSpeciesLimit (the approved number of a species).
     %
     %   The version is about what programs call. The format of a record
     %   (labclient.Bundles.Format) and the schema of the database
@@ -61,7 +65,7 @@ classdef Api
     %   See also labclient.Bundles, labclient.Sync, labclient.CarasBackend.
 
     properties (Constant)
-        Version = 14   % see the list above when this changes, and add to it
+        Version = 15   % see the list above when this changes, and add to it
     end
 
     methods (Static)

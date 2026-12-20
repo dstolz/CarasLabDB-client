@@ -209,8 +209,15 @@ Key behaviors baked into the class:
   step. `getArtifactCopies(ArtifactId=, SourceArtifactId=)` reads the
   records. `getArtifactVerifications(ByFile=true)` lists
   the checks of the file across every row describing it.
-- Colony and protocols (inline): `getBreederPairs`, `getLitters`,
-  `getProtocols` (with `is_expired`), `assignProtocol(subjectId,
+- Colony and protocols: `getBreederPairs`, `getLitters`,
+  `getProtocols` (with `is_expired`), `addBreederPair`, `addLitter`,
+  `addProtocol` and `setProtocolSpeciesLimit(protocolCode, speciesCode,
+  approvedN, Note=, Clear=)` (an `INSERT ... ON CONFLICT DO UPDATE` of the
+  number; none is ever deleted) inline, `updateBreederPair` /
+  `updateLitter` / `updateProtocol(key, ..., Clear=)` (own files; in-place
+  edits of the mutable layer like `updateProject`, a key that matches
+  nothing `CarasLabDB:breederPairNotFound` / `litterNotFound` /
+  `protocolNotFound`), `assignProtocol(subjectId,
   protocolCode, AssignedOn=, Note=, Attributes=, AssignedBy=)`,
   `withdrawProtocolAssignment(id, reason)`, `getProtocolAssignments(SubjectId=,
   ProtocolCode=, CurrentOnly=true)`, `getProtocolUsage`.

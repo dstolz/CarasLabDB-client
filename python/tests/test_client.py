@@ -1814,6 +1814,81 @@ def test_breeder_pairs_litters_and_protocols_are_read(world):
         db.add_birth_event(subject_id=world.subject, occurred_at=when(), litter_id=unique("NO-"))
 
 
+def test_breeder_pairs_litters_and_protocols_are_written(world):
+    db = world.db
+    dam, sire, other = unique("BF-"), unique("BM-"), unique("BF-")
+    pair, litter, code = unique("P-"), unique("L-"), unique("R-")
+    for subject in (dam, sire, other):
+        db.add_subject(subject_id=subject, project_id=world.project,
+                       species_code="meriones_unguiculatus")
+
+    assert db.add_breeder_pair(pair_code=pair, dam_subject_id=dam, sire_subject_id=sire,
+                               arrived_on="2025-01-10", notes="from vendor") == pair
+    row = db.get_breeder_pairs(pair_code=pair)[0]
+    assert (row["dam_subject_id"], row["arrived_on"], row["retired_on"], row["created_by"]) == (
+        dam, datetime.date(2025, 1, 10), None, world.person)
+    db.update_breeder_pair(pair, dam_subject_id=other, retired_on=datetime.date(2026, 3, 1),
+                           clear="notes")
+    row = db.get_breeder_pairs(pair_code=pair)[0]
+    assert (row["dam_subject_id"], row["sire_subject_id"], row["retired_on"], row["notes"]) == (
+        other, sire, datetime.date(2026, 3, 1), None)
+    assert world.text("SELECT count(*)::text AS v FROM lab.row_history WHERE table_name = "
+                      "'breeder_pair' AND row_key ->> 'pair_code' = %s", [pair]) == "1"
+    with raises("breederPairNotFound"):
+        db.update_breeder_pair(unique("NO-"), notes="x")
+    with raises("clearAndSet"):
+        db.update_breeder_pair(pair, notes="x", clear="notes")
+    with raises("invalidValue"):
+        db.update_breeder_pair(pair, clear="pair_code")
+    with pytest.raises(psycopg.Error, match="breeder_pair_dates_ck"):
+        db.update_breeder_pair(pair, retired_on="2024-01-01")
+
+    assert db.add_litter(litter_id=litter, pair_code=pair, litter_number=1,
+                         born_on="2025-05-01", n_pups=6,
+                         scheduled_wean_on=datetime.date(2025, 5, 22)) == litter
+    db.update_litter(litter, n_pups=5, claimed_by=world.person, notes="one lost")
+    row = db.get_litters(litter_id=litter)[0]
+    assert (row["n_pups"], row["claimed_by"], row["notes"], row["scheduled_wean_on"]) == (
+        5, world.person, "one lost", datetime.date(2025, 5, 22))
+    db.update_litter(litter, clear=["scheduled_wean_on", "claimed_by"])
+    row = db.get_litters(litter_id=litter)[0]
+    assert (row["scheduled_wean_on"], row["claimed_by"]) == (None, None)
+    with raises("invalidValue"):
+        db.update_litter(litter, n_pups=-1)
+    with raises("invalidValue"):
+        db.add_litter(litter_id=unique("L-"), litter_number=1.5)
+    with raises("litterNotFound"):
+        db.update_litter(unique("NO-"), n_pups=1)
+    with pytest.raises(psycopg.Error, match="uq_litter_pair_number"):
+        db.add_litter(litter_id=unique("L-"), pair_code=pair, litter_number=1)
+
+    assert db.add_protocol(code=code, title="Test", approved_on="2019-06-26",
+                           expires_on="2022-06-25") == code
+    assert db.get_protocols(code=code)[0]["is_expired"] is True
+    db.update_protocol(code, expires_on="2099-06-25", clear="title")
+    row = db.get_protocols(code=code)[0]
+    assert (row["title"], row["expires_on"], row["is_expired"]) == (
+        None, datetime.date(2099, 6, 25), False)
+    with raises("protocolNotFound"):
+        db.update_protocol(unique("NO-"), title="x")
+
+    db.set_protocol_species_limit(code, "meriones_unguiculatus", 10, note="letter")
+    db.set_protocol_species_limit(code, "meriones_unguiculatus", 12)
+    usage = db.get_protocol_usage(protocol_code=code)
+    assert [(r["approved_n"], r["limit_note"]) for r in usage] == [(12, "letter")]
+    db.set_protocol_species_limit(code, "meriones_unguiculatus", 0, clear="note")
+    assert world.text("SELECT approved_n || ':' || coalesce(note, '-') AS v "
+                      "FROM lab.protocol_species_limit WHERE protocol_code = %s", [code]) == "0:-"
+    assert world.text("SELECT created_by::text AS v FROM lab.protocol_species_limit "
+                      "WHERE protocol_code = %s", [code]) == world.person
+    with raises("invalidValue"):
+        db.set_protocol_species_limit(code, "meriones_unguiculatus", -1)
+    with raises("clearAndSet"):
+        db.set_protocol_species_limit(code, "meriones_unguiculatus", 1, note="x", clear="note")
+    with pytest.raises(psycopg.Error, match="species"):
+        db.set_protocol_species_limit(code, unique("no_species_"), 1)
+
+
 def test_protocol_assignments_are_a_log_with_withdrawals(world):
     db = world.db
     old, new = unique("R-OLD-"), unique("R-NEW-")
