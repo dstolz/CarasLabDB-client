@@ -57,6 +57,13 @@ classdef Api
     %          CarasLabDB too: addBreederPair / updateBreederPair, addLitter /
     %          updateLitter, addProtocol / updateProtocol and
     %          setProtocolSpeciesLimit (the approved number of a species).
+    %     16   CarasLabDB.addArtifactVerification records through
+    %          lab.fn_record_verification: a check that finds the file's
+    %          latest result again is counted as a repeat of that result's
+    %          row, whose id it returns, not a new row; recordArtifactMove /
+    %          recordArtifactCopy record their check the same way, and
+    %          getArtifactVerifications gives each row n_checks and
+    %          last_verified_at / last_verified_by / last_verified_login.
     %
     %   The version is about what programs call. The format of a record
     %   (labclient.Bundles.Format) and the schema of the database
@@ -65,7 +72,7 @@ classdef Api
     %   See also labclient.Bundles, labclient.Sync, labclient.CarasBackend.
 
     properties (Constant)
-        Version = 15   % see the list above when this changes, and add to it
+        Version = 16   % see the list above when this changes, and add to it
     end
 
     methods (Static)

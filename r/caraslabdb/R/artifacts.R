@@ -248,31 +248,44 @@ CarasLabDB$set("public", "get_provenance_edges", function(from_id = NULL, to_id 
 # Verification
 # ---------------------------------------------------------------------------
 
-# Log a checksum verification ("ok", "missing" or "mismatch"); returns the
-# verification_id.
+# Record a checksum check ("ok", "missing" or "mismatch"); returns the
+# verification_id. Through lab.fn_record_verification: a check whose result
+# (status and observed checksum) differs from the latest result of the
+# artifact's file is a new lab.artifact_verification row; a check that finds
+# that result again is counted as a repeat of it
+# (lab.artifact_verification_repeat) and the id returned is that result's
+# row. get_artifact_verifications shows each row with n_checks and its
+# latest check.
 CarasLabDB$set("public", "add_artifact_verification", function(
     artifact_id, status, observed_checksum = NULL, verified_by = NULL, verified_at = NULL) {
   required(status, "status")
   check_member(status, c("ok", "missing", "mismatch"), "status")
-  values <- list(artifact_id = required(check_uuid(artifact_id, "artifact_id"), "artifact_id"),
-                 status = as_text(status, "status"))
-  values <- set_if(values, "observed_checksum",
-                   as_text(observed_checksum, "observed_checksum"))
-  values <- set_if(values, "verified_by", private$by(verified_by, "verified_by"))
-  values <- set_if(values, "verified_at", as_time(verified_at, "verified_at"))
-  as.numeric(private$insert_returning("artifact_verification", values, "verification_id"))
+  artifact_id <- required(check_uuid(artifact_id, "artifact_id"), "artifact_id")
+  verified_at <- as_time(verified_at, "verified_at")
+  bound <- binder()
+  sql <- paste0(
+    "SELECT verification_id FROM ", private$t("fn_record_verification"), "(",
+    bound$text(artifact_id, "::uuid"), ", ", bound$text(as_text(status, "status")), ", ",
+    bound$text(as_text(observed_checksum, "observed_checksum"), "::text"), ", ",
+    if (is.null(verified_at)) "NULL::timestamptz" else bound$add(verified_at, "verified_at"),
+    ", ", bound$text(private$by(verified_by, "verified_by"), "::uuid"), ")")
+  as.numeric(private$fetch(sql, bound$values())$verification_id[1])
 })
 
-# Checksum verification history, newest first. With by_file = TRUE (needs
-# artifact_id) the checks of the artifact's file: those recorded against any
-# row describing the same (storage root, path, checksum), so a correction of
-# the row does not hide its file's history.
+# Checksum verification history, newest first: one row per result found
+# (lab.artifact_verification_history), verified_at / verified_by when it was
+# first found, n_checks how many checks found it, last_verified_at /
+# last_verified_by / last_verified_login the latest of them. With by_file =
+# TRUE (needs artifact_id) the checks of the artifact's file: those recorded
+# against any row describing the same (storage root, path, checksum), so a
+# correction of the row does not hide its file's history.
 CarasLabDB$set("public", "get_artifact_verifications", function(artifact_id = NULL,
                                                                 by_file = FALSE) {
   artifact_id <- check_uuid(artifact_id, "artifact_id")
   order_by <- "verified_at DESC, verification_id DESC"
   if (!isTRUE(by_file)) {
-    return(private$select_from("artifact_verification", list(artifact_id = artifact_id),
+    return(private$select_from("artifact_verification_history",
+                               list(artifact_id = artifact_id),
                                order_by = order_by))
   }
   if (is.null(artifact_id)) invalid("by_file = TRUE needs artifact_id =.")
@@ -283,7 +296,7 @@ CarasLabDB$set("public", "get_artifact_verifications", function(artifact_id = NU
     "ON a.storage_root_id = f.storage_root_id AND a.relative_path = f.relative_path ",
     "AND a.checksum = f.checksum WHERE a.artifact_id = ", bound$text(artifact_id, "::uuid"),
     ")")
-  private$select_from("artifact_verification", order_by = order_by, bound = bound,
+  private$select_from("artifact_verification_history", order_by = order_by, bound = bound,
                       extra = same_file)
 })
 

@@ -899,12 +899,16 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             fx = tc.Fx;
             w = fx.makeWorld("vbyfile", 1);
             aid = w.ArtifactIds(1);
-            db.addArtifactVerification(ArtifactId=aid, Status="missing");
+            first = db.addArtifactVerification(ArtifactId=aid, Status="missing");
             fixed = db.supersedeArtifact(aid, Overrides=struct("format", "bin"));
             tc.verifyEmpty(db.getArtifactVerifications(ArtifactId=fixed));
+            % The same result again, through the row that corrects it: a
+            % repeat of the result's row, counted, not a new row.
+            tc.verifyEqual(db.addArtifactVerification(ArtifactId=fixed, Status="missing"), first);
             V = db.getArtifactVerifications(ArtifactId=fixed, ByFile=true);
             tc.verifyEqual(LabScratchDb.column(V, "artifact_id"), aid);
             tc.verifyEqual(LabScratchDb.column(V, "status"), "missing");
+            tc.verifyEqual(double(LabScratchDb.column(V, "n_checks")), 2);
             other = fx.makeWorld("vbyfile", 1);
             db.addArtifactVerification(ArtifactId=other.ArtifactIds(1), Status="ok");
             tc.verifyNumElements(LabScratchDb.column(db.getArtifactVerifications(ArtifactId=fixed, ...

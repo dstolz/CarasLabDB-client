@@ -784,7 +784,14 @@ classdef CarasLabDB < handle
         end
 
         function verificationId = addArtifactVerification(obj, opts)
-            %ADDARTIFACTVERIFICATION Log a checksum verification; returns verification_id.
+            %ADDARTIFACTVERIFICATION Record a checksum check of a file; returns verification_id.
+            %   Through lab.fn_record_verification: a check whose result
+            %   (Status and ObservedChecksum) differs from the latest result
+            %   of the artifact's file is a new lab.artifact_verification
+            %   row; a check that finds that result again is counted as a
+            %   repeat of it (lab.artifact_verification_repeat) and the id
+            %   returned is that result's row. getArtifactVerifications shows
+            %   each row with n_checks and its latest check.
             arguments
                 obj (1,1) CarasLabDB
                 opts.ArtifactId (1,1) string
@@ -794,11 +801,16 @@ classdef CarasLabDB < handle
                 opts.VerifiedAt (1,1) datetime = NaT
             end
             obj.pCheckMember(opts.Status, ["ok", "missing", "mismatch"], "Status");
-            s = struct("artifact_id", opts.ArtifactId, "status", opts.Status);
-            s = obj.pSet(s, "observed_checksum", opts.ObservedChecksum);
-            s = obj.pSet(s, "verified_by", obj.pCreatedBy(opts.VerifiedBy));
-            s = obj.pSet(s, "verified_at", opts.VerifiedAt);
-            verificationId = double(obj.pInsertReturning(obj.pT("artifact_verification"), s, "verification_id"));
+            artifactId = CarasLabDB.pCheckUuid(opts.ArtifactId, "ArtifactId");
+            if ~obj.pIsProvided(artifactId)
+                error("CarasLabDB:invalidValue", "ArtifactId is required.");
+            end
+            R = obj.pWrite("SELECT verification_id FROM " + obj.pT("fn_record_verification") + "(" + ...
+                obj.sqlLiteral(artifactId) + "::uuid, " + obj.sqlLiteral(opts.Status) + ", " + ...
+                obj.sqlLiteral(opts.ObservedChecksum) + "::text, " + ...
+                obj.sqlLiteral(opts.VerifiedAt) + "::timestamptz, " + ...
+                obj.sqlLiteral(obj.pCreatedBy(opts.VerifiedBy)) + "::uuid);");
+            verificationId = double(R.verification_id(1));
         end
 
         function dispositionId = addArtifactDisposition(obj, opts)
@@ -1314,6 +1326,10 @@ classdef CarasLabDB < handle
 
         function T = getArtifactVerifications(obj, opts)
             %GETARTIFACTVERIFICATIONS Retrieve checksum verification history, newest first.
+            %   One row per result found (lab.artifact_verification_history):
+            %   verified_at / verified_by when it was first found, n_checks
+            %   how many checks found it, last_verified_at / last_verified_by
+            %   / last_verified_login the latest of them.
             %   T = getArtifactVerifications(ArtifactId=aid)
             %       the checks recorded against this artifact row
             %   T = getArtifactVerifications(ArtifactId=aid, ByFile=true)
@@ -1328,7 +1344,7 @@ classdef CarasLabDB < handle
             end
             if ~opts.ByFile
                 f = obj.pSet(struct(), "artifact_id", opts.ArtifactId);
-                T = obj.pSelectFrom(obj.pT("artifact_verification"), f, ...
+                T = obj.pSelectFrom(obj.pT("artifact_verification_history"), f, ...
                     OrderBy="verified_at DESC, verification_id DESC");
                 return
             end
@@ -1340,7 +1356,7 @@ classdef CarasLabDB < handle
                 " f JOIN " + obj.pT("artifact") + " a ON a.storage_root_id = f.storage_root_id " + ...
                 "AND a.relative_path = f.relative_path AND a.checksum = f.checksum " + ...
                 "WHERE a.artifact_id = " + id + ")";
-            T = obj.pSelectFrom(obj.pT("artifact_verification"), struct(), ...
+            T = obj.pSelectFrom(obj.pT("artifact_verification_history"), struct(), ...
                 OrderBy="verified_at DESC, verification_id DESC", Where=sameFile);
         end
 
