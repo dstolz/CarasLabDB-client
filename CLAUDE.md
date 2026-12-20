@@ -207,8 +207,13 @@ Key behaviors baked into the class:
   copy), and last the source's tags and variables, carried as a move
   carries them. Python `_carry_to_file` and R `carry_to_file` are the same
   step. `getArtifactCopies(ArtifactId=, SourceArtifactId=)` reads the
-  records. `getArtifactVerifications(ByFile=true)` lists
-  the checks of the file across every row describing it.
+  records. `addArtifactVerification` records a check through
+  `lab.fn_record_verification` (one statement): a result the file's latest
+  result already is, is counted as a repeat of that result's row, whose id
+  is returned, never appended. `getArtifactVerifications` reads
+  `lab.artifact_verification_history` (each result with `n_checks` and its
+  latest check); `ByFile=true` lists the checks of the file across every
+  row describing it.
 - Colony and protocols: `getBreederPairs`, `getLitters`,
   `getProtocols` (with `is_expired`), `addBreederPair`, `addLitter`,
   `addProtocol` and `setProtocolSpeciesLimit(protocolCode, speciesCode,

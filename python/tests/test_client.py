@@ -650,6 +650,17 @@ def test_verifications(world):
     by_file = db.get_artifact_verifications(artifact_id=successor, by_file=True)
     assert set(by_file.column("verification_id")) == {first, second}
     assert by_file[0]["verified_by"] == world.person
+    assert [r["n_checks"] for r in by_file] == [1, 1]
+    # The same result again, through another row of the file: a repeat of
+    # the result's row, not a new row.
+    again = db.add_artifact_verification(artifact_id=artifact, status="mismatch",
+                                         observed_checksum=sha("other").upper())
+    assert again == second
+    row = db.get_artifact_verifications(artifact_id=successor)[0]
+    assert (row["verification_id"], row["n_checks"], row["last_verified_by"]) == (
+        second, 2, world.person)
+    assert row["last_verified_at"] >= row["verified_at"]
+    assert len(db.get_artifact_verifications(artifact_id=successor, by_file=True)) == 2
     with raises("invalidValue"):
         db.add_artifact_verification(artifact_id=artifact, status="fine")
     with raises("invalidValue"):

@@ -619,6 +619,18 @@ test_that("verifications belong to the file", {
   by_file <- db$get_artifact_verifications(artifact_id = successor, by_file = TRUE)
   expect_setequal(by_file$verification_id, c(first, second))
   expect_equal(unique(by_file$verified_by), w$person)
+  expect_equal(by_file$n_checks, c(1, 1))
+  # The same result again, through another row of the file: a repeat of the
+  # result's row, not a new row.
+  again <- db$add_artifact_verification(artifact_id = artifact, status = "mismatch",
+                                        observed_checksum = toupper(sha("other")))
+  expect_equal(again, second)
+  row <- db$get_artifact_verifications(artifact_id = successor)
+  expect_equal(nrow(row), 1)
+  expect_equal(row$n_checks, 2)
+  expect_equal(row$last_verified_by, w$person)
+  expect_true(row$last_verified_at >= row$verified_at)
+  expect_equal(nrow(db$get_artifact_verifications(artifact_id = successor, by_file = TRUE)), 2)
   expect_caras(db$add_artifact_verification(artifact_id = artifact, status = "fine"),
                "invalidValue")
   expect_caras(db$get_artifact_verifications(by_file = TRUE), "invalidValue")

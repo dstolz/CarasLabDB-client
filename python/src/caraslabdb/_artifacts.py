@@ -276,19 +276,35 @@ class Artifacts:
                                   observed_checksum: str | None = None,
                                   verified_by: str | None = None,
                                   verified_at: Any = None) -> int:
-        """Log a checksum verification ("ok", "missing" or "mismatch"); returns verification_id."""
+        """Record a checksum check ("ok", "missing" or "mismatch"); returns verification_id.
+
+        Through lab.fn_record_verification: a check whose result (status and
+        observed checksum) differs from the latest result of the artifact's
+        file is a new lab.artifact_verification row; a check that finds that
+        result again is counted as a repeat of it
+        (lab.artifact_verification_repeat) and the id returned is that
+        result's row. get_artifact_verifications shows each row with
+        n_checks and its latest check.
+        """
         V.check_member(status, ("ok", "missing", "mismatch"), "status")
-        values = {"artifact_id": V.check_uuid(artifact_id, "artifact_id"), "status": status}
-        if values["artifact_id"] is None or not V.is_provided(status):
+        artifact_id = V.check_uuid(artifact_id, "artifact_id")
+        if artifact_id is None or not V.is_provided(status):
             raise V.invalid("artifact_id and status are required.")
-        _set(values, "observed_checksum", V.as_text(observed_checksum, "observed_checksum"))
-        _set(values, "verified_by", self._by(verified_by, "verified_by"))
-        _set(values, "verified_at", V.as_time(verified_at, "verified_at"))
-        return self._insert_returning("artifact_verification", values, "verification_id")
+        return self._fetch(
+            f"SELECT verification_id FROM {self._t('fn_record_verification')}"
+            "(%s::uuid, %s, %s::text, %s::timestamptz, %s::uuid)",
+            [artifact_id, status, V.as_text(observed_checksum, "observed_checksum"),
+             V.as_time(verified_at, "verified_at"),
+             self._by(verified_by, "verified_by")])[0]["verification_id"]
 
     def get_artifact_verifications(self, *, artifact_id: str | None = None,
                                    by_file: bool = False) -> Rows:
         """Checksum verification history, newest first.
+
+        One row per result found (lab.artifact_verification_history):
+        verified_at / verified_by when it was first found, n_checks how many
+        checks found it, last_verified_at / last_verified_by /
+        last_verified_login the latest of them.
 
         With by_file=True (needs artifact_id) the checks of the artifact's
         file: those recorded against any row describing the same (storage
@@ -298,7 +314,8 @@ class Artifacts:
         artifact_id = V.check_uuid(artifact_id, "artifact_id")
         order_by = "verified_at DESC, verification_id DESC"
         if not V.flag_or(by_file, False):
-            return self._select_from("artifact_verification", {"artifact_id": artifact_id},
+            return self._select_from("artifact_verification_history",
+                                     {"artifact_id": artifact_id},
                                      order_by=order_by)
         if artifact_id is None:
             raise V.invalid("by_file=True needs artifact_id=.")
@@ -307,7 +324,7 @@ class Artifacts:
             f"artifact_id IN (SELECT f.artifact_id FROM {artifact} f JOIN {artifact} a "
             "ON a.storage_root_id = f.storage_root_id AND a.relative_path = f.relative_path "
             "AND a.checksum = f.checksum WHERE a.artifact_id = %s::uuid)")
-        return self._select_from("artifact_verification", order_by=order_by,
+        return self._select_from("artifact_verification_history", order_by=order_by,
                                  where=[(same_file, [artifact_id])])
 
     # ------------------------------------------------------------------
