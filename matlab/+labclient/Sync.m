@@ -1424,6 +1424,11 @@ classdef Sync
             %   event's: the record is then held (WHY), as sendCopy holds
             %   the recording's own record, so no later record of the folder
             %   is filed under another animal's session.
+            %
+            %   A session of the folder that another MATLAB made between this
+            %   one's look and its own try (two records of one new dataset
+            %   sent at once) is used: the database's refusal of the second,
+            %   a duplicate, is not the record's failure.
             ds = rec.dataset;
             sid = string(ds.session_id);
             subject = "";
@@ -1545,11 +1550,37 @@ classdef Sync
                 need = labclient.Sync.NeedsSubject;
                 return
             end
+            given = sid;                      % the id the record came with, "" when it has none
             if sid == ""; sid = labclient.Bundles.newId(); end
             a = struct("SessionId", sid, "SubjectId", candidate, "Label", string(ds.name), ...
                 "StorageRootId", rootId(1), "RelativePath", rel, ...
                 "StartedAt", labclient.Sync.parseTime(ds.recording_start));
-            be.addSession(a);
+            try
+                be.addSession(a);
+            catch ME
+                % Two MATLABs of one program can send records of the same new dataset at the
+                % same moment: both find no session of the folder, both make one, and the
+                % database refuses the second as a duplicate. The folder's session is then
+                % there, which is all this needed: it is read again and judged as one found
+                % at the first look is. An error with no session of the folder behind it (an
+                % outage, another refusal) is passed on as it is.
+                T = table();
+                try
+                    T = be.sessions(struct("StorageRootId", rootId(1), "RelativePath", rel));
+                catch
+                end
+                if height(T) == 0
+                    rethrow(ME);
+                end
+                if given ~= "" && string(T.session_id(1)) ~= given
+                    sid = given;
+                    why = "The folder " + rel + " is session " + string(T.session_id(1)) + ...
+                        " in the database, but its session file says " + given + ".";
+                    return
+                end
+                sid = string(T.session_id(1));
+                candidate = string(T.subject_id(1));
+            end
             subject = candidate;
         end
 
