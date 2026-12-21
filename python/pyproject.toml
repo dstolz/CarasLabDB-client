@@ -10,7 +10,7 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://github.com/dstolz/CarasLabDB-client"
-Source = "https://github.com/dstolz/CarasLabDB-client/tree/master/python"
+Source = "https://github.com/dstolz/CarasLabDB-client/tree/main/python"
 
 [project.optional-dependencies]
 pandas = ["pandas>=1.5"]

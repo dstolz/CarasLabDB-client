@@ -597,6 +597,46 @@ def test_artifact_from_file(world, tmp_path):
     assert len(db.get_artifacts(produced_by_event_id=recording)) == before
 
 
+def test_a_file_that_changes_while_it_is_read_is_not_registered(world, tmp_path):
+    # The size registered is the size of the bytes hashed: a file still being
+    # written (longer, or shorter, once it is read) is refused, as the MATLAB
+    # class refuses it, and nothing is written.
+    db = world.db
+    folder = tmp_path / "mount" / world.subject / "s1"
+    folder.mkdir(parents=True)
+    recording = world.recording()
+    growing = folder / "growing.dat"
+    growing.write_bytes(b"abc")
+
+    def more(read):
+        if read == 3:
+            with open(growing, "ab") as handle:
+                handle.write(b"defg")
+
+    with raises("fileReadIncomplete"):
+        db.add_artifact_from_file(growing, produced_by_event_id=recording,
+                                  storage_root_id=world.root, root_path=tmp_path / "mount",
+                                  progress=more)
+    cut = folder / "cut.dat"
+    cut.write_bytes(b"abcdef")
+    with raises("fileReadIncomplete"):
+        db.add_artifact_from_file(cut, produced_by_event_id=recording,
+                                  storage_root_id=world.root, root_path=tmp_path / "mount",
+                                  progress=lambda read: cut.write_bytes(b"ab"))
+    assert len(db.get_artifacts(produced_by_event_id=recording)) == 0
+    # read whole, with a progress function that changes nothing: registered
+    seen = []
+    out = db.add_artifact_from_file(cut, produced_by_event_id=recording,
+                                    storage_root_id=world.root, root_path=tmp_path / "mount",
+                                    progress=seen.append)
+    assert (out["size_bytes"], seen) == (2, [2])
+    empty = folder / "empty.dat"
+    empty.write_bytes(b"")
+    assert db.add_artifact_from_file(empty, produced_by_event_id=recording,
+                                     storage_root_id=world.root,
+                                     root_path=tmp_path / "mount")["size_bytes"] == 0
+
+
 def test_provenance_and_lineage(world):
     db = world.db
     recording = world.recording()
