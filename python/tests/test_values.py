@@ -28,6 +28,22 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 MATLAB_CLASS = REPO / "matlab" / "@CarasLabDB" / "CarasLabDB.m"
 
 
+def test_the_client_has_a_code_version():
+    # Two digits of the year and a capital letter, the file VERSION of the
+    # repository; the package's metadata writes the letter as its place in
+    # the alphabet (27A is 27.1), since Python reads "27A" as a pre-release.
+    import importlib.metadata
+
+    import caraslabdb
+
+    version = caraslabdb.CarasLabDB.CLIENT_VERSION
+    assert re.fullmatch(r"[0-9]{2}[A-Z]", version)
+    assert caraslabdb.__version__ == version
+    assert (REPO / "VERSION").read_text(encoding="ascii") == version + "\n"
+    assert importlib.metadata.version("caraslabdb") == "%d.%d" % (
+        int(version[:2]), ord(version[2]) - ord("A") + 1)
+
+
 # --- tags -------------------------------------------------------------------
 
 @pytest.mark.parametrize("given, expected", [

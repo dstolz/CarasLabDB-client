@@ -20,5 +20,11 @@ program.
 The desktop app for browsing and entering data is
 [CarasLabDB-app](https://github.com/dstolz/CarasLabDB-app).
 
+The code version is in [VERSION](VERSION): the last two digits of the year and
+a capital letter, **27A** first, then 27B, and 28A the first of 2028
+(`CarasLabDB.ClientVersion` in MATLAB, `caraslabdb.__version__` in Python,
+`client_version` in R; `python tools/code_version.py` checks that they
+agree). The server and the app use the same scheme.
+
 MATLAB R2024b or later with Database Toolbox; Python 3 with psycopg 3; R with
 DBI and RPostgres. License: see [LICENSE](LICENSE).

@@ -64,15 +64,20 @@ classdef Api
     %          recordArtifactCopy record their check the same way, and
     %          getArtifactVerifications gives each row n_checks and
     %          last_verified_at / last_verified_by / last_verified_login.
+    %     17   CarasLabDB.ClientVersion: the code version of this client,
+    %          two digits of the year and a capital letter ("27A", then
+    %          "27B", ...; text, so one is later than another by its text).
     %
     %   The version is about what programs call. The format of a record
     %   (labclient.Bundles.Format) and the schema of the database
-    %   (CarasLabDB.SchemaVersionExpected) have their own.
+    %   (CarasLabDB.SchemaVersionExpected) have their own, and so has the
+    %   code of this repository (CarasLabDB.ClientVersion, the file VERSION),
+    %   which the lab advances and no program asks for.
     %
     %   See also labclient.Bundles, labclient.Sync, labclient.CarasBackend.
 
     properties (Constant)
-        Version = 16   % see the list above when this changes, and add to it
+        Version = 17   % see the list above when this changes, and add to it
     end
 
     methods (Static)

@@ -81,6 +81,10 @@ CarasLabDB <- R6::R6Class(
     current_person_id = NA_character_,
     #' @field schema_version_expected The schema version this client is written for.
     schema_version_expected = 1,
+    #' @field client_version The code version of this client: two digits of the
+    #'   year and a capital letter. The package's version writes the letter as
+    #'   its place in the alphabet (27A is 27.1).
+    client_version = "27A",
 
     #' @description Connect. See the sections above for the arguments.
     #' @param user,password,host,port,dbname Connection settings (libpq).

@@ -40,6 +40,9 @@ class Base:
 
     #: The lab.schema_version this client is written for.
     SCHEMA_VERSION_EXPECTED = 1
+    #: The code version of this client: two digits of the year and a capital
+    #: letter (the file VERSION of the repository; tools/code_version.py).
+    CLIENT_VERSION = "27A"
 
     # Whether this object has a transaction of its own open (_transaction).
     _in_transaction = False

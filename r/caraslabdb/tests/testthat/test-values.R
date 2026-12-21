@@ -11,6 +11,16 @@ matlab_class <- function() {
   NULL
 }
 
+test_that("the client has a code version", {
+  # Two digits of the year and a capital letter; the package's version writes
+  # the letter as its place in the alphabet (27A is 27.1).
+  version <- CarasLabDB$public_fields$client_version
+  expect_match(version, "^[0-9]{2}[A-Z]$")
+  dotted <- paste0(as.integer(substr(version, 1, 2)), ".",
+                   match(substr(version, 3, 3), LETTERS))
+  expect_equal(as.character(utils::packageVersion("caraslabdb")), dotted)
+})
+
 test_that("tags are normalised like lab.fn_canonical_tag", {
   expect_equal(normalize_tag(" Stage:Raw "), "stage:raw")
   expect_equal(normalize_tag(c("Auditory_Cortex", "tag:pilot", "topic:a1.b-2")),

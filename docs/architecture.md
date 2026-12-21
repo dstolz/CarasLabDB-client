@@ -61,8 +61,16 @@ MATLAB. Two copies of a package on the path would be mixed file by file, so:
 - `labclient.Api.Version` is a whole number that goes up by one in every pull
   request that changes what a program can call. It continues from 9, so that
   a package from before the split (9 or less) is refused: this contract
-  began at version **10** and is **14** now (the list in `Api.m` says what
-  each version added).
+  began at version **10** (the list in `Api.m` says what each version added
+  and which is the current one).
+- The **code version** of each of the three repositories is something else:
+  the last two digits of the year and one capital letter, **27A** first (the
+  launch, January 2027), then 27B, ..., and 28A the first of 2028. Each
+  repository states its own in a file `VERSION` at its root (here also
+  `CarasLabDB.ClientVersion`, `caraslabdb.__version__` and the R field
+  `client_version`), and the lab advances it; it is not raised with a change.
+  Nothing is decided by it: a program asks for an interface version, and the
+  database for a schema version.
 
 ## 4. Per computer and per program
 

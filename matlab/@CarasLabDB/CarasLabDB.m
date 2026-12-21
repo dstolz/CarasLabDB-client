@@ -215,6 +215,7 @@ classdef CarasLabDB < handle
 
     properties (Constant)
         SchemaVersionExpected = 1               % schema version this class is written for
+        ClientVersion = "27A"                   % code version of this client: year and letter (the file VERSION)
     end
 
     properties

@@ -40,6 +40,19 @@ Rules for every change:
   comment for one. A need of one program is met by something any could use.
 - **A change programs can see** raises `labclient.Api.Version` and keeps
   `INTEGRATING.md` right. Programs take it when they move their submodule.
+- **The code version** is something else: the last two digits of the year and
+  one capital letter, **27A** first (the launch, January 2027), then 27B,
+  ..., and 28A the first of 2028; the server and the app use the same scheme,
+  each with a version of its own. `VERSION` at the root states it, and
+  `CarasLabDB.ClientVersion`, Python's `CLIENT_VERSION` (`__version__`) and
+  R's `client_version` repeat it; `python tools/code_version.py` (CI) fails
+  when a place says something else and `--set 27B` writes them all. The
+  packages' metadata cannot hold the letter (Python reads `27A` as a
+  pre-release of 27, R wants numbers), so `pyproject.toml` and `DESCRIPTION`
+  have the letter's place in the alphabet: 27A is `27.1`. **It is advanced
+  only when the repository's owner says so**, never as part of another
+  change and never by an agent on its own; nothing is decided by it (a
+  program asks for an interface version, the database for a schema version).
 - **Programs are kept alike** by `INTEGRATING.md`, "One shape for every
   program": the names in a program's door, where the lamp and the menu entry
   are, the words a person reads, what a record says. Something every program
