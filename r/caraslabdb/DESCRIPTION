@@ -1,6 +1,6 @@
 Package: caraslabdb
 Title: Read and Write the Caras Lab Metadata Database
-Version: 0.1.0
+Version: 27.1
 Author: The CarasLabDB authors
 Maintainer: The CarasLabDB authors <dstolz@users.noreply.github.com>
 Description: A client for the Caras Lab metadata database (PostgreSQL schema

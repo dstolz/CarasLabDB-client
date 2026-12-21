@@ -18,7 +18,10 @@ from ._values import (
 )
 from .client import CarasLabDB
 
-__version__ = "0.1.0"
+# The code version (27A, then 27B, ...). The package's metadata writes the
+# letter as its place in the alphabet, 27.1: Python reads "27A" as a
+# pre-release of 27.
+__version__ = CarasLabDB.CLIENT_VERSION
 
 __all__ = [
     "CarasLabDB",

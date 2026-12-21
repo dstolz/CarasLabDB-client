@@ -373,6 +373,12 @@ program uses something newer, and commit the submodule alone. Two programs
 used in one MATLAB share whichever client was loaded first, so keep programs
 that are used together on the same commit.
 
+The client's code also has a version, the last two digits of the year and a
+capital letter (`CarasLabDB.ClientVersion`, "27A" first; `caraslabdb.__version__`
+in Python, `client_version` in R). It says which client a computer has, for a
+log or a report of a problem. A program decides nothing by it: what it asks
+for is the interface version, the number given to `useLabClient`.
+
 ## Python and R programs
 
 The packages are the client. They have no outbox: they need the server while

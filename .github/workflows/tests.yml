@@ -50,6 +50,8 @@ jobs:
         run: ruff check python tests tools examples
       - name: The MATLAB, Python and R clients have the same methods
         run: python tests/check_clients.py
+      - name: The code version is stated the same everywhere
+        run: python tools/code_version.py
       - name: The integration checker, checked
         run: python tools/check_integration.py --self-test
       - name: Parse every MATLAB file

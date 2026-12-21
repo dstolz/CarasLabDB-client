@@ -1,6 +1,6 @@
 [project]
 name = "caraslabdb"
-version = "0.1.0"
+version = "27.1"
 description = "Python client for the Caras Lab metadata database: read and write the lab schema."
 readme = "README.md"
 requires-python = ">=3.10"

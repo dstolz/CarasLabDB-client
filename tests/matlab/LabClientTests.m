@@ -531,6 +531,18 @@ classdef LabClientTests < matlab.unittest.TestCase
             tc.verifyGreaterThanOrEqual(v, 10, "this contract is version 10");
         end
 
+        function theClientHasACodeVersion(tc)
+            % two digits of the year and a capital letter, the same as the
+            % file VERSION of the repository (tools/code_version.py)
+            v = CarasLabDB.ClientVersion;
+            tc.verifyClass(v, "string");
+            tc.verifyTrue(isscalar(v) && ~isempty(regexp(v, "^[0-9]{2}[A-Z]$", "once")), ...
+                "like 27A: " + v);
+            file = fullfile(fileparts(fileparts(fileparts(mfilename("fullpath")))), "VERSION");
+            tc.assumeTrue(isfile(file), "the tests run in a checkout of the repository");
+            tc.verifyEqual(v, strtrim(string(fileread(file))));
+        end
+
         % ---- SHA-256, bundles ---------------------------------------------------------------------
 
         function sha256KnownVectors(tc)
