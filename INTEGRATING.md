@@ -137,6 +137,22 @@ simulation is never recorded.
 - **Files.** Name the files the program wrote. One that lies under no storage
   root of the lab holds the record, with the reason, until a person sorts it
   out.
+- **A file's id.** An item needs none: the database gives the file one, in
+  an event record, in a `labclient.Bundles.files` record and in a record
+  that turns out to be a copy alike, and a record sent again finds the file
+  by its place and its bytes. Give an item an id
+  (`ArtifactId=labclient.Bundles.newId()`) and keep it when the program will
+  name that file later: as an input's `artifact_id`, or as the `Replaces=`
+  of the file saved in its place.
+- **File and folder names.** The database takes only printable ASCII in a
+  name, none of `< > : " | ? *`, and no name that ends in a period or a
+  space (`REV-1.` as a folder: Windows drops the period, so it would be the
+  same folder as `REV-1`). A record that names such a file is kept and held
+  with that reason, never sent and never renamed: the file is renamed by a
+  person, and recorded again.
+- **Numbers.** A number in `Detail` or `Attributes` is stored with every
+  digit it has (`2/3` as `0.6666666666666666`). Give a value read from a
+  JSON file as its text (`parameters_json`), which is stored as written.
 
 ### Step 5: send, and stay out of the way
 

@@ -955,6 +955,52 @@ classdef LabClientTests < matlab.unittest.TestCase
                 "rig/caf" + char(233) + ".mat", "the record is as it was made");
         end
 
+        function aNameThatEndsInAPeriodOrASpaceIsNotTaken(tc)
+            % Windows drops a period or a space at the end of a name, so "REV-1." and "REV-1" are one
+            % folder there: the database's path CHECKs refuse such a name ([. ](/|$), on the path as
+            % it writes it), and the client judges it the same way, where the record is made
+            for x = ["SUBJ-1/REV-1./a.mat", "SUBJ-1/s1/a.mat.", "SUBJ-1/run 2 /a.mat", "SUBJ-1\REV-1.\a.mat", ...
+                     "SUBJ-1/s1/a .", "SUBJ-1/../a.mat", "SUBJ-1/s1/a.mat ./b"]
+                why = labclient.Roots.pathProblem(x);
+                tc.verifySubstring(why, "ends in a period or a space", x);
+                tc.verifySubstring(why, "rename", x);
+            end
+            tc.verifySubstring(labclient.Roots.pathProblem("SUBJ-1/REV-1./run 2 /a.mat"), "REV-1.");
+            tc.verifySubstring(labclient.Roots.pathProblem("SUBJ-1/REV-1./run 2 /a.mat"), "run 2 ");
+            % judged on the path as the database writes it: what it removes is no name
+            for x = ["SUBJ-1/s1/a.mat", "./SUBJ-1/s1/a.mat", "SUBJ-1/./s1/a.mat", "SUBJ-1/s1/.", "SUBJ-1/s1/", ...
+                     "SUBJ-1//s1/a.mat", "SUBJ-1/s1/a.mat ", " SUBJ-1/s1/a.mat", "SUBJ-1/.hidden/a b.mat", ...
+                     "SUBJ-1/s1/v1.2.mat", "SUBJ-1/s1/..a"]
+                tc.verifyEqual(labclient.Roots.pathProblem(x), "", x);
+            end
+            % both said, when a path breaks both rules
+            both = labclient.Roots.pathProblem("SUBJ-1/REV-1./a?.mat");
+            tc.verifySubstring(both, "printable ASCII");
+            tc.verifySubstring(both, "ends in a period or a space");
+
+            % a record naming such a file is kept, held, never sent and never renamed
+            f = tc.file("rig/ends.mat", 1:10);
+            it = labclient.Bundles.item(f, Role="raw", Kind="session", ArtifactId=labclient.Bundles.newId(), ...
+                Sha256=labclient.fileSha256(f), Root="nas", Rel="rig/REV-1./ends.mat");
+            bad = labclient.Bundles.seal(labclient.Bundles.event(Tool=LabClientTests.Tool, EventId=labclient.Bundles.newId(), ...
+                EventType="behavior", OccurredAt=labclient.Bundles.now(), ...
+                Detail=struct("task", "detect", "trials_completed", 12), Outputs=it, SubjectId="SUBJ-1"));
+            tc.verifySubstring(strjoin(labclient.Bundles.problems(bad), "; "), "ends in a period or a space");
+            [status, why] = labclient.Outbox.put(bad);
+            tc.verifyEqual(status, "added", "it is kept");
+            tc.verifySubstring(strjoin(why, "; "), "REV-1.");
+            tc.verifyEqual(labclient.Outbox.stateOf(bad.bundle_id), "held");
+            tc.verifyTrue(any(labclient.Outbox.note(bad.bundle_id, "held").flags == labclient.Outbox.NotSendable));
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEmpty(tc.Fake.Events, "not sent");
+            tc.verifyEqual(labclient.Outbox.read(bad.bundle_id).record.outputs.rel, "rig/REV-1./ends.mat", ...
+                "the record is as it was made");
+            % the fake backend refuses what the database's CHECK refuses
+            be = labclient.DB.connect();
+            tc.verifyError(@() be.addSession(struct("SessionId", labclient.Bundles.newId(), "SubjectId", "SUBJ-1", ...
+                "Label", "s", "StorageRootId", 1, "RelativePath", "SUBJ-1/run 2 ./s1")), "labclient:Refused");
+        end
+
         function theDetailColumnsAreTheOnesRecordEventTakes(tc)
             % labclient keeps a copy of the list (a record is made with no database at hand):
             % it must be CarasLabDB's own, name for name
@@ -1176,6 +1222,62 @@ classdef LabClientTests < matlab.unittest.TestCase
             b2 = labclient.Bundles.event(Tool=LabClientTests.Tool, EventId=labclient.Bundles.newId(), EventType="recording", ...
                 OccurredAt=labclient.Bundles.now(), SubjectId="SUBJ-1", Detail=struct("hardware_config_json", given));
             tc.verifyEqual(string(b2.record.event.detail.hardware_config_json), string(given));
+        end
+
+        function aNumberInARecordKeepsEveryDigit(tc)
+            % jsonencode writes a double with 15 significant digits, so 2/3 would reach the database
+            % as 0.666666666666667: another number than CarasLabDB.recordEvent and the Python and R
+            % clients store. A record keeps the shortest decimal that reads back as the same double.
+            third = 2 / 3;
+            sum3 = 0.1 + 0.2;
+            tc.assertNotEqual(str2double(sprintf("%.15g", third)), third, "15 digits do not write 2/3");
+            f = tc.file("rig/digits.mat", 1:33);
+            it = labclient.Bundles.item(f, Role="raw", Kind="session", ArtifactId=labclient.Bundles.newId(), ...
+                Sha256=labclient.fileSha256(f), Root="nas", Rel="rig/digits.mat", Attributes=struct("gain", sum3));
+            b = labclient.Bundles.seal(labclient.Bundles.event(Tool=LabClientTests.Tool, EventId=labclient.Bundles.newId(), ...
+                EventType="behavior", OccurredAt=labclient.Bundles.now(), SubjectId="SUBJ-1", ...
+                Detail=struct("task", "detect", "trials_completed", 12, "performance", third), ...
+                Attributes=struct("threshold", sum3, "levels", [third 0.5 sum3], "grid", [third 1; 2 sum3], ...
+                "whole", 72, "half", 0.5), Outputs=it));
+
+            % in the bundle's text: every digit of the Detail number, and of those in the JSON texts
+            txt = labclient.Bundles.encode(b);
+            tc.verifySubstring(txt, """performance"":0.6666666666666666");
+            tc.verifyFalse(contains(txt, "0.666666666666667"), "nowhere rounded to 15 digits: " + txt);
+            tc.verifyEmpty(regexp(char(txt), 'CLBn+\d{7}E', 'once'), "no marker is left in the text");
+            attr = b.record.event.attributes_json;
+            tc.verifySubstring(attr, """threshold"":0.30000000000000004");
+            tc.verifySubstring(attr, """levels"":[0.6666666666666666,0.5,0.30000000000000004]");
+            tc.verifySubstring(attr, """grid"":[[0.6666666666666666,1],[2,0.30000000000000004]]");
+            tc.verifySubstring(attr, """whole"":72,""half"":0.5", "what 15 digits write exactly is as jsonencode writes it");
+            tc.verifyEqual(it.attributes_json, "{""kind"":""session"",""gain"":0.30000000000000004}");
+            a = jsondecode(char(attr));
+            tc.verifyEqual(sprintf("%.17g", a.threshold), sprintf("%.17g", sum3));
+            tc.verifyEqual(reshape(a.levels, 1, []), [third 0.5 sum3], "read back: the same doubles");
+            tc.verifyEqual(a.grid, [third 1; 2 sum3]);
+
+            % a value 15 digits write exactly is jsonencode's text, byte for byte
+            plain = struct("a", 71.9, "n", 5000000000, "v", [0.25 1e-7 123456.789], "s", "x", "c", {{1, "y"}});
+            c = labclient.Bundles.item(f, Attributes=plain, Kind="k");
+            tc.verifyEqual(c.attributes_json, string(jsonencode(struct("kind", "k", "a", 71.9, "n", 5000000000, ...
+                "v", [0.25 1e-7 123456.789], "s", "x", "c", {{1, "y"}}))));
+
+            % read from its file, it is the same record: the same doubles, text and digest
+            d = labclient.Bundles.decode(txt);
+            tc.verifyEqual(d.record.event.detail.performance, third, "the double it was captured with");
+            tc.verifyEqual(labclient.Bundles.encode(d), txt, "decoded and encoded again: the same text");
+            tc.verifyEqual(labclient.Bundles.seal(d).digest, b.digest, "the same digest from the file");
+
+            % and sent, the backend is given that double and those texts
+            labclient.Outbox.put(b);
+            labclient.Sync.flush(Budget=10);
+            st = labclient.Outbox.stateOf(b.bundle_id);
+            tc.assertEqual(st, "done", labclient.Outbox.note(b.bundle_id, st).reason);
+            e = tc.Fake.Events(end);
+            tc.verifyEqual(sprintf("%.17g", e.detail.performance), sprintf("%.17g", third));
+            tc.verifyEqual(e.detail.performance, third);
+            tc.verifySubstring(e.attributes, """threshold"":0.30000000000000004");
+            tc.verifySubstring(tc.Fake.Artifacts.attributes(end), """gain"":0.30000000000000004");
         end
 
         function anInputThisComputerCannotNameIsListed(tc)
@@ -1425,6 +1527,52 @@ classdef LabClientTests < matlab.unittest.TestCase
             tc.verifyEqual(height(tc.Fake.Dispositions), 1);
         end
 
+        function aFilesRecordWithoutFileIdsIsFinishedWhenSentAgain(tc)
+            % An item made without ArtifactId= has no id: its file gets the backend's, as the
+            % database gives one. The send stopped after the file was registered and before what it
+            % overwrote was marked replaced: sent again, the file is found by its place and bytes
+            % (never registered twice) and what was left is finished.
+            rel = "rig/noid-ov.mat";
+            ev = tc.record(tc.file(rel, 1:50), Subject="SUBJ-1");
+            labclient.Outbox.put(ev);
+            labclient.Sync.flush(Budget=10);
+            a0 = tc.Fake.Artifacts.artifact_id(1);
+            f = tc.file(rel, 1:70);   % a copy written over it
+            it = labclient.Bundles.item(f, Role="raw", Kind="session", Root="nas", Rel=rel, ...
+                Sha256=labclient.fileSha256(f), Attributes=struct("overwrote", true));
+            tc.assertEqual(it.artifact_id, "", "no id minted for the file");
+            fb = labclient.Bundles.files(Tool=LabClientTests.Tool, EventId=ev.bundle_id, Outputs=it);
+            labclient.Outbox.put(fb);
+            tc.Fake.Fail = struct("Method", "addDisposition", "Identifier", "labclient:Refused", ...
+                "Message", "cut off (fake)", "AfterWrite", false);
+            labclient.Sync.flush(Budget=10);
+            tc.assertEqual(labclient.Outbox.stateOf(fb.bundle_id), "failed");
+            tc.assertEqual(height(tc.Fake.Artifacts), 2, "the copy was registered");
+            id = tc.Fake.Artifacts.artifact_id(2);
+            tc.verifyGreaterThan(strlength(id), 0, "under an id the backend gave it");
+            tc.verifyEqual(tc.Fake.Artifacts.produced_by_event_id(2), ev.bundle_id);
+            tc.assertEqual(height(tc.Fake.Dispositions), 0, "what it overwrote was not marked");
+
+            labclient.Outbox.move(fb.bundle_id, "pending", Reason="tried again by the test");
+            labclient.Sync.flush(Budget=10);
+            st = labclient.Outbox.stateOf(fb.bundle_id);
+            tc.verifyEqual(st, "done", labclient.Outbox.note(fb.bundle_id, st).reason);
+            tc.verifyEqual(height(tc.Fake.Artifacts), 2, "no second row for the file");
+            D = tc.Fake.Dispositions;
+            tc.verifyEqual([D.artifact_id, D.disposition, D.successor_artifact_id], [a0, "replaced", id], ...
+                "finished when sent again");
+            labclient.Outbox.move(fb.bundle_id, "pending");   % and again: nothing twice
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(labclient.Outbox.stateOf(fb.bundle_id), "done");
+            tc.verifyEqual(height(tc.Fake.Artifacts), 2);
+            tc.verifyEqual(height(tc.Fake.Dispositions), 1);
+
+            % the fake backend takes "" for an id as the database does: none to look for, one to give
+            be = labclient.DB.connect();
+            tc.verifyError(@() be.artifacts(struct("ArtifactId", "")), "labclient:Refused");
+            tc.verifyEqual(height(be.artifacts(struct("ArtifactId", id))), 1);
+        end
+
         % ---- sending: copies of a file already in the database, from either toolbox --------------------
 
         function aNoDatasetRecordOfAFileAlreadyThereIsACopyOfItsEvent(tc)
@@ -1576,6 +1724,50 @@ classdef LabClientTests < matlab.unittest.TestCase
             tc.verifySubstring(why, "which is subject SUBJ-1's, not SUBJ-2's");
             tc.verifySubstring(why, "its folder's name");
             tc.verifyEqual(tc.called("copyOfSession"), 0, "the folder's session file is left as it was");
+            tc.verifyEqual(height(tc.Fake.Artifacts), 1);
+        end
+
+        function aFolderWhoseRecordingIsAnotherSubjectsDoesNotTakeItsSession(tc)
+            % SUBJ-2's folder holds a recording that is byte for byte SUBJ-1's. The recording's own
+            % record is held (not filed as a copy), and so is a later record of the folder: it is
+            % never filed under SUBJ-1's session, and the folder's session file is left as it is.
+            tc.registerTool("tool_x");
+            rec = @(f, ds) labclient.Bundles.seal(labclient.Bundles.event(Tool=LabClientTests.DatasetTool, ...
+                EventId=labclient.Bundles.newId(), EventType="recording", OccurredAt=labclient.Bundles.now(), ...
+                Detail=struct("modality", "ephys", "n_channels", 64), Dataset=ds, ...
+                Outputs=labclient.Bundles.item(f, Role="raw", Kind="raw", ArtifactId=labclient.Bundles.newId(), ...
+                Sha256=labclient.fileSha256(f), Root="nas", ...
+                Rel=string(strrep(extractAfter(f, strlength(tc.Top) + 1), "\", "/")))));
+            r1 = rec(tc.file("sessions/t1/rec.dat", 1:67), tc.datasetBlock("t1", "SUBJ-1"));
+            labclient.Outbox.put(r1);
+            labclient.Sync.flush(Budget=10);
+            st = labclient.Outbox.stateOf(r1.bundle_id);
+            tc.assertEqual(st, "done", labclient.Outbox.note(r1.bundle_id, st).reason);
+            tc.assertEqual(height(tc.Fake.Sessions), 1, "SUBJ-1's recording made its session");
+            s1 = tc.Fake.Sessions.session_id(1);
+
+            ds2 = tc.datasetBlock("t2", "SUBJ-2");
+            r2 = rec(tc.file("sessions/t2/rec.dat", 1:67), ds2);   % byte for byte SUBJ-1's recording
+            labclient.Outbox.put(r2);
+            labclient.Sync.flush(Budget=10);
+            tc.assertEqual(labclient.Outbox.stateOf(r2.bundle_id), "held", "the recording's own record is held");
+            tc.verifySubstring(labclient.Outbox.note(r2.bundle_id, "held").reason, "which is subject SUBJ-1's, not SUBJ-2's");
+
+            % the folder's session file names its recording, whose record waits here
+            tc.Sessions(char(ds2.folder + "|" + ds2.name)) = struct("session_id", "", "subject_id", "", ...
+                "recording_event_id", r2.bundle_id);
+            later = tc.record(tc.file("sessions/t2/beh.mat", 1:31), Dataset=ds2);   % a later record of the folder
+            labclient.Outbox.put(later);
+            labclient.Sync.flush(Budget=10);
+            st = labclient.Outbox.stateOf(later.bundle_id);
+            tc.assertEqual(st, "held", labclient.Outbox.note(later.bundle_id, st).reason);
+            why = labclient.Outbox.note(later.bundle_id, "held").reason;
+            tc.verifySubstring(why, "recording event " + r1.bundle_id);
+            tc.verifySubstring(why, "which is subject SUBJ-1's, not SUBJ-2's");
+            tc.verifySubstring(why, "its folder's name");
+            tc.verifyEqual(tc.called("copyOfSession"), 0, "the folder's session file is left as it was");
+            tc.verifyEqual(tc.Fake.Sessions.session_id, s1, "no session made, and SUBJ-1's not taken");
+            tc.verifyEqual(string({tc.Fake.Events.event_id}), r1.bundle_id, "nothing filed under another animal's session");
             tc.verifyEqual(height(tc.Fake.Artifacts), 1);
         end
 
@@ -1942,6 +2134,101 @@ classdef LabClientTests < matlab.unittest.TestCase
             tc.verifyEqual(sent(end - 1:end), [e.bundle_id, g.bundle_id], "in the order they were captured");
         end
 
+        function aRefusalThatEchoesAWordOfAnOutageFailsAndHoldsUpNothing(tc)
+            % A statement the database refused, for good: its message, or the DETAIL that echoes a
+            % value of the row, may hold "connection", "timeout" or "timed out" (notes: "lost
+            % connection to headstage"). It fails with its reason; it is never put back to wait as
+            % if the server were away, which would hold up every record behind it for ever.
+            nl = string(newline);
+            cases = { ...
+                "fake:database", "ERROR: new row for relation ""event"" violates check constraint ""event_notes_ck""" + nl + ...
+                    "DETAIL: Failing row contains (lost connection to headstage, timed out, timeout)."; ...
+                "fake:database", "ERROR: value too long for type character varying(10)" + nl + ...
+                    "DETAIL: the note was: deadlock detected, canceling statement, connection reset"; ...
+                "fake:driver", "the statement was refused (SQLSTATE 23514): notes 'lost connection to headstage'"; ...
+                "CarasLabDB:invalidValue", "the record cannot be stored: [{""field"": ""notes"", " + ...
+                    """problem"": ""the connection timed out is no note""}]"; ...
+                "labclient:Refused", "permission denied for table event (connection user jdoe)"};
+            for k = 1:size(cases, 1)
+                label = "case " + k + ": " + cases{k, 2};
+                a = tc.record(tc.file("rig/echo-a" + k + ".mat", [k 1:30]), Subject="SUBJ-1");
+                b = tc.record(tc.file("rig/echo-b" + k + ".mat", [k 1:31]), Subject="SUBJ-1");
+                labclient.Outbox.put(a);
+                labclient.Outbox.put(b);
+                tc.Fake.Fail = struct("Method", "recordEvent", "Identifier", cases{k, 1}, "Message", cases{k, 2}, ...
+                    "AfterWrite", false, "EventId", a.bundle_id);
+                res = labclient.Sync.flush(Budget=10);
+                tc.verifyEqual(labclient.Outbox.stateOf(a.bundle_id), "failed", label);
+                tc.verifyEqual(labclient.Outbox.stateOf(b.bundle_id), "done", "the record behind it is sent; " + label);
+                tc.verifyEqual(res.sent, 1, label);
+                tc.verifyEqual(labclient.DB.status().State, "connected", "the database answered: the connection is kept; " + label);
+                if labclient.Outbox.stateOf(a.bundle_id) == "failed"
+                    tc.verifySubstring(labclient.Outbox.note(a.bundle_id, "failed").reason, ...
+                        extractBefore(cases{k, 2} + nl, nl), "with the database's reason");
+                end
+            end
+            % the same id sent before with other content is still a conflict for a person
+            c = tc.record(tc.file("rig/echo-c.mat", 1:32), Subject="SUBJ-1");
+            labclient.Outbox.put(c);
+            tc.Fake.Fail = struct("Method", "recordEvent", "Identifier", "CarasLabDB:idConflict", ...
+                "Message", "event x is in the database already as a different record (connection)", ...
+                "AfterWrite", false, "EventId", c.bundle_id);
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(labclient.Outbox.stateOf(c.bundle_id), "held");
+        end
+
+        function anOutageIsToldByWhatItIsAndElseByItsWords(tc)
+            % The other direction: the server out of reach, a connection that broke or a session the
+            % server ended keeps the record's place and nothing behind it is sent -- told by the
+            % SQLSTATE or the server's FATAL where there is one, and by the words of the message
+            % only for an error that says nothing else of itself (a driver's own).
+            cases = { ...
+                "fake:driver", "server closed the connection unexpectedly"; ...
+                "fake:driver", "timeout expired"; ...
+                "fake:driver", "the read timed out"; ...
+                "fake:database", "FATAL: terminating connection due to administrator command"; ...
+                "fake:database", "FATAL: sorry, the server is shutting down"; ...
+                "fake:driver", "no statement can be run now (SQLSTATE 57P03)"; ...
+                "fake:driver", "the link went away (SQL state: 08006)"};
+            for k = 1:size(cases, 1)
+                label = "case " + k + ": " + cases{k, 2};
+                a = tc.record(tc.file("rig/out-a" + k + ".mat", [k 1:40]), Subject="SUBJ-1");
+                b = tc.record(tc.file("rig/out-b" + k + ".mat", [k 1:41]), Subject="SUBJ-1");
+                labclient.Outbox.put(a);
+                labclient.Outbox.put(b);
+                tc.Fake.Fail = struct("Method", "recordEvent", "Identifier", cases{k, 1}, "Message", cases{k, 2}, ...
+                    "AfterWrite", false, "EventId", a.bundle_id);
+                res = labclient.Sync.flush(Budget=10);
+                tc.verifyEqual(res.sent, 0, label);
+                tc.verifyEqual([labclient.Outbox.stateOf(a.bundle_id), labclient.Outbox.stateOf(b.bundle_id)], ...
+                    ["pending", "pending"], "its place is kept and nothing behind it is sent; " + label);
+                if labclient.Outbox.stateOf(a.bundle_id) == "pending"
+                    tc.verifyTrue(startsWith(labclient.Outbox.note(a.bundle_id, "pending").reason, "will try again"), ...
+                        "not failed, and not stepped aside; " + label);
+                end
+                tc.verifyNotEqual(labclient.DB.status().State, "connected", "the connection is opened again; " + label);
+                tc.Fake.Fail(:) = [];
+                labclient.DB.connect(Force=true);
+                labclient.Sync.flush(Budget=10);
+                sent = string({tc.Fake.Events.event_id});
+                tc.verifyEqual(sent(max(1, end - 1):end), [a.bundle_id, b.bundle_id], "in the order they were captured; " + label);
+            end
+            % a statement the server cancelled (its timeout) steps aside: the connection is kept,
+            % the record behind it goes first
+            a = tc.record(tc.file("rig/out-cancel-a.mat", 1:50), Subject="SUBJ-1");
+            b = tc.record(tc.file("rig/out-cancel-b.mat", 1:51), Subject="SUBJ-1");
+            labclient.Outbox.put(a);
+            labclient.Outbox.put(b);
+            tc.Fake.Fail = struct("Method", "recordEvent", "Identifier", "fake:database", ...
+                "Message", "ERROR: canceling statement due to statement timeout", "AfterWrite", false, "EventId", a.bundle_id);
+            be = labclient.DB.connect();
+            r = labclient.Sync.sendNext(be);
+            tc.verifyEqual([r.id, r.outcome], [a.bundle_id, "waiting"]);
+            tc.verifyEqual(labclient.DB.status().State, "connected");
+            r = labclient.Sync.sendNext(be);
+            tc.verifyEqual([r.id, r.outcome], [b.bundle_id, "done"], "the record behind it is sent");
+        end
+
         function anEdgeRefusedForAnotherReasonIsNotWaitedFor(tc)
             % an edges record waits for an input file that is not in the database yet; refused with
             % both its ends there (a provenance cycle, a permission), it fails with the database's
@@ -2171,6 +2458,23 @@ classdef LabClientTests < matlab.unittest.TestCase
             [ns, v] = labclient.Tags.parts(["cohort:a" "tag:pilot"]);
             tc.verifyEqual(ns, ["cohort" "tag"]);
             tc.verifyEqual(v, ["a" "pilot"]);
+        end
+
+        function aTagFoldsOnlyTheLettersAToZ(tc)
+            % as lab.fn_canonical_tag: A-Z to lower case and nothing else. A letter whose lower case
+            % is ASCII under some collation (U+0130, U+212A KELVIN SIGN) is not a tag, never
+            % rewritten into one: "QC:FA" + U+0130 + "L" must not become "qc:fail"
+            dotted = "QC:FA" + char(304) + "L";
+            kelvin = "topic:" + char(8490) + "elvin";
+            [t, ok] = labclient.Tags.canonical(["Stage:Raw", dotted, kelvin, "caf" + char(233), char(8490) + "ind:x"]);
+            tc.verifyEqual(t, ["stage:raw", "", "", "", ""]);
+            tc.verifyEqual(ok, [true false false false false]);
+            [f, problems] = labclient.Tags.parseFilter("Stage:Raw -" + dotted + " " + char(8490) + "ind:* PILOT");
+            tc.verifyEqual(f.All, ["stage:raw" "tag:pilot"]);
+            tc.verifyEmpty(f.None);
+            tc.verifyEqual(numel(problems), 2, "what is no tag is named, never repaired");
+            tc.verifyFalse(labclient.Tags.match("topic:kelvin", struct("All", labclient.Tags.canonical(kelvin), ...
+                "None", strings(1, 0))), "not taken for the tag it looks like");
         end
 
         function theTagFilterIsTheGrammarOfTheDashboards(tc)

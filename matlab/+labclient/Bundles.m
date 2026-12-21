@@ -33,6 +33,14 @@ classdef Bundles
     %   (*_json), so it is sent exactly as captured and never decoded and
     %   encoded again.
     %   Times are text with their zone offset and microseconds (timeText).
+    %   A number keeps every digit: where the 15 significant digits
+    %   jsonencode writes do not read back as the same double (2/3, 0.1 +
+    %   0.2), the shortest decimal that does is written (0.6666666666666666),
+    %   in a Detail value, in a JSON column or Attributes given as a value
+    %   and in an item's Attributes -- what CarasLabDB.recordEvent and the
+    %   Python and R clients store. Every other number, and all the rest of
+    %   the text, is as jsonencode writes it (the private jsonExact, which
+    %   also says which numbers inside large arrays it leaves to jsonencode).
     %
     %     b = labclient.Bundles.event(Tool=, Name=Value)   % build a bundle (also edges, files)
     %     it = labclient.Bundles.item(path, Role=, Kind=, ...)   % an input or output file
@@ -118,7 +126,10 @@ classdef Bundles
             %   Root=, Rel=, Sha256=, Replaces=, Attributes=): the fields of
             %   ItemFields. Format defaults to the extension, lowercase;
             %   attributes_json is the JSON object of Attributes (a struct)
-            %   with kind set.
+            %   with kind set. ArtifactId may be left out (artifact_id ""):
+            %   the database then gives the file its id, in an event
+            %   record, a files record and a copy alike; give one (newId)
+            %   when the file will be named later (Replaces=, an input).
             arguments
                 path (1,1) string
                 opts.Role (1,1) string = "derived"
@@ -146,7 +157,7 @@ classdef Bundles
             it = struct("artifact_id", opts.ArtifactId, "path", path, "root", opts.Root, ...
                 "rel", opts.Rel, "bytes", snap.bytes, "mtime", string(snap.mtime), ...
                 "sha256", opts.Sha256, "role", opts.Role, "format", fmt, "kind", opts.Kind, ...
-                "replaces", opts.Replaces, "attributes_json", string(jsonencode(a)));
+                "replaces", opts.Replaces, "attributes_json", jsonExact(a));
         end
 
         function items = toItems(in)
@@ -218,7 +229,7 @@ classdef Bundles
             for f = labclient.Bundles.JsonDetail
                 if isfield(detail, f) && ~isfield(detail, f + "_json") && labclient.Bundles.isGiven(detail.(f)) ...
                         && ~labclient.Bundles.isText(detail.(f))
-                    detail.(f + "_json") = string(jsonencode(detail.(f)));
+                    detail.(f + "_json") = jsonExact(detail.(f));
                     detail = rmfield(detail, f);
                 end
             end
@@ -226,7 +237,7 @@ classdef Bundles
                 "occurred_at", opts.OccurredAt, "notes", opts.Notes, ...
                 "performer", struct("person_id", string(opts.Performer.person_id), ...
                 "person_email", string(opts.Performer.person_email)), ...
-                "attributes_json", string(jsonencode(opts.Attributes)), "detail", detail);
+                "attributes_json", jsonExact(opts.Attributes), "detail", detail);
             rec = struct("dataset", labclient.Bundles.dataset(opts.Dataset), "subject_id", opts.SubjectId, ...
                 "event", ev, "inputs", labclient.Bundles.items(opts.Inputs), ...
                 "outputs", labclient.Bundles.items(opts.Outputs));
@@ -303,7 +314,7 @@ classdef Bundles
             if ~isempty(opts.Outputs)
                 files = [files, labclient.Bundles.items(opts.Outputs)];
             end
-            rec = struct("event_id", opts.EventId, "attributes_json", string(jsonencode(opts.Attributes)), ...
+            rec = struct("event_id", opts.EventId, "attributes_json", jsonExact(opts.Attributes), ...
                 "outputs", labclient.Bundles.items(files), ...
                 "dispositions", labclient.Bundles.dispositionRows(opts.Dispositions));
             b = struct("format", labclient.Bundles.Format, "tool", opts.Tool, "bundle_id", labclient.Bundles.newId(), "type", "files", ...
@@ -329,7 +340,7 @@ classdef Bundles
             if opts.OccurredAt == ""; opts.OccurredAt = labclient.Bundles.now(); end
             d = struct("artifact_id", artifactId, "disposition", what, "successor_artifact_id", opts.Successor, ...
                 "occurred_at", opts.OccurredAt, "note", opts.Note, ...
-                "attributes_json", string(jsonencode(opts.Attributes)));
+                "attributes_json", jsonExact(opts.Attributes));
         end
 
         function d = noDispositions()
@@ -444,7 +455,8 @@ classdef Bundles
             %     - an output whose path below its storage root holds a
             %       character the database does not take in a name
             %       (labclient.Roots.pathProblem: outside printable ASCII,
-            %       or one of < > : " | ? *). An output not placed under a
+            %       or one of < > : " | ? *), or a file or folder name
+            %       that ends in a period or a space. An output not placed under a
             %       root yet is judged when it is sent (labclient.Sync), as
             %       are the outputs of a "files" record and a dataset's
             %       folder.
@@ -591,7 +603,7 @@ classdef Bundles
             e = b;
             e.after = cellstr(string(b.after));
             e.record = labclient.Bundles.canonicalRecord(b.record);
-            txt = string(jsonencode(e));
+            txt = jsonExact(e);   % jsonencode's text, a double with every digit (a Detail number)
         end
 
         function b = decode(txt)
@@ -653,7 +665,7 @@ classdef Bundles
 
         function txt = encodeRecord(rec)
             %encodeRecord  The canonical JSON text of a record (what the digest is taken of).
-            txt = string(jsonencode(labclient.Bundles.canonicalRecord(rec)));
+            txt = jsonExact(labclient.Bundles.canonicalRecord(rec));
         end
     end
 

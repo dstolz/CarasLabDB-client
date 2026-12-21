@@ -31,8 +31,9 @@ classdef Sync
     %   now (a deadlock, a serialization failure, a statement cancelled) puts
     %   it back to wait behind the others ("waiting"), so it holds none of them
     %   up; the same id with other content is held (a conflict);
-    %   anything else the database refuses fails, with its reason. Nothing
-    %   is renamed, dropped or merged.
+    %   anything else the database refuses fails, with its reason, whatever
+    %   words that reason echoes from a value ("connection", "timeout").
+    %   Nothing is renamed, dropped or merged.
     %
     %     labclient.Sync.start(Parent=fig)     % the timer (once per MATLAB)
     %     r = labclient.Sync.useManual()       % tests: no timer until R is cleared
@@ -903,6 +904,8 @@ classdef Sync
                 end
                 attr = labclient.Sync.addMember(attr, "copy_of_event", string(jsonencode(E)));
                 attr = labclient.Sync.addMember(attr, "copy_recorded_as", string(jsonencode(ev.event_id)));
+                % (an output with no id of its own gets the database's; sent again it is found
+                % above, by its place and bytes)
                 be.addArtifact(struct("ArtifactId", o.artifact_id, "ProducedByEventId", E, ...
                     "StorageRootId", o.storage_root_id, "RelativePath", o.relative_path, "Checksum", o.checksum, ...
                     "SizeBytes", o.size_bytes, "Role", o.role, "Format", o.format, "AttributesJson", attr));
@@ -949,6 +952,13 @@ classdef Sync
             %   again. A send cut off half way is finished when it is sent
             %   again (a copy registered before still records what it
             %   overwrote).
+            %
+            %   A file's item need not carry an id (labclient.Bundles.item
+            %   without ArtifactId=): the database then gives the file one,
+            %   and sent again the file is found by its place and bytes --
+            %   those bytes at that place as a file of this event are the
+            %   file a send before registered, so nothing is registered
+            %   twice and what that send did not reach is finished.
             %
             %   The event is looked for in every version: one corrected since
             %   gets the files as files of its version in force (the
@@ -1007,7 +1017,11 @@ classdef Sync
                         "map or register its root in the Database window.";
                     return
                 end
-                if height(be.artifacts(struct("ArtifactId", it.artifact_id))) > 0
+                % An item made with no ArtifactId= (labclient.Bundles.item's default) has no id
+                % to be found by: the database gives its file one, and the file is found by its
+                % place and bytes. No id is ever asked for, or sent, as "".
+                minted = it.artifact_id ~= "";
+                if minted && height(be.artifacts(struct("ArtifactId", it.artifact_id))) > 0
                     idOf(char(it.artifact_id)) = char(it.artifact_id);   % sent before
                     notes = [notes, labclient.Sync.replaceFile(be, it, it.artifact_id, b.captured_at)]; %#ok<AGROW>
                     if overwrote
@@ -1021,18 +1035,30 @@ classdef Sync
                 there = be.artifacts(struct("StorageRootId", rid(1), "RelativePath", rel));
                 same = there(string(there.checksum) == it.sha256, :);
                 if height(same) > 0
-                    idOf(char(it.artifact_id)) = char(string(same.artifact_id(1)));
+                    sameId = string(same.artifact_id(1));
+                    if ~minted && labclient.Sync.cellText(same, "produced_by_event_id") == target
+                        % These bytes at this place, a file of this event: the file a send before
+                        % registered under the database's id. What that send may not have reached
+                        % is finished, as for a file found by its own id.
+                        notes = [notes, labclient.Sync.replaceFile(be, it, sameId, b.captured_at)]; %#ok<AGROW>
+                        if overwrote
+                            labclient.Sync.overwritten(be, there(string(there.checksum) ~= it.sha256, :), ...
+                                sameId, b.captured_at);
+                        end
+                        continue
+                    end
+                    if minted; idOf(char(it.artifact_id)) = char(sameId); end
                     notes(end + 1) = rel + " was registered already"; %#ok<AGROW>
                     continue
                 end
-                be.addArtifact(struct("ArtifactId", it.artifact_id, "ProducedByEventId", target, ...
+                newId = string(be.addArtifact(struct("ArtifactId", it.artifact_id, "ProducedByEventId", target, ...
                     "StorageRootId", double(rid(1)), "RelativePath", rel, "Checksum", it.sha256, ...
                     "SizeBytes", it.bytes, "Role", it.role, "Format", it.format, ...
-                    "AttributesJson", it.attributes_json));
-                idOf(char(it.artifact_id)) = char(it.artifact_id);
-                notes = [notes, labclient.Sync.replaceFile(be, it, it.artifact_id, b.captured_at)]; %#ok<AGROW>
+                    "AttributesJson", it.attributes_json)));   % the item's own id, or the one the database gave
+                if minted; idOf(char(it.artifact_id)) = char(newId); end
+                notes = [notes, labclient.Sync.replaceFile(be, it, newId, b.captured_at)]; %#ok<AGROW>
                 if overwrote
-                    labclient.Sync.overwritten(be, there, it.artifact_id, b.captured_at);
+                    labclient.Sync.overwritten(be, there, newId, b.captured_at);
                 end
             end
             for k = 1:numel(b.record.dispositions)
@@ -1390,6 +1416,14 @@ classdef Sync
             %   A record of no dataset has no session; when it names a
             %   subject (rec.subject_id) the subject must be in the database,
             %   or the record is held for it (NEED NeedsSubject).
+            %
+            %   A folder whose recording (the one its session file names,
+            %   still waiting here) is byte for byte a recording in the
+            %   database takes that recording's session -- unless the
+            %   subject the folder is about (datasetSubject) is not that
+            %   event's: the record is then held (WHY), as sendCopy holds
+            %   the recording's own record, so no later record of the folder
+            %   is filed under another animal's session.
             ds = rec.dataset;
             sid = string(ds.session_id);
             subject = "";
@@ -1466,12 +1500,29 @@ classdef Sync
                         need = "wait";
                         return
                     end
-                    [cs, S, ~, cwhy] = labclient.Sync.copyOf(be, rb.record.outputs, rb.bundle_id);   % an event record's id is its event's
+                    [cs, S, E, cwhy, ~, ~, Er] = labclient.Sync.copyOf(be, rb.record.outputs, rb.bundle_id);   % an event record's id is its event's
                     if cs == "ambiguous" || cs == "withdrawn"
                         why = cwhy;
                         return
                     elseif cs == "copy"
-                        T = be.sessions(struct("SessionId", S));
+                        % The folder must not take the session of another animal's recording:
+                        % held as sendCopy holds the recording's own record, and the folder's
+                        % session file is left as it is.
+                        [want, whose] = labclient.Sync.datasetSubject(be, tool, rec, roots, s);
+                        host = labclient.Sync.cellText(Er, "subject_id");
+                        if want ~= "" && host ~= want
+                            if host == ""
+                                of = "which names no subject";
+                            else
+                                of = "which is subject " + host + "'s";
+                            end
+                            why = "The raw files of its folder's recording are, byte for byte, files of " + ...
+                                string(rb.record.event.event_type) + " event " + E + ", " + of + ", not " + ...
+                                want + "'s (" + whose + "). Check both.";
+                            return
+                        end
+                        T = table();
+                        if S ~= ""; T = be.sessions(struct("SessionId", S)); end   % an event of no session gives none
                         if height(T) > 0
                             sid = S;
                             subject = string(T.subject_id(1));
@@ -1578,13 +1629,14 @@ classdef Sync
             %   broken connection, the database starting up (SQLSTATE 57P03),
             %   and what makes the record's transaction run again
             %   (stepsAside: a deadlock, a serialization failure, a statement
-            %   cancelled).
+            %   cancelled). Which of these a failure is, is decided by what
+            %   kind of error it is (kindOf), before any word of its message:
+            %   a statement the database refused fails with its reason
+            %   whatever words its message echoes (a value "lost connection
+            %   to headstage" in a refused row is not a lost connection).
             id = string(ME.identifier);
             msg = string(ME.message);
-            if endsWith(id, ":Unreachable") || any(id == labclient.Sync.Transient) || ...
-                    labclient.Sync.stepsAside(ME) || ...
-                    contains(lower(msg), ["timeout", "timed out", "canceling statement", "connection", ...
-                    "the database system is starting up"]) || labclient.Sync.sqlState(ME) == "57P03"
+            if any(labclient.Sync.kindOf(ME) == ["outage" "aside"])
                 state = "pending";
                 reason = "will try again: " + msg;
             elseif id == "CarasLabDB:idConflict"
@@ -1599,7 +1651,8 @@ classdef Sync
         function tf = stepsAside(ME)
             %stepsAside  True for a failure of this record's transaction that the database answered with, to run again later.
             %   A deadlock (SQLSTATE 40P01), a serialization failure (40001) and
-            %   a statement cancelled (57014: a statement timeout). The
+            %   a statement cancelled (57014: a statement timeout; 55P03: a
+            %   lock timeout). The
             %   connection is fine and the server answers: such a record steps
             %   aside (sendClaimed), so one that fails so every time does not
             %   keep the records behind it waiting. A server out of reach, or
@@ -1609,18 +1662,86 @@ classdef Sync
             %   connection among the reasons: it keeps its place and the
             %   connection is opened again, as a toolbox's own tests of a
             %   commit whose answer was lost expect.
+            tf = labclient.Sync.kindOf(ME) == "aside";
+        end
+
+        function k = kindOf(ME)
+            %kindOf  What kind of failure ME is: "outage", "aside", "refused" or "" (none of them known).
+            %   Decided by what the error is, and by the words of its message
+            %   only where nothing else says:
+            %     1. its identifier: ...:Unreachable and the identifiers of
+            %        Transient (CarasLabDB:transactionInterrupted,
+            %        CarasLabDB:connectionFailed) are an "outage" -- the
+            %        record keeps its place and the connection is opened again;
+            %     2. its SQLSTATE (sqlState), when it carries one: 40P01,
+            %        40001, 57014 and 55P03 step "aside"; class 08 (the
+            %        connection), 57P01, 57P02 and 57P03 (the server shutting
+            %        down or starting up) are an "outage"; any other code is
+            %        the database's refusal of a statement, "refused";
+            %     3. any other CarasLabDB: identifier (the class's own check,
+            %        or its name for a refusal of the database's:
+            %        CarasLabDB:invalidValue, idConflict, fileWithdrawn) and
+            %        labclient:Refused: "refused";
+            %     4. the severity the server's message carries: FATAL or PANIC
+            %        ended the session, an "outage"; ERROR answered a
+            %        statement -- "aside" when its first line begins as a
+            %        deadlock, a serialization failure or a cancelled
+            %        statement does, else "refused";
+            %     5. nothing of the above (a driver's own message, with no
+            %        code and no severity): the words. "deadlock detected",
+            %        "could not serialize access" and "canceling statement"
+            %        step "aside"; "timeout", "timed out", "connection" and
+            %        "the database system is starting up" are an "outage".
+            %   So a word that a refused statement echoes from a value (in
+            %   its message or its DETAIL) decides nothing: a refusal is
+            %   never tried again for ever as if the server were away.
             id = string(ME.identifier);
-            msg = lower(string(ME.message));
-            tf = ~endsWith(id, ":Unreachable") && id ~= "CarasLabDB:transactionInterrupted" && ...
-                (contains(msg, ["deadlock detected", "could not serialize access", "canceling statement"]) || ...
-                any(labclient.Sync.sqlState(ME) == ["40P01" "40001" "57014"]));
+            msg = string(ME.message);
+            low = lower(msg);
+            asideWords = ["deadlock detected", "could not serialize access", "canceling statement"];
+            k = "";
+            if endsWith(id, ":Unreachable") || any(id == labclient.Sync.Transient)
+                k = "outage";
+                return
+            end
+            code = labclient.Sync.sqlState(ME);
+            if code ~= "" && ~isempty(regexp(char(code), '\d', 'once'))   % a SQLSTATE has a digit; a word does not
+                if any(code == ["40P01" "40001" "57014" "55P03"])
+                    k = "aside";
+                elseif startsWith(code, "08") || any(code == ["57P01" "57P02" "57P03"])
+                    k = "outage";
+                else
+                    k = "refused";
+                end
+                return
+            end
+            if startsWith(id, "CarasLabDB:") || id == "labclient:Refused"
+                k = "refused";
+                return
+            end
+            tok = regexp(char(msg), '(?<![A-Za-z])(ERROR|FATAL|PANIC):\s*([^\r\n]*)', 'tokens', 'once');
+            if ~isempty(tok)
+                if string(tok{1}) ~= "ERROR"
+                    k = "outage";
+                elseif startsWith(lower(string(tok{2})), asideWords)
+                    k = "aside";
+                else
+                    k = "refused";
+                end
+                return
+            end
+            if contains(low, asideWords)
+                k = "aside";
+            elseif contains(low, ["timeout", "timed out", "connection", "the database system is starting up"])
+                k = "outage";
+            end
         end
 
         function code = sqlState(ME)
             %sqlState  The SQLSTATE an error carries, as five characters ("" when it carries none that can be read).
             %   Read from the end of its identifier (...:40P01) or from its
-            %   message ("SQLSTATE 40P01", "SQL state: 40P01"); the message
-            %   text is what is matched first (classify, stepsAside).
+            %   message ("SQLSTATE 40P01", "SQL state: 40P01"). kindOf
+            %   decides by it before any word of the message.
             code = "";
             id = char(string(ME.identifier));
             tok = regexp(id, ':([0-9A-Z]{5})$', 'tokens', 'once');

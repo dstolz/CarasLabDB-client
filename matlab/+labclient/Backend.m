@@ -15,6 +15,8 @@ classdef (Abstract) Backend < handle
     %     T = b.sessions(filters)    % filters: struct of SubjectId, StorageRootId, RelativePath, ...
     %     T = b.artifacts(filters)   % filters: struct of SessionId, StorageRootId, RelativePath,
     %                                %   PathPrefix, PresentOnly, ActiveOnly (false: every version), ...
+    %                                %   (an ArtifactId to look for is a uuid: "" is refused, as the
+    %                                %   database refuses it, never read as "any")
     %     T = b.subjects(filters)    % filters: SubjectId, ProjectId
     %     T = b.projects()           % project_id, name, ...
     %     T = b.species()            % code, common_name
@@ -39,7 +41,8 @@ classdef (Abstract) Backend < handle
     %                                %   policy and lab.artifact_present read.
     %     T = b.lineage(id, dir)     % depth, event_id, artifact_id; dir "up" (what it came from) or "down"
     %
-    %     id = b.addArtifact(a)      % a: ArtifactId, ProducedByEventId, StorageRootId, RelativePath,
+    %     id = b.addArtifact(a)      % a: ArtifactId ("" none: the database gives one, returned),
+    %                                %   ProducedByEventId, StorageRootId, RelativePath,
     %                                %   Checksum, SizeBytes, Role, Format, AttributesJson (one file, filed
     %                                %   under its event's subject and session)
     %     T = b.subjectCurrent(ids)  % lab.subject_current rows of subject ids IDS (none for an unknown one)

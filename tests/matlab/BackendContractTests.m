@@ -17,7 +17,8 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
     %       (restored, and what it took the place of replaced); a record
     %       held for a subject the database does not have; a dataset's
     %       recording, which makes its session; a deletion (no successor)
-    %       sent again, recorded once;
+    %       sent again, recorded once; a files record and a copy whose
+    %       items carry no ids, sent and sent again;
     %     - what a backend refuses: a Detail field that is not a column, an
     %       id sent again with another digest, a disposition the policy does
     %       not allow, two outputs that are one file;
@@ -541,6 +542,80 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
             tc.verifyEqual([string(D2.disposition(1)), string(D2.successor_artifact_id(1))], ["replaced", a1]);
         end
 
+        function filesWithoutIdsAreRegisteredOnceAlsoWhenSentAgain(tc, Kind)
+            % An item made without ArtifactId= (labclient.Bundles.item's default) has no id of its
+            % own: in a files record, and in a record that is a copy of an event's files, its file
+            % gets the database's id ("" is no uuid: it is never asked for or sent). Sent again,
+            % each file is found by its place and bytes: nothing is registered twice, and what
+            % replaced what is recorded once.
+            tc.start(Kind);
+            [ev, a0] = tc.behavior("noid/s.mat", 1);
+            tc.send(ev);
+            tc.assertEqual(labclient.Outbox.stateOf(ev.bundle_id), "done", tc.said(ev.bundle_id));
+
+            % a files record: new bytes at the path of the event's file, and a file beside it
+            f1 = tc.file("noid/s.mat", 2);
+            f2 = tc.file("noid/summary.csv", 3);
+            items = [labclient.Bundles.item(f1, Role="raw", Kind="session", Root=tc.Root, Rel=tc.rel("noid/s.mat"), ...
+                    Sha256=labclient.fileSha256(f1), Replaces=a0), ...
+                labclient.Bundles.item(f2, Role="derived", Kind="summary", Root=tc.Root, Rel=tc.rel("noid/summary.csv"), ...
+                    Sha256=labclient.fileSha256(f2))];
+            tc.assertEqual([items.artifact_id], ["" ""], "no id minted for either file");
+            fb = labclient.Bundles.files(Tool="contract", EventId=ev.bundle_id, Outputs=items);
+            tc.send(fb);
+            tc.assertEqual(labclient.Outbox.stateOf(fb.bundle_id), "done", tc.said(fb.bundle_id));
+            A = tc.Be.artifacts(struct("StorageRootId", tc.RootId, "RelativePath", tc.rel("noid/s.mat")));
+            tc.assertEqual(height(A), 2, "the event's file and the one saved in its place");
+            a1 = string(A.artifact_id(string(A.checksum) == labclient.fileSha256(f1)));
+            tc.assertNumElements(a1, 1);
+            tc.verifyGreaterThan(strlength(a1), 0, "the backend gave it an id");
+            tc.verifyEqual(string(A.produced_by_event_id(string(A.artifact_id) == a1)), string(ev.bundle_id));
+            tc.verifyEqual(tc.presentAt("noid/s.mat"), a1, "the new bytes are the present file");
+            D = tc.Be.dispositions(a0);
+            tc.assertEqual(height(D), 1, "the file it names is replaced");
+            tc.verifyEqual([string(D.disposition(1)), string(D.successor_artifact_id(1))], ["replaced", a1]);
+            tc.verifyEqual(height(tc.Be.artifacts(struct("StorageRootId", tc.RootId, ...
+                "RelativePath", tc.rel("noid/summary.csv")))), 1);
+
+            labclient.Outbox.move(fb.bundle_id, "pending", Reason="sent again by the test");
+            labclient.Sync.flush(Budget=30);
+            tc.verifyEqual(labclient.Outbox.stateOf(fb.bundle_id), "done", tc.said(fb.bundle_id));
+            tc.verifyEqual(height(tc.Be.artifacts(struct("StorageRootId", tc.RootId, "RelativePath", tc.rel("noid/s.mat")))), 2, ...
+                "no second row for the file");
+            tc.verifyEqual(height(tc.Be.artifacts(struct("StorageRootId", tc.RootId, ...
+                "RelativePath", tc.rel("noid/summary.csv")))), 1);
+            tc.verifyEqual(height(tc.Be.dispositions(a0)), 1, "replaced once");
+            tc.verifyEqual(height(tc.Be.dispositions(a1)), 0);
+            tc.verifyEqual(tc.presentAt("noid/s.mat"), a1);
+
+            % a record of the bytes of that file, from another place, its file with no id: a copy
+            f3 = tc.file("noid/elsewhere/s.mat", 2);
+            it = labclient.Bundles.item(f3, Role="raw", Kind="session", Root=tc.Root, ...
+                Rel=tc.rel("noid/elsewhere/s.mat"), Sha256=labclient.fileSha256(f3));
+            tc.assertEqual(it.artifact_id, "");
+            again = labclient.Bundles.seal(labclient.Bundles.event(Tool="contract", EventId=labclient.Bundles.newId(), ...
+                EventType="behavior", OccurredAt=labclient.Bundles.now(), ...
+                Detail=struct("task", "detect", "trials_completed", 12), Outputs=it, SubjectId=tc.Subject));
+            tc.send(again);
+            tc.assertEqual(labclient.Outbox.stateOf(again.bundle_id), "done", tc.said(again.bundle_id));
+            tc.verifySubstring(labclient.Outbox.note(again.bundle_id, "done").reason, "a copy of the behavior");
+            C = tc.Be.artifacts(struct("StorageRootId", tc.RootId, "RelativePath", tc.rel("noid/elsewhere/s.mat")));
+            tc.assertEqual(height(C), 1, "its file is registered");
+            tc.verifyGreaterThan(strlength(string(C.artifact_id(1))), 0);
+            tc.verifyEqual(string(C.produced_by_event_id(1)), string(ev.bundle_id), "as a file of the first event");
+            tc.verifyEqual(height(tc.Be.eventRows(struct("EventId", again.bundle_id))), 0, "not a second event");
+
+            labclient.Outbox.move(again.bundle_id, "pending", Reason="sent again by the test");
+            labclient.Sync.flush(Budget=30);
+            tc.verifyEqual(labclient.Outbox.stateOf(again.bundle_id), "done", tc.said(again.bundle_id));
+            tc.verifyEqual(height(tc.Be.artifacts(struct("StorageRootId", tc.RootId, ...
+                "RelativePath", tc.rel("noid/elsewhere/s.mat")))), 1, "registered once");
+            tc.verifyEqual(height(tc.Be.eventRows(struct("EventId", again.bundle_id))), 0);
+
+            % "" is no id to look for, for either backend
+            tc.verifyError(@() tc.Be.artifacts(struct("ArtifactId", "")), ?MException);
+        end
+
         function aDeletionSentAgainIsRecordedOnce(tc, Kind)
             % a files record of a disposition with no successor (deleted), sent again (its first
             % answer lost): the backend gives "no successor" as the database does, and the client
@@ -598,6 +673,21 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
             tc.verifyTrue(any(n.flags == labclient.Outbox.NotSendable));
             tc.verifySubstring(n.reason, "U+00EF");
             tc.verifyEqual(height(tc.Be.eventRows(struct("EventId", b.bundle_id))), 0);
+
+            % a name that ends in a period or a space (Windows drops both): held where the record
+            % is made, by the client's own judgment of the path
+            f = tc.file("ends.mat", 2);
+            it = labclient.Bundles.item(f, Role="raw", Kind="session", ArtifactId=labclient.Bundles.newId(), ...
+                Sha256=labclient.fileSha256(f), Root=tc.Root, Rel=tc.rel("REV-1./ends.mat"));
+            p = labclient.Bundles.seal(labclient.Bundles.event(Tool="contract", EventId=labclient.Bundles.newId(), ...
+                EventType="behavior", OccurredAt=labclient.Bundles.now(), ...
+                Detail=struct("task", "detect", "trials_completed", 12), Outputs=it, SubjectId=tc.Subject));
+            tc.send(p);
+            tc.verifyEqual(labclient.Outbox.stateOf(p.bundle_id), "held", tc.said(p.bundle_id));
+            n = labclient.Outbox.note(p.bundle_id, "held");
+            tc.verifyTrue(any(n.flags == labclient.Outbox.NotSendable));
+            tc.verifySubstring(n.reason, "ends in a period or a space");
+            tc.verifyEqual(height(tc.Be.eventRows(struct("EventId", p.bundle_id))), 0);
         end
 
         function aDatasetsRecordingMakesItsSession(tc, Kind)

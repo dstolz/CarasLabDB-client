@@ -82,8 +82,11 @@ Key behaviors baked into the class:
   `*_active` views or full history; overridable per call with `ActiveOnly=`.
 - All SQL is built by hand and values are escaped via the static
   `sqlLiteral` helper (quote-doubling, typed casts for `timestamptz`/`jsonb`,
-  non-integer numbers as the shortest decimal that round-trips the double,
-  timestamps to microseconds).
+  non-integer numbers as the shortest decimal that round-trips the double --
+  a `single` as the shortest that round-trips that single, `71.9` and not
+  `71.9000015258789`; Python does the same for a numpy `float32` /
+  `float16` (`_of_its_class`), also inside JSON -- timestamps to
+  microseconds).
   **Table/column identifiers are always supplied internally, never from
   end-user input** — preserve that invariant in any new method.
 - `pSet`/`pIsProvided` implement "omit unset Name=Value args from the INSERT
@@ -101,7 +104,10 @@ Key behaviors baked into the class:
   `updateTagNamespace`/`retireTag` (inline) write through `lab.fn_tag` or the
   vocabulary tables; `Tags=`/`AnyTags=`/`NotTags=` on the `get*` methods call
   `lab.fn_tag_match` via `pTagWhere`. Static `normalizeTag`/`parseTag`/
-  `displayTag` mirror `fn_canonical_tag` locally (keep them in step with it);
+  `displayTag` mirror `fn_canonical_tag` locally (keep them in step with it:
+  in all three clients and in `labclient.Tags` only `A`-`Z` are folded,
+  never with `lower()`, and a tag with a character outside ASCII is
+  `invalidTag`, never rewritten -- `QC:FAİL` is not `qc:fail`);
   the kind-to-(table, pk) map `pTagEntity` is fixed, like the other
   identifiers.
 - `pTransact(fn)` runs a multi-statement write as one transaction (manual
@@ -280,7 +286,7 @@ Rules a change must keep:
   registered in it. Private JSON helpers live in `+labclient/private`.
 - **A record whose transaction fails for now steps aside.** `Sync.stepsAside`
   (a deadlock, a serialization failure, a statement cancelled -- SQLSTATE
-  40P01 / 40001 / 57014) puts it
+  40P01 / 40001 / 57014, and 55P03 for a lock timeout) puts it
   back to pending as `waiting: will try again: …`, tried again once another
   record was sent or after `EdgesRetry`, so it holds up none behind it, and
   the connection is kept. A server out of reach (`:Unreachable`), a broken
@@ -289,7 +295,15 @@ Rules a change must keep:
   (57P03) keeps the record's place,
   `DB.lost`, and nothing else is sent. An edges record waits only while an
   end of its edge is not in the database (`Sync.bothEndsThere`); any other
-  refusal fails it with the database's reason.
+  refusal fails it with the database's reason. **Which of these a failure
+  is, is decided by what kind of error it is, before any word of its
+  message** (`Sync.kindOf`: the identifier, then the SQLSTATE, then a
+  `CarasLabDB:` / `labclient:Refused` identifier, then the server's
+  severity -- `ERROR:` answered a statement, `FATAL:` ended the session);
+  the words "connection", "timeout", "timed out" decide only for an error
+  that is none of those, so a refused statement whose message or DETAIL
+  echoes one from a value (notes "lost connection to headstage") fails and
+  is never tried again for ever.
 - **Two MATLABs of one program share its outbox.** The claim is
   an atomic rename (`Outbox.take`/`claim`); a claim keeps a heartbeat
   (`Sync.beat` during long sends) and `recoverStale` gives back one whose
@@ -310,7 +324,10 @@ Rules a change must keep:
   `status` -- any value given, a number too, as `CarasLabDB.recordEvent`
   judges it -- a husbandry event with no measure, a dataset's
   `recording_start` that is not time text, an output placed under a root
-  whose path breaks `Roots.pathProblem`); `Outbox.put` writes such a
+  whose path breaks `Roots.pathProblem`: a character outside printable
+  ASCII, one of `< > : " | ? *`, or a file or folder name that ends in a
+  period or a space, judged on the path as `lab.fn_normalized_path` writes
+  it, as the server's five path CHECKs judge it); `Outbox.put` writes such a
   record in `held` with the sentences as the reason and the flag
   `Outbox.NotSendable`, and returns them as its second output. A path the
   record cannot be judged on when it is made (an output not placed under a
@@ -344,6 +361,14 @@ Rules a change must keep:
   `hardware_config`) travels as `<name>_json` text, sent with
   `CarasLabDB.jsonText`; one given as a value is encoded once, by
   `Bundles.event` (a bundle is decoded and encoded again before it is sent).
+  **A number in a record keeps every digit**: the JSON of a bundle is
+  written by `jsonExact` (`+labclient/private`), which is `jsonencode`'s text
+  byte for byte except that a double 15 significant digits do not write
+  exactly (`2/3`, `0.1 + 0.2`) gets the shortest decimal that reads back as
+  it -- by a marker put in before `jsonencode` and replaced after, never by
+  an encoder of its own (`jsonencode` writes `5000000000` as `5.0E+9`, and
+  the golden bundle holds that). A record with no such number has the text
+  and the digest it always had; never change that.
 - **Copies.** A record whose raw file is byte for byte a file of a recording
   or behavior event already in the database (`Sync.copyOf`) is recorded as a
   copy of that event, whichever program sent it first: every output becomes a
@@ -352,7 +377,18 @@ Rules a change must keep:
   `ActiveOnly=false`: retracted, or corrected while its files stayed with it;
   a withdrawn event's files stay active rows), or when the subject the record
   is about -- the one it names, or the one its dataset's session, session
-  file or folder name gives -- is not that event's.
+  file or folder name gives -- is not that event's. A later record of a
+  folder whose recording is such a copy is held the same way
+  (`Sync.resolveSession`): the folder never takes another animal's session,
+  and its session file is not rewritten. **An item needs no id**
+  (`Bundles.item` without `ArtifactId=`, `artifact_id` `""`): in an event
+  record, a files record and a copy the file gets the database's id, and
+  sent again it is found by its place and bytes (in a files record: those
+  bytes at that place as a file of the event are the file a send before
+  registered, and what that send did not reach is finished). `""` is never
+  asked for or sent as an id: `CarasBackend.addArtifact` leaves it out,
+  `FakeBackend.addArtifact` mints one and `FakeBackend.artifacts` refuses it
+  as an id to look for, as the database does.
 - **Replacement files**: `Bundles.files(EventId=E, Outputs=items)` with an
   item's `Replaces` registers new bytes at the same path of an event already
   sent and records the old file `replaced` (`Sync.sendFiles`). `Replaces` may
@@ -485,7 +521,11 @@ must keep:
   digits, also inside JSON. An `add_*` argument with a default (a flag, or a
   choice such as `sex` or `kind`) given as None / NaN / NULL / NA takes that
   default (Python leaves the column out; R uses `flag_or` / `text_or`),
-  never an explicit NULL and never a refusal. A Python `datetime` without a zone is refused (`unzonedTime`), also
+  never an explicit NULL and never a refusal. `add_artifact_from_file`
+  registers the size of the bytes hashed: a file that has another size once
+  it is read is `fileReadIncomplete` in all three clients (Python counts
+  the bytes read; R, whose hash gives no count, compares the size before
+  and after, `measured_file`). A Python `datetime` without a zone is refused (`unzonedTime`), also
   in a JSON value, as is a numpy `datetime64`; text
   is not a timestamp argument. JSON is encoded by the clients' own encoders
   (`json_encode`), which keep every digit; `JsonText` / `json_text` send
@@ -516,7 +556,10 @@ must keep:
   the same text without a name: compare text with `same_text`, and let the
   typed-argument helpers (`as_text`, `check_uuid`) drop names. An empty
   `list()` given for a JSON column is `{}`, not "not given" (`is_provided`,
-  `bind_value`), as an empty dict is in Python. A `TRUE` / `FALSE` argument
+  `bind_value`), as an empty dict is in Python; inside a record too
+  (`record_event`'s `parameters`, `environment`, `hardware_config` and an
+  output's `attributes`: `empty_as_object`), where `json_encode` alone would
+  write `[]`. A `TRUE` / `FALSE` argument
   given as `NULL` or `NA` takes its default (`flag_or`): `isTRUE(x)` makes
   `NA` FALSE, which is the default only where the default is `FALSE` (it
   would make `active_only = NA` read the full history).
