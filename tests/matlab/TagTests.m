@@ -88,6 +88,23 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagTests < matlab.unittest.TestCa
                 "CarasLabDB:invalidTag", "one bad element fails the whole array");
         end
 
+        function onlyAsciiLettersAreFolded(tc)
+            % Section 1: as lab.fn_canonical_tag, only A-Z are folded. A letter whose lower case is
+            % ASCII under some collation (U+0130, U+212A KELVIN SIGN) is refused, never replaced:
+            % "QC:FA" + U+0130 + "L" must not become "qc:fail".
+            tc.verifyEqual(CarasLabDB.normalizeTag("Stage:Raw"), "stage:raw");
+            [ns, v] = CarasLabDB.parseTag("QC:FAIL");
+            tc.verifyEqual([ns, v], ["qc", "fail"]);
+            for x = ["QC:FA" + char(304) + "L", "topic:" + char(8490) + "elvin", char(8490) + "ind:x", ...
+                     "caf" + char(233), "stage:ra" + char(160) + "w", "stage:raw" + char(160), ...
+                     char(201) + "tat:x", "topic:" + char(65345)]
+                label = "input '" + x + "'";
+                tc.verifyError(@() CarasLabDB.normalizeTag(x), "CarasLabDB:invalidTag", label);
+                tc.verifyError(@() CarasLabDB.parseTag(x), "CarasLabDB:invalidTag", label);
+                tc.verifyError(@() CarasLabDB.normalizeTag(x, AllowWildcard=true), "CarasLabDB:invalidTag", label);
+            end
+        end
+
         function wildcardOnlyWhenAllowed(tc)
             % Section 1: qc:* rejected by default, accepted with AllowWildcard.
             tc.verifyError(@() CarasLabDB.normalizeTag("qc:*"), "CarasLabDB:invalidTag");

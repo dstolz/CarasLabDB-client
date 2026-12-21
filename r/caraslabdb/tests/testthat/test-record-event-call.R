@@ -72,6 +72,30 @@ test_that("an empty detail is an object, and no outputs an empty array", {
   expect_match(text, '"outputs": []', fixed = TRUE)
 })
 
+test_that("an empty list() given for a JSON object inside a record is {}", {
+  # R cannot tell {} from []: an unnamed empty list would be written as an
+  # array, which lab.fn_record_event refuses for these members.
+  db <- stub_client()
+  record_stub(db, attributes = list(),
+              detail = list(pipeline_name = "p", parameters = list(), environment = list()),
+              outputs = list(list(storage_root_id = 3, relative_path = "a.mat",
+                                  checksum = sha("c"), attributes = list())))
+  text <- db$sent[[1]]$params[[1]]
+  expect_match(text, '"attributes": {}, ', fixed = TRUE)           # the event's
+  expect_match(text, '"parameters": {}', fixed = TRUE)
+  expect_match(text, '"environment": {}', fixed = TRUE)
+  expect_match(text, '"attributes": {}}]', fixed = TRUE)           # the output's
+  expect_false(grepl('"(attributes|parameters|environment)": \\[', text))
+  db <- stub_client()
+  record_stub(db, event_type = "recording", detail = list(hardware_config = list()))
+  expect_match(db$sent[[1]]$params[[1]], '"detail": {"hardware_config": {}}', fixed = TRUE)
+  # what is given is written as given: a list with members, JSON text
+  db <- stub_client()
+  record_stub(db, detail = list(parameters = list(a = list()), environment = json_text("[]")))
+  expect_match(db$sent[[1]]$params[[1]], '"parameters": {"a": []}, "environment": []',
+               fixed = TRUE)
+})
+
 test_that("every number keeps all its digits", {
   skip_if_not_installed("bit64")
   db <- stub_client()

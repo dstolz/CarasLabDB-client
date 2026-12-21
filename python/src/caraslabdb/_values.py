@@ -23,6 +23,7 @@ import os
 import re
 import sys
 import uuid
+import warnings
 from typing import Any, Callable, Iterable, Sequence
 
 from ._errors import CarasLabDBError
@@ -117,8 +118,8 @@ def plain(value: Any) -> Any:
     item = getattr(value, "item", None)          # numpy scalars
     if callable(item) and getattr(value, "shape", None) == ():
         held = item()
-        if getattr(getattr(value, "dtype", None), "kind", "") in ("M", "m") \
-                and isinstance(held, int):
+        dtype = getattr(value, "dtype", None)
+        if getattr(dtype, "kind", "") in ("M", "m") and isinstance(held, int):
             # numpy gives a datetime64 / timedelta64 finer than microseconds
             # (pandas' datetime64[ns]) as a bare count of its units, which
             # would be written as a number. A datetime64 names no zone either.
@@ -129,8 +130,33 @@ def plain(value: Any) -> Any:
                     "zone, e.g. pandas.Timestamp(value).tz_localize('America/New_York') "
                     "for a time read in that zone.")
             raise invalid(f"A numpy {value.dtype} cannot be written to the database.")
+        if getattr(dtype, "kind", "") == "f" and getattr(dtype, "itemsize", 8) < 8 \
+                and isinstance(held, float):
+            return _of_its_class(value, held)
         return held
     return value
+
+
+def _of_its_class(value: Any, held: float) -> float:
+    """A float narrower than a double (numpy float32, float16) as the number it was given as.
+
+    HELD is the value as a double, which spells out the binary value:
+    numpy.float32(71.9) is 71.9000015258789 there. What is sent is the
+    shortest decimal that reads back as the same value OF ITS CLASS (71.9),
+    as a double is sent as the shortest decimal that reads back as that
+    double. The class itself judges "reads back", so numpy is not imported.
+    """
+    if not math.isfinite(held):
+        return held
+    kind = type(value)
+    with warnings.catch_warnings():
+        # a decimal rounded up past the class's largest value overflows: not it
+        warnings.simplefilter("ignore", RuntimeWarning)
+        for places in range(17):
+            short = float(format(held, f".{places}e"))
+            if kind(short) == value:
+                return short
+    return held
 
 
 # ---------------------------------------------------------------------------
@@ -149,9 +175,10 @@ def json_encode(value: Any) -> str:
     """JSON text of a Python value, with every number's digits kept.
 
     A float is written as the shortest decimal that reads back as the same
-    double, and a whole one as that whole number (72.0 as 72, as
-    exact_number sends it to a column and as the MATLAB class and the R
-    client write it), a decimal.Decimal with the digits it has, a datetime or date as
+    double (a numpy float32 or float16: as the same value of its own class,
+    71.9 and not 71.9000015258789), and a whole one as that whole number
+    (72.0 as 72, as exact_number sends it to a column and as the MATLAB
+    class and the R client write it), a decimal.Decimal with the digits it has, a datetime or date as
     ISO 8601 text and a uuid as its text. NaN and infinities are refused:
     they are not JSON, and jsonb would reject them. A datetime must name its
     zone and is written with its offset; one without is refused
@@ -197,9 +224,13 @@ def json_encode(value: Any) -> str:
         return "[" + ", ".join(json_encode(v) for v in value) + "]"
     tolist = getattr(value, "tolist", None)      # numpy arrays
     if callable(tolist):
-        if getattr(getattr(value, "dtype", None), "kind", "") in ("M", "m"):
-            # tolist() gives datetime64[ns] as bare numbers; each element
-            # goes through plain(), which refuses what has no zone.
+        dtype = getattr(value, "dtype", None)
+        if getattr(dtype, "kind", "") in ("M", "m") or (
+                getattr(dtype, "kind", "") == "f" and getattr(dtype, "itemsize", 8) < 8):
+            # tolist() gives datetime64[ns] as bare numbers and a float32 as
+            # the double that spells out its binary value; each element goes
+            # through plain(), which refuses what has no zone and takes a
+            # narrower float as the number of its own class.
             return "[" + ", ".join(json_encode(v) for v in value) + "]"
         return json_encode(tolist())
     raise CarasLabDBError(
@@ -521,16 +552,25 @@ def parse_tag(tag: str, *, allow_wildcard: bool = False) -> tuple[str, str]:
         parse_tag("Stage:Raw")        -> ("stage", "raw")
         parse_tag("auditory_cortex")  -> ("tag", "auditory_cortex")
 
-    Mirrors lab.fn_canonical_tag: lower case, surrounding spaces removed, a
-    tag with no colon placed in the reserved 'tag' namespace. Nothing else is
-    rewritten: a namespace that does not match ^[a-z][a-z0-9_]{0,31}$ or a
-    value that does not match ^[a-z0-9][a-z0-9_.-]{0,63}$ raises
-    CarasLabDBError "invalidTag". allow_wildcard=True also accepts the value
-    '*' ("any tag of the namespace"), which only tag filters understand.
+    Mirrors lab.fn_canonical_tag: the ASCII letters A-Z in lower case,
+    surrounding spaces removed, a tag with no colon placed in the reserved
+    'tag' namespace. Nothing else is rewritten, and nothing outside ASCII is
+    folded (lower() would follow a collation: U+212A KELVIN SIGN would
+    become 'k', U+0130 'i' with or without a combining dot): a namespace
+    that does not match ^[a-z][a-z0-9_]{0,31}$ or a value that does not
+    match ^[a-z0-9][a-z0-9_.-]{0,63}$, ASCII only, raises CarasLabDBError
+    "invalidTag". allow_wildcard=True also accepts the value '*' ("any tag
+    of the namespace"), which only tag filters understand.
     """
     if not isinstance(tag, str):
         raise CarasLabDBError("invalidTag", "A tag is required (got <missing>).")
-    text = tag.strip(" ").lower()               # btrim() strips spaces only
+    text = tag.strip(" ").translate(_ASCII_UPPER)   # btrim() strips spaces only
+    if not text.isascii():
+        raise CarasLabDBError(
+            "invalidTag",
+            f"Invalid tag '{tag}': a tag has only the ASCII characters a-z, 0-9, _, . and - "
+            "(and one ':' after its namespace); another letter is never replaced by one "
+            "of them.")
     if ":" in text:
         namespace, value = text.split(":", 1)
     else:

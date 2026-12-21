@@ -579,6 +579,11 @@ CarasLabDB$set("public", "record_event", function(
   if (event_type == "analysis") {
     check_member(detail$status, c("running", "succeeded", "failed"), "detail$status")
   }
+  # A JSON object column given as an empty list() is {}, never [] (which the
+  # database refuses there: "must be a JSON object").
+  for (name in intersect(names(detail), c("parameters", "environment", "hardware_config"))) {
+    detail <- put(detail, name, empty_as_object(detail[[name]]))
+  }
 
   edges <- list()
   for (item in as_records(inputs, "inputs")) {
@@ -607,6 +612,7 @@ CarasLabDB$set("public", "record_event", function(
     row$storage_root_id <- as_integer(row$storage_root_id, "outputs storage_root_id")
     row$relative_path <- as_text(row$relative_path, "outputs relative_path")
     row$checksum <- as_text(row$checksum, "outputs checksum")
+    if ("attributes" %in% names(row)) row <- put(row, "attributes", empty_as_object(row$attributes))
     files[[index]] <- row
   }
 
@@ -615,13 +621,7 @@ CarasLabDB$set("public", "record_event", function(
   record <- set_if(record, "subject_id", as_text(subject_id, "subject_id"))
   record <- set_if(record, "session_id", check_uuid(session_id, "session_id"))
   record <- set_if(record, "notes", as_text(notes, "notes"))
-  if (is_provided(attributes)) {
-    record$attributes <- if (is.list(attributes) && !length(attributes)) {
-      json_text("{}")
-    } else {
-      attributes
-    }
-  }
+  if (is_provided(attributes)) record$attributes <- empty_as_object(attributes)
   record <- set_if(record, "recorded_by", private$by(recorded_by, "recorded_by"))
   record <- set_if(record, "recorded_at", as_time(recorded_at, "recorded_at"))
   # An empty list is {} here, as everywhere a jsonb object is expected.

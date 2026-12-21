@@ -37,8 +37,10 @@ file_checksum(file_path, algo = "sha256")
 instead of being encoded from a list; the text must parse as JSON.
 
 \code{normalize_tag} gives the canonical spelling of tags, like
-\code{lab.fn_canonical_tag}: lower case, surrounding spaces removed, a tag
-with no colon placed in the reserved \code{tag} namespace. \code{parse_tag}
+\code{lab.fn_canonical_tag}: the ASCII letters A-Z in lower case,
+surrounding spaces removed, a tag with no colon placed in the reserved
+\code{tag} namespace; a tag with a character outside ASCII is refused,
+never rewritten. \code{parse_tag}
 splits one tag into its namespace and value; \code{display_tag} shows a bare
 tag without its \code{tag:} prefix.
 

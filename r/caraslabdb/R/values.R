@@ -80,6 +80,17 @@ put <- function(values, name, value) {
   values
 }
 
+# X where a JSON object is expected inside a record (record_event's detail
+# and outputs): an empty list() is {} there too, as bind_value writes it to a
+# jsonb column. R cannot tell {} from [], and json_encode writes an unnamed
+# list as an array.
+empty_as_object <- function(x) {
+  if (is.list(x) && !length(x) && !inherits(x, c("caraslabdb_json", "POSIXlt"))) {
+    return(json_text("{}"))
+  }
+  x
+}
+
 scalar <- function(x, what) {
   if (length(x) != 1L) invalid(what, " must be one value, not ", length(x), ".")
   x
@@ -691,10 +702,13 @@ array_literal <- function(x) {
 
 #' Split a tag into its namespace and value, after normalizing it
 #'
-#' Mirrors `lab.fn_canonical_tag`: lower case, surrounding spaces removed, a
-#' tag with no colon placed in the reserved `tag` namespace. Nothing else is
-#' rewritten: a namespace that does not match `^[a-z][a-z0-9_]{0,31}$` or a
-#' value that does not match `^[a-z0-9][a-z0-9_.-]{0,63}$` is an error
+#' Mirrors `lab.fn_canonical_tag`: the ASCII letters A-Z in lower case,
+#' surrounding spaces removed, a tag with no colon placed in the reserved
+#' `tag` namespace. Nothing else is rewritten, and nothing outside ASCII is
+#' folded (`tolower()` follows the session's locale, the database's `lower()`
+#' its collation: the Kelvin sign would become `k`): a namespace that does
+#' not match `^[a-z][a-z0-9_]{0,31}$` or a value that does not match
+#' `^[a-z0-9][a-z0-9_.-]{0,63}$`, ASCII only, is an error
 #' (`CarasLabDB_invalidTag`).
 #'
 #' @param tag One tag, e.g. `"Stage:Raw"` or `"auditory_cortex"`.
@@ -706,7 +720,13 @@ parse_tag <- function(tag, allow_wildcard = FALSE) {
   if (!is.character(tag) || length(tag) != 1L || is.na(tag)) {
     caras_stop("invalidTag", "A tag is required (got <missing>).")
   }
-  text <- tolower(trimws(tag, whitespace = " "))       # btrim() strips spaces only
+  text <- chartr("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz",
+                 trimws(enc2utf8(tag), whitespace = " "))   # btrim() strips spaces only
+  if (!isTRUE(all(utf8ToInt(text) <= 126L))) {
+    caras_stop("invalidTag", "Invalid tag '", tag, "': a tag has only the ASCII characters ",
+               "a-z, 0-9, _, . and - (and one ':' after its namespace); another letter is ",
+               "never replaced by one of them.")
+  }
   colon <- regexpr(":", text, fixed = TRUE)
   if (colon > 0L) {
     namespace <- substring(text, 1L, colon - 1L)
@@ -857,6 +877,24 @@ file_checksum <- function(file_path, algo = "sha256") {
     caras_stop("fileNotFound", "No file at ", paste(format(file_path), collapse = ", "), ".")
   }
   digest::digest(file_path, algo = algo, file = TRUE, serialize = FALSE)
+}
+
+# The size and SHA-256 of FILE, for a file registered from its path. The
+# checksum is of the bytes read, so they must be the size registered: a file
+# that has another size once it is read (one still being written) is refused
+# (CarasLabDB_fileReadIncomplete), as the MATLAB class and the Python client
+# refuse it. HASH is file_checksum; a test gives another.
+measured_file <- function(file, hash = file_checksum) {
+  size_bytes <- file.size(file)
+  checksum <- hash(file, algo = "sha256")
+  after <- file.size(file)
+  if (is.na(size_bytes) || is.na(after) || after != size_bytes) {
+    caras_stop("fileReadIncomplete", file, " changed while it was read: it had ",
+               format(size_bytes, scientific = FALSE), " bytes when the reading began and has ",
+               if (is.na(after)) "none" else format(after, scientific = FALSE),
+               " now. Nothing was written.")
+  }
+  list(size_bytes = size_bytes, checksum = checksum)
 }
 
 # An absolute path without following symbolic links (as the Python client

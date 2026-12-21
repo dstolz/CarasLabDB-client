@@ -67,6 +67,30 @@ classdef Api
     %     17   CarasLabDB.ClientVersion: the code version of this client,
     %          two digits of the year and a capital letter ("27A", then
     %          "27B", ...; text, so one is later than another by its text).
+    %     18   What a record may say, and what a send does with it:
+    %          - a file or folder name that ends in a period or a space is
+    %            not taken (Roots.pathProblem, as the database's path
+    %            CHECKs: Windows drops both); a record naming one is held;
+    %          - a tag folds only the letters A-Z, and one with a character
+    %            outside ASCII is refused, never rewritten (labclient.Tags,
+    %            CarasLabDB.normalizeTag / parseTag: lab.fn_canonical_tag);
+    %          - an item made without ArtifactId= can be sent in a files
+    %            record and in a record that is a copy: its file gets the
+    %            database's id, and sent again it is found by its place and
+    %            bytes (FakeBackend, as the database, refuses "" for an id);
+    %          - a statement the database refused fails with its reason,
+    %            whatever word of an outage its message echoes from a value;
+    %            only a failure that is not such a refusal is judged by its
+    %            words (Sync.kindOf);
+    %          - a dataset folder whose recording is byte for byte another
+    %            subject's is held, and does not take that session;
+    %          - a number in a record keeps every digit (2/3 is written
+    %            0.6666666666666666, not jsonencode's 0.666666666666667);
+    %            a record without such a number is written as before, with
+    %            the digest it had;
+    %          - CarasLabDB.sqlLiteral writes a single as the shortest
+    %            decimal that reads back as that single (71.9, not
+    %            71.9000015258789).
     %
     %   The version is about what programs call. The format of a record
     %   (labclient.Bundles.Format) and the schema of the database
@@ -77,7 +101,7 @@ classdef Api
     %   See also labclient.Bundles, labclient.Sync, labclient.CarasBackend.
 
     properties (Constant)
-        Version = 17   % see the list above when this changes, and add to it
+        Version = 18   % see the list above when this changes, and add to it
     end
 
     methods (Static)

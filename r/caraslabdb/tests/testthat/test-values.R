@@ -35,6 +35,20 @@ test_that("tags are normalised like lab.fn_canonical_tag", {
   for (tag in bad) expect_caras(normalize_tag(tag), "invalidTag")
 })
 
+test_that("a tag folds only A-Z and takes nothing outside ASCII", {
+  # As lab.fn_canonical_tag: A-Z to lower case and nothing else. A letter whose
+  # lower case is ASCII under some collation or locale (U+0130, U+212A KELVIN
+  # SIGN) is refused, never replaced: "QC:FA\u0130L" must not become "qc:fail".
+  expect_equal(normalize_tag("Stage:Raw"), "stage:raw")
+  expect_equal(parse_tag("QC:FAIL"), list(namespace = "qc", value = "fail"))
+  for (tag in list("QC:FA\u0130L", "topic:\u212aelvin", "\u212aind:x", "caf\u00e9",
+                   "stage:ra\u00a0w", "stage:raw\u00a0", "\u00c9tat:x", "topic:\uff41")) {
+    expect_caras(normalize_tag(tag), "invalidTag")
+    expect_caras(parse_tag(tag, allow_wildcard = TRUE), "invalidTag")
+    expect_caras(tag_tokens(tag), "invalidTag")
+  }
+})
+
 test_that("a wildcard is for filters only", {
   expect_equal(normalize_tag("QC:*", allow_wildcard = TRUE), "qc:*")
   expect_equal(tag_tokens(c("qc:*", NA, "  ", "Pilot")), c("qc:*", "tag:pilot"))
@@ -354,6 +368,33 @@ test_that("file checksums match known hashes", {
                "f4b7b91456afe86788f1af12f913715cdd2dde7b2d64c1a41b7a14f55755fa40")
   expect_caras(file_checksum(file.path(folder, "nope.bin")), "fileNotFound")
   expect_caras(file_checksum(abc, algo = "sha1"), "invalidValue")
+})
+
+test_that("a file that changes while it is read is not measured", {
+  # add_artifact_from_file registers the size of the bytes the checksum is of:
+  # a file that has another size once it is read (one still being written)
+  # is refused, as the MATLAB class and the Python client refuse it.
+  folder <- withr::local_tempdir()
+  path <- file.path(folder, "raw.dat")
+  writeBin(charToRaw("abc"), path)
+  expect_equal(measured_file(path), list(
+    size_bytes = 3, checksum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))
+  grows <- function(file, algo) {
+    checksum <- file_checksum(file, algo = algo)
+    cat("defg", file = file, append = TRUE)
+    checksum
+  }
+  expect_caras(measured_file(path, hash = grows), "fileReadIncomplete")
+  expect_equal(file.size(path), 7)
+  shrinks <- function(file, algo) {
+    checksum <- file_checksum(file, algo = algo)
+    writeBin(charToRaw("ab"), file)
+    checksum
+  }
+  expect_caras(measured_file(path, hash = shrinks), "fileReadIncomplete")
+  empty <- file.path(folder, "empty.dat")
+  file.create(empty)
+  expect_equal(measured_file(empty)$size_bytes, 0)
 })
 
 test_that("a path is taken relative to where the storage root is mounted", {

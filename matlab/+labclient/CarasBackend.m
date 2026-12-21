@@ -223,9 +223,13 @@ classdef CarasBackend < labclient.Backend
 
         function id = addArtifact(obj, a)
             %addArtifact  One file produced by event a.ProducedByEventId, under that event's subject and session.
+            %   a.ArtifactId "" is no id given: the database gives the file
+            %   one, which is returned ("" itself is no uuid, and
+            %   CarasLabDB.addArtifact would refuse it).
             obj.requireOpen();
             E = obj.Db.getEvents(EventId=a.ProducedByEventId, ActiveOnly=false);
-            args = {"ArtifactId", a.ArtifactId, "ProducedByEventId", a.ProducedByEventId, ...
+            args = {"ArtifactId", labclient.CarasBackend.orMissing(a.ArtifactId), ...
+                "ProducedByEventId", a.ProducedByEventId, ...
                 "StorageRootId", a.StorageRootId, "RelativePath", a.RelativePath, "Checksum", a.Checksum, ...
                 "Attributes", CarasLabDB.jsonText(a.AttributesJson)};
             if isfinite(a.SizeBytes); args = [args, {"SizeBytes", a.SizeBytes}]; end

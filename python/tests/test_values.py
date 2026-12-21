@@ -71,6 +71,22 @@ def test_invalid_tags_are_refused(bad):
         normalize_tag(bad)
 
 
+def test_a_tag_folds_only_ascii_letters_and_takes_nothing_outside_ascii():
+    # As lab.fn_canonical_tag: A-Z to lower case and nothing else. A letter
+    # whose lower case is ASCII under some collation (U+0130, U+212A KELVIN
+    # SIGN) is refused, never replaced: "QC:FA\u0130L" must not become "qc:fail".
+    assert normalize_tag("Stage:Raw") == "stage:raw"
+    assert parse_tag("QC:FAIL") == ("qc", "fail")
+    for bad in ["QC:FA\u0130L", "topic:\u212aelvin", "\u212aind:x", "caf\u00e9", "stage:ra\u00a0w",
+                "stage:raw\u00a0", "\u00c9tat:x", "topic:\uff41"]:
+        with raises("invalidTag"):
+            normalize_tag(bad)
+        with raises("invalidTag"):
+            parse_tag(bad, allow_wildcard=True)
+        with raises("invalidTag"):
+            V.tag_tokens([bad])
+
+
 def test_wildcard_only_in_filters():
     assert normalize_tag("QC:*", allow_wildcard=True) == "qc:*"
     assert V.tag_tokens(["qc:*", None, "  ", "Pilot"]) == ["qc:*", "tag:pilot"]
@@ -244,6 +260,40 @@ def test_numpy_and_pandas_scalars_are_taken_as_python_values():
         V.bind(np.timedelta64(5, "ns"))
     assert V.bind(np.datetime64("NaT", "ns")) == ("NULL", [])
     assert V.bind(np.datetime64("2026-07-02")) == ("%s", [datetime.date(2026, 7, 2)])
+
+
+def test_a_narrower_float_is_sent_as_the_number_of_its_own_class():
+    # numpy.float32(71.9) is 71.9000015258789 as a double. What is sent is the
+    # shortest decimal that reads back as the same float32, as a double is
+    # sent as the shortest decimal that reads back as that double.
+    np = pytest.importorskip("numpy")
+    assert V.bind(np.float32(71.9)) == ("%s", [decimal.Decimal("71.9")])
+    assert V.bind(np.float16(0.1)) == ("%s", [decimal.Decimal("0.1")])
+    assert V.bind(np.float32(72)) == ("%s", [72])
+    assert V.bind(np.float32(-0.5)) == ("%s", [decimal.Decimal("-0.5")])
+    assert V.bind(np.float64(71.9)) == ("%s", [decimal.Decimal("71.9")])
+    assert V.bind(np.float32("nan")) == ("NULL", [])
+    with raises("nonFiniteValue"):
+        V.bind(np.float32("inf"))
+    assert V.json_encode({"w": np.float32(71.9), "a": np.array([0.1, 2.5, 3], dtype=np.float32),
+                          "m": np.array([[0.1], [0.2]], dtype=np.float32)}) \
+        == '{"w": 71.9, "a": [0.1, 2.5, 3], "m": [[0.1], [0.2]]}'
+    with raises("invalidJson"):
+        V.json_encode([np.float32("nan")])
+    # Whatever the value, the decimal sent reads back as the same float32 and
+    # no shorter one does.
+    values = [np.float32(1) / np.float32(3), np.float32(16777216), np.float32(1e-38),
+              np.finfo(np.float32).max, np.finfo(np.float32).tiny, np.float32(1e-45),
+              np.float32(0.1) + np.float32(0.2), np.float32(123456.79), np.float32(-9.999999e-5)]
+    values += [np.float32(x) for x in np.random.default_rng(7).standard_normal(2000) * 1e3]
+    for value in values:
+        sent = V.bind(value)[1][0]
+        assert np.float32(float(sent)) == value, (value, sent)
+        digits = decimal.Decimal(sent).normalize().as_tuple().digits
+        assert len(digits) <= 9, (value, sent)
+        if len(digits) > 1:
+            shorter = float(format(float(value), f".{len(digits) - 2}e"))
+            assert np.float32(shorter) != value, (value, sent)
 
 
 def test_a_trailing_newline_does_not_pass_validation():

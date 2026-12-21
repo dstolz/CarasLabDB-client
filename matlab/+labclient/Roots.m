@@ -155,26 +155,53 @@ classdef Roots
             %   the database judges it: after a backslash is read as "/" and
             %   the white space at either end is removed, as
             %   lab.fn_normalized_path does. WHY names the characters; the
-            %   file is to be renamed. Nothing else about REL is judged here.
+            %   file is to be renamed.
+            %
+            %   Nor does it take a file or folder name that ends in a period
+            %   or a space ("REV-1." or "run 2 " as a folder): Windows drops
+            %   both, so "REV-1." and "REV-1" are one folder there and would
+            %   be two paths here. That is judged on the path as the
+            %   database writes it (lab.fn_normalized_path: "//" made one,
+            %   "." segments and a trailing "/" removed), as its CHECKs
+            %   judge it ([. ](/|$)); WHY names those names, to be renamed.
+            %   Nothing else about REL is judged here.
             arguments
                 rel (1,1) string
             end
             why = "";
             if ismissing(rel); return; end
-            c = char(regexprep(replace(rel, "\", "/"), '^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$', ''));
+            p = regexprep(replace(rel, "\", "/"), '^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$', '');
+            c = char(p);
             bad = unique(c(c < 32 | c > 126 | ismember(c, '<>:"|?*')), "stable");
-            if isempty(bad); return; end
-            shown = strings(1, numel(bad));
-            for k = 1:numel(bad)
-                if bad(k) < 32 || bad(k) > 126
-                    shown(k) = sprintf("U+%04X", double(bad(k)));
-                else
-                    shown(k) = string(bad(k));
+            if ~isempty(bad)
+                shown = strings(1, numel(bad));
+                for k = 1:numel(bad)
+                    if bad(k) < 32 || bad(k) > 126
+                        shown(k) = sprintf("U+%04X", double(bad(k)));
+                    else
+                        shown(k) = string(bad(k));
+                    end
                 end
+                why = "its path " + rel + " holds " + strjoin(shown, " ") + ": the database " + ...
+                    "takes only printable ASCII without < > : "" | ? * in a file or folder name " + ...
+                    "(rename the file)";
             end
-            why = "its path " + rel + " holds " + strjoin(shown, " ") + ": the database " + ...
-                "takes only printable ASCII without < > : "" | ? * in a file or folder name " + ...
-                "(rename the file)";
+            % the names as the database writes the path, step for step
+            p = regexprep(p, '/{2,}', '/');
+            p = regexprep(p, '^(\./)+', '');
+            p = regexprep(p, '/\.(?=/|$)', '');
+            p = regexprep(p, '/$', '');
+            names = split(p, "/");
+            ends = unique(reshape(names(endsWith(names, [".", " "])), 1, []), "stable");
+            if isempty(ends); return; end
+            said = "its path " + rel + " has a file or folder name that ends in a period or a space (" + ...
+                strjoin("""" + ends + """", ", ") + "): Windows drops both, so the database " + ...
+                "does not take such a name (rename it)";
+            if why == ""
+                why = said;
+            else
+                why = why + "; " + said;
+            end
         end
     end
 

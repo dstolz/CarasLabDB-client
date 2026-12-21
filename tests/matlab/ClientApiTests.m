@@ -61,6 +61,31 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             tc.verifyFalse(CarasLabDB.jsonText('[1, 2]').isObject());
         end
 
+        function aSingleIsWrittenAsTheNumberOfItsOwnClass(tc)
+            % single(71.9) is 71.9000015258789 as a double. What is written is the shortest decimal
+            % that reads back as the same single, as a double is written as the shortest decimal
+            % that reads back as that double.
+            tc.verifyEqual(CarasLabDB.sqlLiteral(single(71.9)), "71.9");
+            tc.verifyEqual(CarasLabDB.sqlLiteral(single(0.1)), "0.1");
+            tc.verifyEqual(CarasLabDB.sqlLiteral(single(-4.2)), "-4.2");
+            tc.verifyEqual(CarasLabDB.sqlLiteral(single(1) / single(3)), "0.33333334");
+            tc.verifyEqual(CarasLabDB.sqlLiteral(single(0.1) + single(0.2)), "0.3");
+            tc.verifyEqual(CarasLabDB.sqlLiteral(single(123456.79)), "123456.79");
+            tc.verifyEqual(CarasLabDB.sqlLiteral(single(72)), "72", "a whole one as that whole number");
+            tc.verifyEqual(CarasLabDB.sqlLiteral(single(16777216)), "16777216");
+            tc.verifyEqual(CarasLabDB.sqlLiteral(single(NaN)), "NULL");
+            tc.verifyError(@() CarasLabDB.sqlLiteral(single(Inf)), "CarasLabDB:nonFiniteValue");
+            for x = single([1e-7, 3.4028235e38, 1.17549435e-38, 1e20, pi, 2.5e-3, 65504.5])
+                txt = CarasLabDB.sqlLiteral(x);
+                tc.verifyEqual(single(str2double(txt)), x, "reads back as the same single: " + txt);
+                tc.verifyLessThanOrEqual(strlength(regexprep(extractBefore(txt + "e", "e"), '[^0-9]', '')), 9, txt);
+            end
+            % a double is written as before
+            tc.verifyEqual(CarasLabDB.sqlLiteral(71.9), "71.9");
+            tc.verifyEqual(CarasLabDB.sqlLiteral(double(single(71.9))), "71.9000015258789");
+            tc.verifyEqual(CarasLabDB.sqlLiteral(0.1 + 0.2), "0.30000000000000004");
+        end
+
         function withMemberEditsOnlyTheText(tc)
             j = CarasLabDB.jsonText('{"fs": 30000.0}');
             tc.verifyEqual(j.withMember("client_digest", "ab").Text, ...

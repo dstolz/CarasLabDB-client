@@ -18,7 +18,7 @@ classdef Tags
     %   The filter is the string grammar of the dashboards and the GUI:
     %   tokens separated by spaces that must ALL hold; a leading "-" negates a
     %   token; "ns:*" means any tag of namespace ns; a bare word is a bare tag
-    %   (tag:<word>); case does not matter. F is a struct with All and None
+    %   (tag:<word>); the case of the letters A-Z does not matter. F is a struct with All and None
     %   (canonical tokens, string rows). A token that is not a tag is left out
     %   of F and named in PROBLEMS (one sentence each); an empty filter
     %   matches every row.
@@ -42,8 +42,11 @@ classdef Tags
     methods (Static)
         function [tag, ok] = canonical(text)
             %canonical  TEXT as the database stores a tag ("" and false when it is not one).
-            %   Lower case, the ends trimmed, "tag:" put before a bare tag;
-            %   nothing else is repaired. TEXT may be an array: TAG and OK
+            %   The ASCII letters A-Z in lower case, the ends trimmed,
+            %   "tag:" put before a bare tag; nothing else is repaired, and
+            %   a tag with a character outside ASCII is not one (the
+            %   database folds no such letter and refuses it:
+            %   lab.fn_canonical_tag). TEXT may be an array: TAG and OK
             %   have its size.
             text = string(text);
             tag = strings(size(text));
@@ -51,7 +54,7 @@ classdef Tags
             for k = 1:numel(text)
                 t = text(k);
                 if ismissing(t); continue; end
-                t = lower(strtrim(t));
+                t = labclient.Tags.fold(strtrim(t));
                 if t == ""; continue; end
                 if ~contains(t, ":"); t = labclient.Tags.BareNamespace + ":" + t; end
                 [ns, value] = labclient.Tags.parts(t);
@@ -148,7 +151,7 @@ classdef Tags
     methods (Static, Access = private)
         function tag = token(body)
             %token  One filter token as a canonical tag or "ns:*" ("" when it is neither).
-            body = lower(strtrim(string(body)));
+            body = labclient.Tags.fold(strtrim(string(body)));
             tag = "";
             if endsWith(body, ":*")
                 ns = extractBefore(body, strlength(body) - 1);
@@ -159,6 +162,22 @@ classdef Tags
             end
             [c, ok] = labclient.Tags.canonical(body);
             if ok; tag = c; end
+        end
+
+        function t = fold(t)
+            %fold  T with the ASCII letters A-Z in lower case, as lab.fn_canonical_tag folds a tag ("" when T is not ASCII).
+            %   Never lower(): it folds letters outside ASCII too (U+212A
+            %   KELVIN SIGN to "k"), and such a tag would be taken for one the
+            %   database refuses.
+            if ismissing(t); t = ""; return; end
+            c = char(t);
+            isUpper = c >= 'A' & c <= 'Z';
+            c(isUpper) = char(c(isUpper) + 32);
+            if any(c > 126)
+                t = "";
+            else
+                t = string(c);
+            end
         end
 
         function tags = held(tags)

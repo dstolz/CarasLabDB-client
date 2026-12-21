@@ -88,8 +88,10 @@ CarasLabDB$set("public", "add_artifact", function(
 # root storage_root_id is mounted on THIS computer ("Z:\\data" on one
 # machine, "/mnt/data" on another), so the stored path resolves on every
 # machine; a file that is not under it raises CarasLabDB_fileNotUnderRoot.
-# Nothing is written if any step fails, and the file is only read. format
-# defaults to the file's extension, lower case.
+# Nothing is written if any step fails, and the file is only read. A file
+# that has another size once it is read (one still being written) raises
+# CarasLabDB_fileReadIncomplete: the size registered is the size of the bytes
+# the checksum is of. format defaults to the file's extension, lower case.
 #
 # Returns a list: artifact_id, checksum, checksum_algo ("sha256"),
 # size_bytes and relative_path as registered.
@@ -101,12 +103,13 @@ CarasLabDB$set("public", "add_artifact_from_file", function(
     file_path, produced_by_event_id, storage_root_id, root_path, artifact_id = NULL,
     role = NULL, format = NULL, session_id = NULL, subject_id = NULL, attributes = NULL) {
   place <- relative_to_root(file_path, root_path)
-  size_bytes <- file.size(place$file)
   if (!is_provided(format)) {
     extension <- tools::file_ext(place$file)
     format <- if (nzchar(extension)) tolower(extension) else NULL
   }
-  checksum <- file_checksum(place$file, algo = "sha256")
+  measured <- measured_file(place$file)
+  size_bytes <- measured$size_bytes
+  checksum <- measured$checksum
   new_id <- self$add_artifact(
     produced_by_event_id = produced_by_event_id, artifact_id = artifact_id,
     storage_root_id = storage_root_id, relative_path = place$relative, checksum = checksum,

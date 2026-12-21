@@ -119,8 +119,11 @@ class Artifacts:
         computer ("Z:\\data" on one machine, "/mnt/data" on another), so the
         stored path resolves on every machine; a file that is not under it
         raises "fileNotUnderRoot". Nothing is written if any step fails,
-        and the file is only read. format defaults to the file's extension,
-        lower case.
+        and the file is only read. A file whose size is not the number of
+        bytes hashed, or that has another size once it is read (one still
+        being written), raises "fileReadIncomplete": the size registered
+        is the size of the bytes the checksum is of. format defaults to the
+        file's extension, lower case.
 
         Returns a dict: artifact_id, checksum, checksum_algo ("sha256"),
         size_bytes and relative_path as registered.
@@ -134,7 +137,28 @@ class Artifacts:
         if not V.is_provided(format):
             extension = os.path.splitext(file_abs)[1]
             format = extension[1:].lower() if len(extension) > 1 else None
-        checksum = V.file_checksum(file_abs, algo="sha256", progress=progress)
+        hashed = 0
+
+        def count(read: int) -> None:
+            nonlocal hashed
+            hashed = read
+            if progress is not None:
+                progress(read)
+
+        checksum = V.file_checksum(file_abs, algo="sha256", progress=count)
+        # The checksum is of the bytes read; they must be the size registered,
+        # not the size the file had a moment before (as the MATLAB class holds
+        # it: CarasLabDB:fileReadIncomplete).
+        try:
+            size_after = os.path.getsize(file_abs)
+        except OSError:
+            size_after = -1
+        if hashed != size_bytes or size_after != size_bytes:
+            raise CarasLabDBError(
+                "fileReadIncomplete",
+                f"{file_abs} changed while it was read: it had {size_bytes} bytes when the "
+                f"reading began, {hashed} were read and it has "
+                f"{'none' if size_after < 0 else size_after} now. Nothing was written.")
         new_id = self.add_artifact(
             produced_by_event_id=produced_by_event_id, artifact_id=artifact_id,
             storage_root_id=storage_root_id, relative_path=relative_path, checksum=checksum,

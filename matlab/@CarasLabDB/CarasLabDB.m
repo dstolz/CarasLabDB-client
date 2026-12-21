@@ -3471,6 +3471,22 @@ classdef CarasLabDB < handle
             %   parses back to the same double; 15 significant digits are
             %   enough for any value typed by hand, and the loop falls through
             %   to 17 only for doubles that need it (e.g. 0.1 + 0.2).
+            %
+            %   A single is judged as a single: single(71.9) is
+            %   71.9000015258789 as a double, and the text that reads back
+            %   as the same single is 71.9 (6 to 9 significant digits; 9
+            %   always do). Compared as doubles every text of 15 digits
+            %   would pass, since MATLAB compares a double with a single in
+            %   single precision.
+            if isa(v, "single")
+                for fmt = ["%.6g", "%.7g", "%.8g", "%.9g"]
+                    s = string(sprintf(fmt, v));
+                    if single(str2double(s)) == v
+                        return
+                    end
+                end
+                return
+            end
             for fmt = ["%.15g", "%.16g", "%.17g"]
                 s = string(sprintf(fmt, v));
                 if str2double(s) == v
@@ -3672,9 +3688,12 @@ classdef CarasLabDB < handle
             %   t = CarasLabDB.normalizeTag("Auditory_Cortex")  % -> "tag:auditory_cortex"
             %   t = CarasLabDB.normalizeTag("qc:*", AllowWildcard=true)   % filters only
             %
-            %   Mirrors lab.fn_canonical_tag: lower case, surrounding spaces
-            %   removed, and a tag with no colon placed in the reserved 'tag'
-            %   namespace. Nothing else is rewritten: a tag whose namespace
+            %   Mirrors lab.fn_canonical_tag: the ASCII letters A-Z in lower
+            %   case, surrounding spaces removed, and a tag with no colon
+            %   placed in the reserved 'tag' namespace. Nothing else is
+            %   rewritten, and nothing outside ASCII is folded (lower() would
+            %   follow a collation: U+212A KELVIN SIGN would become 'k'): a
+            %   tag with a character outside ASCII, or whose namespace
             %   does not match ^[a-z][a-z0-9_]{0,31}$ or whose value does not
             %   match ^[a-z0-9][a-z0-9_.-]{0,63}$ raises CarasLabDB:invalidTag
             %   here, before the database would reject it less helpfully.
@@ -3704,8 +3723,19 @@ classdef CarasLabDB < handle
             if ismissing(tag)
                 error("CarasLabDB:invalidTag", "A tag is required (got <missing>).");
             end
-            % lab.fn_canonical_tag uses btrim(), which strips spaces only.
-            t = lower(strip(tag, "both", " "));
+            % lab.fn_canonical_tag uses btrim(), which strips spaces only, and
+            % folds the letters A-Z only: never lower(), which follows a
+            % collation there and Unicode here.
+            c = char(strip(tag, "both", " "));
+            isUpper = c >= 'A' & c <= 'Z';
+            c(isUpper) = char(c(isUpper) + 32);
+            if any(c > 126)
+                error("CarasLabDB:invalidTag", ...
+                    "Invalid tag '%s': a tag has only the ASCII characters a-z, 0-9, _, . " + ...
+                    "and - (and one ':' after its namespace); another letter is never " + ...
+                    "replaced by one of them.", tag);
+            end
+            t = string(c);
             k = strfind(t, ":");
             if isempty(k)
                 namespace = "tag";

@@ -6,6 +6,12 @@ classdef FakeBackend < labclient.Backend
     %   Artifacts, Subjects, Projects, Species, Persons); Calls records every
     %   method called, in order.
     %
+    %   An artifact id is a uuid or nothing: addArtifact gives a file with
+    %   no id ("") a new one, as the database does, and artifacts refuses ""
+    %   as an id to look for, as the database does (so a sender that passes
+    %   the "" of an item made without ArtifactId= fails here as it would
+    %   there).
+    %
     %   recordEvent keeps CarasLabDB's rules: the same id and digest again is
     %   "existing" (nothing written), the same id with another digest is
     %   CarasLabDB:idConflict, a session or subject that is not there is
@@ -185,6 +191,11 @@ classdef FakeBackend < labclient.Backend
         function T = artifacts(obj, filters)
             %artifacts  As lab.artifact_active; ActiveOnly=false as lab.artifact_version; PresentOnly=true as lab.artifact_present.
             obj.requireOpen("artifacts");
+            if isfield(filters, "ArtifactId") && isstring(filters.ArtifactId) && isscalar(filters.ArtifactId) ...
+                    && ~ismissing(filters.ArtifactId) && strlength(filters.ArtifactId) == 0
+                % as the database: '' is compared with a uuid column, and is not one
+                error("labclient:Refused", "invalid input syntax for type uuid: """" (fake)");
+            end
             T = labclient.FakeBackend.filterRows(obj.Artifacts, filters);
             sup = strings(height(T), 1);
             for k = 1:height(T)
@@ -582,11 +593,16 @@ classdef FakeBackend < labclient.Backend
 
         function id = addArtifact(obj, a)
             %addArtifact  As CarasLabDB.addArtifact: the event must be there; one active row per file (root, path, checksum).
+            %   a.ArtifactId "" is no id given: the file gets a new one, as
+            %   the database gives it, and that id is returned.
             obj.requireOpen("addArtifact");
             obj.maybeFail("addArtifact", false);
             k = find(string({obj.Events.event_id}) == a.ProducedByEventId, 1);
             if isempty(k)
                 error("labclient:Refused", "event %s does not exist (fake foreign key)", a.ProducedByEventId);
+            end
+            if ismissing(string(a.ArtifactId)) || string(a.ArtifactId) == ""
+                a.ArtifactId = labclient.Bundles.newId();
             end
             if any(obj.Artifacts.artifact_id == a.ArtifactId)
                 error("labclient:Refused", "duplicate key value violates unique constraint artifact_pkey (fake)");
@@ -789,7 +805,7 @@ classdef FakeBackend < labclient.Backend
         end
 
         function refusePath(p, constraint)
-            %refusePath  Refuse P as lab's path CHECKs refuse a name outside printable ASCII or with < > : " | ? *.
+            %refusePath  Refuse P as lab's path CHECKs refuse a name outside printable ASCII, with < > : " | ? *, or ending in a period or a space.
             if labclient.Roots.pathProblem(string(p)) ~= ""
                 error("labclient:Refused", "new row violates check constraint %s: %s (fake)", ...
                     constraint, string(p));
