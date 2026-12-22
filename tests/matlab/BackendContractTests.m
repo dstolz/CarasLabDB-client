@@ -465,23 +465,34 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
 
         function aBehaviorRecordOfARecordingsFileIsAnEventOfItsOwn(tc, Kind)
             % the database takes both events, and keeps one row for the one file
+            % (a recording is a dataset's: the database refuses one without a session)
             tc.start(Kind);
-            f = tc.file("both.mat", 1);
+            labclient.Sync.registerTool("contract", struct( ...
+                "readSession", @(folder, name) struct("session_id", "", "subject_id", "", "recording_event_id", ""), ...
+                "copyOfSession", @(folder, name, sessionId, kind, eventId) [], ...
+                "assignSubject", @(folder, name, subjectId) []));
+            name = "both-" + tc.Key;
+            f = tc.file(name + "/both.mat", 1);
             none = labclient.Bundles.noItems();
             a0 = labclient.Bundles.newId();
-            r = tc.eventOf("recording", struct("acquisition_system_code", "intan_rhx", "duration_s", 12.5), ...
-                tc.item("both.mat", f, a0), none);
+            ds = struct("name", name, "folder", string(fileparts(f)), "session_id", labclient.Bundles.newId(), ...
+                "subject_folder_id", tc.Subject, "recording_start", "");
+            it = labclient.Bundles.item(f, Role="raw", Kind="raw", ArtifactId=a0, Sha256=labclient.fileSha256(f), ...
+                Root=tc.Root, Rel=tc.rel(name + "/both.mat"));
+            r = labclient.Bundles.seal(labclient.Bundles.event(Tool="contract", EventId=labclient.Bundles.newId(), ...
+                EventType="recording", OccurredAt=labclient.Bundles.now(), ...
+                Detail=struct("acquisition_system_code", "intan_rhx", "duration_s", 12.5), Dataset=ds, Outputs=it));
             tc.send(r);
             tc.assertEqual(labclient.Outbox.stateOf(r.bundle_id), "done", tc.said(r.bundle_id));
             b = tc.eventOf("behavior", struct("task", "detect", "trials_completed", 37), ...
-                tc.item("both.mat", f, labclient.Bundles.newId()), none);
+                tc.item(name + "/both.mat", f, labclient.Bundles.newId()), none);
             tc.send(b);
             tc.assertEqual(labclient.Outbox.stateOf(b.bundle_id), "done", tc.said(b.bundle_id));
             E = tc.Be.eventRows(struct("EventId", b.bundle_id));
             tc.assertEqual(height(E), 1, "an event of its own: " + tc.said(b.bundle_id));
             tc.verifyEqual(string(E.event_type(1)), "behavior");
             tc.verifyEqual(tc.trialsOf(b.bundle_id), 37, "with its detail");
-            tc.verifyEqual(tc.presentAt("both.mat"), a0, "the file's one row");
+            tc.verifyEqual(tc.presentAt(name + "/both.mat"), a0, "the file's one row");
         end
 
         function sessionsWithEmptyFilesAreEventsOfTheirOwn(tc, Kind)

@@ -412,6 +412,11 @@ classdef FakeBackend < labclient.Backend
             if strlength(req.SessionId) > 0 && ~any(obj.Sessions.session_id == req.SessionId)
                 error("labclient:Refused", "session %s does not exist (fake foreign key)", req.SessionId);
             end
+            if string(req.EventType) == "recording" && strlength(req.SessionId) == 0
+                % as the database's lab.fn_require_session_for_recording
+                error("labclient:Refused", ...
+                    "recording event %s must reference a session (event.session_id is null) (fake)", req.EventId);
+            end
             subject = req.SubjectId;
             if strlength(req.SessionId) > 0
                 subject = obj.Sessions.subject_id(obj.Sessions.session_id == req.SessionId);

@@ -165,13 +165,15 @@ classdef LabClientTests < matlab.unittest.TestCase
             b = labclient.Bundles.seal(b);
         end
 
-        function b = recording(tc, f, subject) %#ok<INUSL>
-            %recording  A sealed recording record of no dataset, about SUBJECT, with file F as its raw file.
+        function b = recording(tc, f, name, subject)
+            %recording  A sealed recording record of dataset NAME of SUBJECT, with file F as its raw file.
+            %   A recording is a dataset's: the database refuses one without a
+            %   session. The dataset's tool must be registered (registerTool).
             it = labclient.Bundles.item(f, Role="raw", Kind="raw", ArtifactId=labclient.Bundles.newId(), ...
                 Sha256=labclient.fileSha256(f), Root="nas", Rel=string(strrep(extractAfter(f, strlength(tc.Top) + 1), "\", "/")));
-            b = labclient.Bundles.seal(labclient.Bundles.event(Tool=LabClientTests.Tool, EventId=labclient.Bundles.newId(), ...
+            b = labclient.Bundles.seal(labclient.Bundles.event(Tool=LabClientTests.DatasetTool, EventId=labclient.Bundles.newId(), ...
                 EventType="recording", OccurredAt=labclient.Bundles.now(), ...
-                Detail=struct("modality", "ephys", "n_channels", 64), Outputs=it, SubjectId=subject));
+                Detail=struct("modality", "ephys", "n_channels", 64), Dataset=tc.datasetBlock(name, subject), Outputs=it));
         end
 
         function b = lateInput(tc, ev, rel)
@@ -1433,8 +1435,9 @@ classdef LabClientTests < matlab.unittest.TestCase
             f = tc.file("rig/hw.dat", 1:30);
             it = labclient.Bundles.item(f, Role="raw", Kind="raw", ArtifactId=labclient.Bundles.newId(), ...
                 Sha256=labclient.fileSha256(f), Root="nas", Rel="rig/hw.dat");
-            b = labclient.Bundles.seal(labclient.Bundles.event(Tool=LabClientTests.Tool, EventId=labclient.Bundles.newId(), EventType="recording", ...
-                OccurredAt=labclient.Bundles.now(), SubjectId="SUBJ-1", Outputs=it, ...
+            tc.registerTool(LabClientTests.DatasetTool);   % a recording is a dataset's: it has a session
+            b = labclient.Bundles.seal(labclient.Bundles.event(Tool=LabClientTests.DatasetTool, EventId=labclient.Bundles.newId(), EventType="recording", ...
+                OccurredAt=labclient.Bundles.now(), Dataset=tc.datasetBlock("hw", "SUBJ-1"), Outputs=it, ...
                 Detail=struct("acquisition_system_code", "intan_rhx", "hardware_config", hw)));
             tc.verifyFalse(isfield(b.record.event.detail, "hardware_config"));
             tc.assertTrue(isfield(b.record.event.detail, "hardware_config_json"), "kept as its JSON text");
@@ -2033,8 +2036,9 @@ classdef LabClientTests < matlab.unittest.TestCase
         function aBehaviorRecordOfARecordingsFileIsAnEventOfItsOwn(tc)
             % one file that a recording and a behavior session both name: the behavior record is no
             % copy of the recording, and its detail reaches the database
+            tc.registerTool(LabClientTests.DatasetTool);
             f = tc.file("rig/both.mat", 1:88);
-            r = tc.recording(f, "SUBJ-1");
+            r = tc.recording(f, "both", "SUBJ-1");
             b = tc.record(f, Subject="SUBJ-1", Notes="worked well");
             labclient.Outbox.put(r);
             labclient.Outbox.put(b);

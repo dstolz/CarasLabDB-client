@@ -406,7 +406,8 @@ Rules a change must keep:
   `useLabClient(n)` is how a program asks; it never puts a second copy on the
   path and never throws.
 - **Records of no dataset** (`Bundles.event(..., SubjectId=)`): sent for that
-  subject, no session; an unknown subject holds the record
+  subject, no session (so never a recording, which the database refuses
+  without a session, and `FakeBackend` as it does); an unknown subject holds the record
   (`NeedsSubject`), and `Sync.subjectHolds`/`release` and the subject dialog
   re-target it (rewrite `record.subject_id`, re-seal). The format is
   `caraslabdb-bundle/2`, held byte for byte by a golden bundle in
