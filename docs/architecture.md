@@ -213,8 +213,8 @@ lab.fn_record_artifact_copy(p_record jsonb) RETURNS jsonb
   (`fileRecordedGone`); `CLB09` "no detail row for event "
   (`detailNotFound`).
 
-The Python client and the MATLAB class call them; the R client still writes
-the same rows with statements of its own, and moves to them next.
+The three clients call them: none writes these rows with statements of its
+own.
 
 The other writes of a client (a session, a subject, a storage root, a later
 input edge, a later file, a disposition) are single statements or existing
