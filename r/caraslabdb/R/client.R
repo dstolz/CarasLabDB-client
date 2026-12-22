@@ -649,8 +649,11 @@ CarasLabDB <- R6::R6Class(
       private$check_tag_filter(kind, unlist(groups))
       kind_placeholder <- bound$text(kind)
       arrays <- vapply(groups, function(g) private$text_array(g, bound), character(1))
-      paste0(pk, "::text IN (SELECT entity_id FROM ", private$t("fn_find_by_tags"), "(",
-             kind_placeholder, ", ", paste(arrays, collapse = ", "), ", false))")
+      # The id is compared as it is stored (a uuid; a subject's is text), so
+      # the query can use the index on it.
+      id_cast <- if (same_text(pk, "subject_id")) "" else "::uuid"
+      paste0(pk, " IN (SELECT f.entity_id", id_cast, " FROM ", private$t("fn_find_by_tags"), "(",
+             kind_placeholder, ", ", paste(arrays, collapse = ", "), ", false) f)")
     }
   )
 )

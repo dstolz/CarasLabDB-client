@@ -529,6 +529,9 @@ class Base:
             placeholder, bound = self._text_array(group)
             placeholders.append(placeholder)
             params.extend(bound)
-        clause = (f"{pk}::text IN (SELECT entity_id FROM {self._t('fn_find_by_tags')}"
-                  f"(%s, {', '.join(placeholders)}, false))")
+        # The id is compared as it is stored (a uuid; a subject's is text), so
+        # the query can use the index on it.
+        id_cast = "" if pk == "subject_id" else "::uuid"
+        clause = (f"{pk} IN (SELECT f.entity_id{id_cast} FROM {self._t('fn_find_by_tags')}"
+                  f"(%s, {', '.join(placeholders)}, false) f)")
         return [(clause, params)]

@@ -2775,8 +2775,14 @@ classdef CarasLabDB < handle
                 return
             end
             obj.pCheckTagFilter(kind, allTags, anyTags, noneTags);
-            w = pk + "::text IN (SELECT entity_id FROM " + obj.pT("fn_find_by_tags") + ...
-                "(" + obj.sqlLiteral(kind) + ", " + strjoin(arrs, ", ") + ", false))";
+            % The id is compared as it is stored (a uuid; a subject's is
+            % text), so the query can use the index on it.
+            idCast = "::uuid";
+            if pk == "subject_id"
+                idCast = "";
+            end
+            w = pk + " IN (SELECT f.entity_id" + idCast + " FROM " + obj.pT("fn_find_by_tags") + ...
+                "(" + obj.sqlLiteral(kind) + ", " + strjoin(arrs, ", ") + ", false) f)";
         end
 
         function pCheckTagFilter(obj, kind, allTags, anyTags, noneTags)
