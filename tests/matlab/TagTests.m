@@ -1129,6 +1129,56 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagTests < matlab.unittest.TestCa
     % 7b. Pre-launch schema version 4: construction checks, corrections, filters, edits
     % =====================================================================
     methods (Test, TestTags = {'NoDatabase'})
+        function whatACorrectionTakesOverIsReadAfterItsInsert(tc)
+            % What another computer adds to the old event while the correction
+            % begins is carried only when the old event's edges and files are
+            % read after the new event is inserted, in the same transaction.
+            [old, new, up, file, newFile] = deal( ...
+                "00000000-0000-0000-0000-00000000000a", "00000000-0000-0000-0000-00000000000b", ...
+                "00000000-0000-0000-0000-00000000000c", "00000000-0000-0000-0000-00000000000d", ...
+                "00000000-0000-0000-0000-00000000000e");
+            asText = @(id, keys, values) table(repmat(id, numel(keys), 1), keys, values, ...
+                false(numel(keys), 1), 'VariableNames', {'row_id', 'key', 'value', 'is_null'});
+            t = datetime(2026, 11, 3, 9, 0, 0, "TimeZone", "UTC");
+            for carry = [true false]
+                [db, conn] = TagTests.recordingDb();
+                conn.Results("INSERT INTO lab.event ") = table(new, 'VariableNames', {'event_id'});
+                conn.Results("INSERT INTO lab.artifact ") = table(newFile, 'VariableNames', {'artifact_id'});
+                conn.Results("FROM lab.event_input r ") = asText(up, ...
+                    ["artifact_id"; "event_id"; "recorded_at"; "recorded_login"; "role"], ...
+                    [up; old; "2026-11-02T09:00:00+00:00"; "someone"; "raw"]);
+                conn.Results("FROM lab.artifact_active r ") = asText(file, ...
+                    ["artifact_id"; "produced_by_event_id"; "role"], [file; old; "spikes"]);
+
+                id = db.addAnalysisEvent(OccurredAt=t, Supersedes=old, CarryInputs=carry);
+
+                tc.verifyEqual(id, new);
+                at = @(text) find(contains(conn.Log, text));
+                inserted = [at("INSERT INTO lab.event "), at("INSERT INTO lab.analysis_event ")];
+                tc.assertSize(inserted, [1 2]);
+                edges = at("FROM lab.event_input r ");
+                files = at("FROM lab.artifact_active r ");
+                tc.assertSize(files, [1 1]);
+                tc.verifyGreaterThan(files, max(inserted));
+                tc.verifyTrue(all(conn.LogInTransaction), "a statement outside the transaction");
+                tc.verifyEqual([conn.Commits conn.Rollbacks], [1 0]);
+                sent = conn.Log(at("INSERT INTO lab.artifact "));
+                tc.assertSize(sent, [1 1]);
+                tc.verifySubstring(sent, new);
+                tc.verifySubstring(sent, file);
+                if carry
+                    tc.assertSize(edges, [1 1]);
+                    tc.verifyGreaterThan(edges, max(inserted));
+                    % who recorded an edge, and when, is the database's to say
+                    tc.verifyEqual(conn.Log(at("INSERT INTO lab.event_input ")), ...
+                        "INSERT INTO lab.event_input (artifact_id, role, event_id) VALUES ('" + ...
+                        up + "', 'raw', '" + new + "');");
+                else
+                    tc.verifyEmpty(at("lab.event_input"));
+                end
+            end
+        end
+
         function missingValuesAreSqlNull(tc)
             % An override field holding any "no value" marker is written as NULL.
             for v = {missing, string(missing), NaN, NaT, []}

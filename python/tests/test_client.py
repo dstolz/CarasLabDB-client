@@ -951,6 +951,55 @@ def test_supersedes_on_an_add_method_is_a_correction(world):
     assert db.get_event_inputs(event_id=fresh) == []
 
 
+@pytest.mark.parametrize("carry_inputs", [True, False])
+def test_a_correction_carries_what_was_added_as_it_began(world, monkeypatch, carry_inputs):
+    # Another computer adds an input edge and a file to the old event after
+    # the correction's transaction has begun and just before its new event is
+    # inserted: what is taken over is read after that insert, so neither is
+    # lost.
+    db = world.db
+    recording = world.recording()
+    raw = world.artifact(recording, "raw.dat")
+    late = world.artifact(recording, "late.dat")
+    old = world.analysis()
+    db.add_event_input(event_id=old, artifact_id=raw, role="raw")
+    first = world.artifact(old, "first.npy")
+
+    added, edges = [], []
+    insert_returning, insert = db._insert_returning, db._insert
+
+    def interleaved(table, values, returning):
+        if table == "event" and not added:
+            other = connect()
+            try:
+                other.add_event_input(event_id=old, artifact_id=late, role="late")
+                added.append(other.add_artifact(
+                    produced_by_event_id=old, storage_root_id=world.root,
+                    relative_path=f"{world.subject}/s1/second.npy", checksum=sha(old),
+                    session_id=world.session))
+            finally:
+                other.disconnect()
+        return insert_returning(table, values, returning)
+
+    def noted(table, values, *args, **kwargs):
+        if table == "event_input":
+            edges.append(set(values))
+        return insert(table, values, *args, **kwargs)
+
+    monkeypatch.setattr(db, "_insert_returning", interleaved)
+    monkeypatch.setattr(db, "_insert", noted)
+    new = db.supersede_event(old, notes="corrected", carry_inputs=carry_inputs)
+
+    inputs = db.get_event_inputs(event_id=new)
+    assert dict(zip(inputs.column("artifact_id"), inputs.column("role"))) == (
+        {raw: "raw", late: "late"} if carry_inputs else {})
+    files = db.get_artifacts(produced_by_event_id=new)
+    assert set(files.column("supersedes")) == {first, added[0]}
+    assert db.get_artifacts(produced_by_event_id=old) == []
+    # Who recorded an edge, and when, is the database's to say.
+    assert edges == [{"event_id", "artifact_id", "role"}] * (2 if carry_inputs else 0)
+
+
 def test_supersede_artifact(world):
     db = world.db
     recording = world.recording()

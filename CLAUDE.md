@@ -143,10 +143,15 @@ Key behaviors baked into the class:
   event's `event_input` edges (unless `CarryInputs=false`) and supersedes each
   active artifact it produced with one pointing at the new event — moved to
   the new subject/session when the correction changes them — all in one
-  transaction. `Supersedes=` on an `add*Event` method carries provenance the
-  same way. Any insert that sets `supersedes` also copies the predecessor's
-  current tags onto the successor (`pCarryTags`), skipping retired tags with
-  a warning. The database-stamped `*_login` columns are never carried, and
+  transaction. **The edges and artifacts are read after the new event is
+  inserted**, in that transaction (`pCarryProvenance`; Python
+  `_carried_provenance`, R `carried_provenance`): the insert takes the lock
+  after which the database refuses an edge on the old event, so an edge
+  another computer committed before is carried, never lost. `Supersedes=` on
+  an `add*Event` method carries provenance the same way. Any insert that sets
+  `supersedes` also copies the predecessor's current tags onto the successor
+  (`pCarryTags`), skipping retired tags with a warning. The database-stamped
+  `*_login` columns are never carried (nor an edge's `recorded_at`), and
   variables are not copied by the class (the database's trigger does it).
 - Variables: `setVariable(kind, id, name, value, Units=, Label=,
   Description=, Note=)`, `getVariables(kind, id, History=)` and

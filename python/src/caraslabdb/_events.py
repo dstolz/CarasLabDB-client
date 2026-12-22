@@ -8,7 +8,7 @@ import hashlib
 import math
 import numbers
 import uuid
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
 import psycopg
 
@@ -81,36 +81,49 @@ class Events:
         are copied onto the new rows. A correction can therefore never
         commit an event whose edges, files or tags are only half carried.
         """
+        if V.is_provided(base.get("supersedes")):
+            carry_inputs = V.flag_or(carry_inputs, True)
         with self._transaction():
-            inputs: list[dict] = []
-            artifacts: list[dict] = []
-            old = base.get("supersedes")
-            if V.is_provided(old):
-                if V.flag_or(carry_inputs, True):
-                    inputs = self._rows_as_text("event_input", "r.event_id = %s::uuid", [old],
-                                                "artifact_id")
-                    for edge in inputs:
-                        del edge["event_id"]
-                artifacts = [self._artifact_successor(row) for row in self._rows_as_text(
-                    "artifact_active", "r.produced_by_event_id = %s::uuid", [old],
-                    "artifact_id")]
-            return self._insert_event_rows(base, table, detail, inputs, artifacts)
+            return self._insert_event_rows(base, table, detail, carry_inputs=carry_inputs)
 
-    def _insert_event_rows(self, base: dict, table: str, detail: dict,
-                           inputs: Iterable[dict], artifacts: Iterable[dict]) -> str:
-        """The writes of _insert_event. Run only inside a transaction."""
+    def _carried_provenance(self, old: Any, carry_inputs: bool) -> tuple[list[dict], list[dict]]:
+        """What a correction of event OLD takes over: (edges, artifact successors).
+
+        Insert mappings read as exact text, whose event_id /
+        produced_by_event_id the caller sets. recorded_at and recorded_login
+        of an edge are the database's, and not carried. Run only after the
+        successor is inserted, in the same transaction: from that insert on
+        the database accepts no further edge on OLD, so an edge committed by
+        another computer up to then is in this read. (A file registered as
+        OLD's is not refused: one committed after this read stays with OLD,
+        and lab.fn_check_integrity() reports artifact_producer_superseded.)
+        """
+        inputs: list[dict] = []
+        if carry_inputs:
+            inputs = [{k: v for k, v in row.items()
+                       if k not in ("event_id", "recorded_at", "recorded_login")}
+                      for row in self._rows_as_text(
+                          "event_input", "r.event_id = %s::uuid", [old], "artifact_id")]
+        artifacts = [self._artifact_successor(row) for row in self._rows_as_text(
+            "artifact_active", "r.produced_by_event_id = %s::uuid", [old], "artifact_id")]
+        return inputs, artifacts
+
+    def _insert_event_rows(self, base: dict, table: str, detail: dict, *,
+                           carry_inputs: bool = True) -> str:
+        """The statements of _insert_event. Run only inside a transaction."""
         event_id = self._insert_returning("event", base, "event_id")
         detail = dict(detail)
         detail["event_id"] = event_id
         detail.setdefault("event_type", base["event_type"])
         self._insert(table, detail)
+        old = base.get("supersedes")
+        if not V.is_provided(old):
+            return event_id
+        inputs, artifacts = self._carried_provenance(old, carry_inputs)
         for edge in inputs:
-            edge = dict(edge)
             edge["event_id"] = event_id
             self._insert("event_input", edge)
-        if V.is_provided(base.get("supersedes")):
-            self._carry_tags("event", base["supersedes"], event_id)
-        artifacts = list(artifacts)
+        self._carry_tags("event", old, event_id)
         if not artifacts:
             return event_id
         # The files follow the corrected event. The new event's subject and
@@ -121,7 +134,6 @@ class Events:
         # thus moves its files too.
         stored = self._rows_as_text("event", "r.event_id = %s::uuid", [event_id], "event_id")
         for artifact in artifacts:
-            artifact = dict(artifact)
             artifact["produced_by_event_id"] = event_id
             if stored:
                 for column in ("subject_id", "session_id"):
@@ -549,7 +561,7 @@ class Events:
                 _set(detail, "weight_g", weight)
                 _set(detail, "water_ml", water)
                 _set(detail, "health_status", health)
-                ids[index] = self._insert_event_rows(base, "husbandry_event", detail, [], [])
+                ids[index] = self._insert_event_rows(base, "husbandry_event", detail)
         return ids
 
     def _record_sheet(self, sheet: list, given: list, occurred_at: datetime.datetime) -> None:

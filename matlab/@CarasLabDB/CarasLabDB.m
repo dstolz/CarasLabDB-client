@@ -2398,7 +2398,7 @@ classdef CarasLabDB < handle
             %   When BASE sets supersedes (supersedeEvent, or Supersedes= on an
             %   addXEvent method) the new event is a correction, and it takes
             %   over the superseded event's provenance in the same transaction
-            %   (PCARRYPROVENANCE reads it, PINSERTEVENTROWS writes it):
+            %   (PINSERTEVENTROWS; PCARRYPROVENANCE reads what is taken over):
             %     * its event_input edges are copied to the new event, unless
             %       CarryInputs=false (the caller re-declares them);
             %     * every active artifact it produced is superseded by a row
@@ -2416,13 +2416,8 @@ classdef CarasLabDB < handle
                 detail (1,1) struct
                 opts.CarryInputs (1,1) logical = true
             end
-            inputs = {};
-            artifacts = {};
-            if isfield(base, "supersedes") && obj.pIsProvided(base.supersedes)
-                [inputs, artifacts] = obj.pCarryProvenance(base.supersedes, opts.CarryInputs);
-            end
             eventId = obj.pTransact(@() ...
-                obj.pInsertEventRows(base, detailTable, detail, inputs, artifacts));
+                obj.pInsertEventRows(base, detailTable, detail, opts.CarryInputs));
         end
 
         function [inputs, artifacts] = pCarryProvenance(obj, oldEventId, carryInputs)
@@ -2435,6 +2430,15 @@ classdef CarasLabDB < handle
             %   (PARTIFACTSUCCESSOR; produced_by_event_id, subject_id and
             %   session_id are set on insert). Rows are read as exact text
             %   (PROWSASTEXT), so nothing carried passes through a double.
+            %   recorded_at and recorded_login of an edge are the database's,
+            %   and not carried.
+            %
+            %   Run only inside PTRANSACT, after the successor is inserted:
+            %   from that insert on the database accepts no further edge on
+            %   the old event, so an edge committed by another computer up to
+            %   then is in this read. (A file registered as the old event's is
+            %   not refused: one committed after this read stays with it, and
+            %   lab.fn_check_integrity reports artifact_producer_superseded.)
             arguments
                 obj (1,1) CarasLabDB
                 oldEventId (1,1) string
@@ -2446,7 +2450,8 @@ classdef CarasLabDB < handle
                 inputs = obj.pRowsAsText(obj.pT("event_input"), ...
                     "r.event_id = " + litOld, "artifact_id");
                 for k = 1:numel(inputs)
-                    inputs{k} = rmfield(inputs{k}, "event_id");
+                    inputs{k} = rmfield(inputs{k}, intersect(fieldnames(inputs{k}), ...
+                        {'event_id', 'recorded_at', 'recorded_login'}));
                 end
             end
             artifacts = obj.pRowsAsText(obj.pT("artifact_active"), ...
@@ -2456,24 +2461,26 @@ classdef CarasLabDB < handle
             end
         end
 
-        function eventId = pInsertEventRows(obj, base, detailTable, detail, inputs, artifacts)
-            %PINSERTEVENTROWS The writes of PINSERTEVENT. Run only inside PTRANSACT.
-            %   INPUTS and ARTIFACTS are PCARRYPROVENANCE's outputs (empty for
-            %   an event that corrects nothing).
+        function eventId = pInsertEventRows(obj, base, detailTable, detail, carryInputs)
+            %PINSERTEVENTROWS The statements of PINSERTEVENT. Run only inside PTRANSACT.
+            %   CARRYINPUTS is PINSERTEVENT's CarryInputs, of no effect for an
+            %   event that corrects nothing.
             eventId = obj.pInsertReturning(obj.pT("event"), base, "event_id");
             detail.event_id = eventId;
             if ~isfield(detail, "event_type")
                 detail.event_type = base.event_type;
             end
             obj.pInsert(detailTable, detail);
+            if ~isfield(base, "supersedes") || ~obj.pIsProvided(base.supersedes)
+                return
+            end
+            [inputs, artifacts] = obj.pCarryProvenance(base.supersedes, carryInputs);
             for k = 1:numel(inputs)
                 edge = inputs{k};
                 edge.event_id = eventId;
                 obj.pInsert(obj.pT("event_input"), edge);
             end
-            if isfield(base, "supersedes") && obj.pIsProvided(base.supersedes)
-                obj.pCarryTags("event", base.supersedes, eventId);
-            end
+            obj.pCarryTags("event", base.supersedes, eventId);
             if isempty(artifacts)
                 return
             end
@@ -2515,7 +2522,7 @@ classdef CarasLabDB < handle
             %   Returns the new event ids as a string column, in order.
             ids = strings(numel(bases), 1);
             for k = 1:numel(bases)
-                ids(k) = obj.pInsertEventRows(bases{k}, detailTable, details{k}, {}, {});
+                ids(k) = obj.pInsertEventRows(bases{k}, detailTable, details{k}, true);
             end
         end
 

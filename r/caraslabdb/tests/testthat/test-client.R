@@ -820,6 +820,62 @@ test_that("a correction takes over the event's provenance", {
   expect_equal(nrow(db$get_artifacts(produced_by_event_id = newer)), 1)
 })
 
+test_that("a correction carries what was added to the event as it began", {
+  # Another computer adds an input edge and a file to the old event after the
+  # correction's transaction has begun and just before its new event is
+  # inserted: what is taken over is read after that insert, so neither is
+  # lost.
+  skip_without_db()
+  w <- new_world()
+  db <- w$db
+  other <- connect()
+  recording <- w$recording()
+  raw <- w$artifact(recording, "raw.dat")
+  late <- w$artifact(recording, "late.dat")
+
+  # DB's own insert_returning, with HOOK run once before the next new event.
+  hook <- NULL
+  edges <- list()
+  private <- db$.__enclos_env__$private
+  insert_returning <- private$insert_returning
+  insert <- private$insert
+  for (name in c("insert_returning", "insert")) unlockBinding(name, private)
+  private$insert_returning <- function(table, values, returning) {
+    if (identical(table, "event") && !is.null(hook)) {
+      run <- hook
+      hook <<- NULL
+      run()
+    }
+    insert_returning(table, values, returning)
+  }
+  private$insert <- function(table, values, ...) {
+    if (identical(table, "event_input")) edges[[length(edges) + 1L]] <<- sort(names(values))
+    insert(table, values, ...)
+  }
+
+  for (carry in c(TRUE, FALSE)) {
+    old <- w$analysis()
+    db$add_event_input(event_id = old, artifact_id = raw, role = "raw")
+    first <- w$artifact(old, paste0("first-", carry, ".npy"))
+    second <- NULL
+    edges <- list()
+    hook <- function() {
+      other$add_event_input(event_id = old, artifact_id = late, role = "late")
+      second <<- other$add_artifact(
+        produced_by_event_id = old, storage_root_id = w$root,
+        relative_path = paste0(w$subject, "/s1/second-", carry, ".npy"),
+        checksum = sha(old), session_id = w$session)
+    }
+    new <- db$supersede_event(old, notes = "corrected", carry_inputs = carry)
+    expect_setequal(as.character(db$get_event_inputs(event_id = new)$artifact_id),
+                    if (carry) c(raw, late) else character())
+    expect_setequal(db$get_artifacts(produced_by_event_id = new)$supersedes, c(first, second))
+    expect_equal(nrow(db$get_artifacts(produced_by_event_id = old)), 0)
+    # Who recorded an edge, and when, is the database's to say.
+    expect_equal(edges, rep(list(c("artifact_id", "event_id", "role")), if (carry) 2 else 0))
+  }
+})
+
 test_that("an artifact is corrected by a superseding row", {
   skip_without_db()
   w <- new_world()
