@@ -2749,7 +2749,12 @@ classdef CarasLabDB < handle
         end
 
         function w = pTagWhere(obj, kind, allTags, anyTags, noneTags)
-            %PTAGWHERE The lab.fn_tag_match clause for Tags= / AnyTags= / NotTags=.
+            %PTAGWHERE The lab.fn_find_by_tags clause for Tags= / AnyTags= / NotTags=.
+            %   The function finds the matching rows once, as a set;
+            %   lab.fn_tag_match in the WHERE clause would be called for
+            %   every row. Its p_active_only is always false: the relation
+            %   the getter reads decides which rows are active, so a filter
+            %   over the full history finds superseded rows too.
             %   Returns strings(1,0) when no token was given, so pSelectFrom
             %   adds nothing. The id column comes from the fixed PTAGENTITY
             %   map, never from the caller; every token is validated locally
@@ -2763,8 +2768,8 @@ classdef CarasLabDB < handle
                 return
             end
             obj.pCheckTagFilter(kind, allTags, anyTags, noneTags);
-            w = obj.pT("fn_tag_match") + "(" + obj.sqlLiteral(kind) + ", " + ...
-                pk + "::text, " + strjoin(arrs, ", ") + ")";
+            w = pk + "::text IN (SELECT entity_id FROM " + obj.pT("fn_find_by_tags") + ...
+                "(" + obj.sqlLiteral(kind) + ", " + strjoin(arrs, ", ") + ", false))";
         end
 
         function pCheckTagFilter(obj, kind, allTags, anyTags, noneTags)
