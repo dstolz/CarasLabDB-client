@@ -4,7 +4,11 @@ classdef Sync
     %   finishes the hashes still needed (labclient.Hasher), gives back the claims
     %   of a MATLAB that stopped, and, when the database answers within 2 s,
     %   sends one record (labclient.Outbox, oldest first, a record after those it
-    %   names in "after"). While a toolbox has a run going that must not be
+    %   names in "after"). A record that was tried and has to wait steps
+    %   aside: those not tried yet go first, and a tick that only found one
+    %   still waiting goes on to the next (WaitingPerTick at most). It opens
+    %   no window: what needs a person shows on the lamp, and is seen to in
+    %   the Database window. While a toolbox has a run going that must not be
     %   disturbed (suspend), it waits. flush sends as many as a time budget
     %   allows: a script calls it, and so can a toolbox at the end of a run.
     %
@@ -21,7 +25,9 @@ classdef Sync
     %       under another login is held until a person chooses "Send as me"
     %       in the Database window (the database stamps the real login);
     %     - every input whose file the database has is an edge; one it does
-    %       not have yet is sent later as an "edges" record; one this
+    %       not have yet is sent later as an "edges" record (added to the
+    %       event's version in force; found by its place and bytes when its
+    %       id is none the database has; held after WaitLimit days); one this
     %       computer cannot name is listed in attributes.unresolved_inputs,
     %       never guessed from its path;
     %     - CarasLabDB.recordEvent writes it once, in one transaction: sent
@@ -35,7 +41,7 @@ classdef Sync
     %   words that reason echoes from a value ("connection", "timeout").
     %   Nothing is renamed, dropped or merged.
     %
-    %     labclient.Sync.start(Parent=fig)     % the timer (once per MATLAB)
+    %     labclient.Sync.start()               % the timer (once per MATLAB)
     %     r = labclient.Sync.useManual()       % tests: no timer until R is cleared
     %     r = labclient.Sync.suspend()         % no sending until R is cleared
     %     res = labclient.Sync.flush(Budget=10)
@@ -55,9 +61,10 @@ classdef Sync
     %   (replaceFile; safe when the records arrive out of order).
     %   A "husbandry" event goes as any other (Detail measure, weight_g,
     %   water_ml, health_status; a column not measured is not sent).
-    %   A record whose raw files are byte for byte files of a recording or
-    %   behavior event already in the database is recorded as a copy of that
-    %   event's files, whichever program sent it first: all its files become
+    %   A record whose raw files are byte for byte files of an event of its
+    %   own type (recording, behavior) already in the database is recorded as a copy of that
+    %   event's files, whichever program sent it first (a file with no bytes
+    %   in it says nothing of that): all its files become
     %   files of that event, and its inputs that event's inputs. It is held
     %   when that event is not in force (retracted, or corrected while its
     %   files stayed with it), or is another subject's than the one the
@@ -102,8 +109,11 @@ classdef Sync
     properties (Constant)
         Period = 15          % seconds between ticks
         TickWait = 2         % seconds a tick waits for the server at most
+        WaitingPerTick = 3   % records a tick tries at most when each is found to be still waiting
+        WaitLimit = 14       % days an edges record waits for its files before it is held for a person
         EdgesRetry = 600     % seconds a record that is "waiting" (an edges record waiting for its files, one whose transaction failed for now) steps aside (unless a record was sent since)
         ReplaceHops = 100    % versions of one file followed from the one a replacement names to the one at the path now
+        EmptySha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"   % of a file with no bytes in it
         NeedsSubject = "needs_subject"
         NeedsLogin = "needs_login"       % captured under another login: a person must say "send as me"
         OnBehalf = "on_behalf"
@@ -112,9 +122,11 @@ classdef Sync
 
     methods (Static)
         function start(opts)
-            %start  The drain timer of this MATLAB (started once); PARENT is the app that may show the subject dialog.
+            %start  The drain timer of this MATLAB (started once).
             %   IfEnabled=true starts it only when the database is turned on
             %   here (the apps; the Database window starts it when it is).
+            %   PARENT, the window of the app that starts it, may be given;
+            %   nothing is ever shown over it.
             arguments
                 opts.Parent = []
                 opts.IfEnabled (1,1) logical = false
@@ -122,11 +134,7 @@ classdef Sync
             if opts.IfEnabled && ~labclient.Sync.enabled(); return; end
             st = labclient.Sync.state();
             if st.Manual; return; end   % useManual: the tests send by hand
-            if ~isempty(opts.Parent); st.Parent = opts.Parent; end
-            if ~isempty(st.Timer) && isvalid(st.Timer)
-                labclient.Sync.state(st);
-                return
-            end
+            if ~isempty(st.Timer) && isvalid(st.Timer); return; end
             t = timer("Name", "labclient.Sync", "Period", labclient.Sync.Period, "StartDelay", 5, ...
                 "ExecutionMode", "fixedSpacing", "BusyMode", "drop", ...
                 "TimerFcn", @(~, ~) labclient.Sync.tick());
@@ -237,16 +245,14 @@ classdef Sync
         function r = useManual()
             %useManual  No timer until R is cleared (tests: they call tick, flush and sendNext themselves).
             %   Clearing R puts things back as they were: a timer that ran
-            %   runs again, for the same window. Runs that suspended sending
+            %   runs again. Runs that suspended sending
             %   still do. So a program can test itself while it is in use.
             st = labclient.Sync.state();
-            before = struct("Manual", st.Manual, "Parent", {st.Parent}, "Offered", st.Offered, ...
+            before = struct("Manual", st.Manual, ...
                 "LastSent", st.LastSent, "Running", ~isempty(st.Timer) && isvalid(st.Timer));
             labclient.Sync.stop();
             st = labclient.Sync.state();
             st.Manual = true;
-            st.Parent = [];
-            st.Offered = strings(1, 0);
             st.LastSent = NaT("TimeZone", "local");
             labclient.Sync.state(st);
             r = onCleanup(@() labclient.Sync.endManual(before));
@@ -267,18 +273,26 @@ classdef Sync
 
         function tick()
             %tick  One pass of the timer: hashes, stale claims, and one record sent when the server answers.
+            %   A record that is found to be still waiting is not that one:
+            %   the next is tried, WaitingPerTick of them at most and for no
+            %   longer than TickWait seconds, so a tick stays short. It
+            %   never opens a window.
             try
                 if ~labclient.Sync.enabled() || labclient.Sync.suspended(); return; end
                 labclient.Outbox.recoverStale();
                 sealed = labclient.Hasher.work(Budget=1);
-                if isempty(labclient.Sync.nextIds())
+                [ids, tools] = labclient.Sync.nextIds();
+                if isempty(ids)
                     if sealed > 0; labclient.DB.outboxChanged(); end
                     return
                 end
                 b = labclient.DB.connect(MaxWait=labclient.Sync.TickWait);
                 if isempty(b); return; end
-                labclient.Sync.sendNext(b);
-                labclient.Sync.offerSubjects();
+                t0 = tic;
+                for k = 1:labclient.Sync.WaitingPerTick
+                    [r, ids, tools] = labclient.Sync.sendNext(b, ids, tools);
+                    if r.outcome ~= "waiting" || toc(t0) > labclient.Sync.TickWait; break; end
+                end
             catch ME
                 st = labclient.Sync.state();
                 if ~st.Warned
@@ -290,45 +304,58 @@ classdef Sync
         end
 
         function res = flush(opts)
-            %flush  Send what can be sent within Budget seconds; RES counts sent, waiting, held, failed.
+            %flush  Send what can be sent within Budget seconds; RES counts sent, pending, held, failed and unreadable (damaged files).
+            %   RES.message says why nothing, or no more, was sent.
             arguments
                 opts.Budget (1,1) double {mustBeNonnegative} = 10
             end
-            res = struct("sent", 0, "pending", 0, "held", 0, "failed", 0, "message", "");
+            res = struct("sent", 0, "pending", 0, "held", 0, "failed", 0, "unreadable", 0, "message", "");
             if ~labclient.Sync.enabled()
                 res.message = "The lab database is turned off on this computer.";
                 return
             end
             t0 = tic;
-            labclient.Outbox.recoverStale();
-            labclient.Hasher.work(Budget=max(0, opts.Budget / 2));
-            if ~isempty(labclient.Sync.nextIds())
-                b = labclient.DB.connect(MaxWait=max(2, min(5, opts.Budget)));
-                if isempty(b)
-                    res.message = labclient.DB.status().Message;
-                else
-                    while toc(t0) < opts.Budget
-                        r = labclient.Sync.sendNext(b);
-                        if r.outcome == "none"; break; end
-                        if r.outcome == "done"; res.sent = res.sent + 1; end
-                        if r.outcome == "pending"; break; end   % the server stopped answering
-                    end   % ("waiting": an edges record whose files are not there yet, or a record whose
-                          % transaction failed for now, steps aside)
+            try
+                labclient.Outbox.recoverStale();
+                labclient.Hasher.work(Budget=max(0, opts.Budget / 2));
+                if ~isempty(labclient.Sync.nextIds())
+                    b = labclient.DB.connect(MaxWait=max(2, min(5, opts.Budget)));
+                    if isempty(b)
+                        res.message = labclient.DB.status().Message;
+                    else
+                        while toc(t0) < opts.Budget
+                            r = labclient.Sync.sendNext(b);
+                            if r.outcome == "none"; break; end
+                            if r.outcome == "done"; res.sent = res.sent + 1; end
+                            if r.outcome == "pending"; break; end   % the server stopped answering
+                        end   % ("waiting": an edges record whose files are not there yet, or a record whose
+                              % transaction failed for now, steps aside)
+                    end
                 end
+            catch ME
+                % the outbox itself could not be written (a full disk): the records are as they were
+                if string(ME.identifier) ~= "labclient:writeJsonFile:CannotWrite"; rethrow(ME); end
+                res.message = "Sending stopped: " + string(ME.message);
             end
             c = labclient.Outbox.counts();
             res.pending = c.pending + c.claimed;
             res.held = c.held;
             res.failed = c.failed;
+            res.unreadable = c.unreadable;
             labclient.DB.outboxChanged();
         end
 
-        function r = sendNext(b)
+        function [r, ids, tools] = sendNext(b, ids, tools)
             %sendNext  Claim and send the next record that may go; R.outcome "none" when nothing may.
+            %   With IDS and TOOLS, what is left of the records a tick found
+            %   (as this gives them back), the next is taken from those and
+            %   the outbox is not listed again.
             r = struct("id", "", "outcome", "none", "reason", "");
-            [ids, tools] = labclient.Sync.nextIds();
-            for k = 1:numel(ids)
-                claim = labclient.Outbox.claim(ids(k), Tool=tools(k));
+            if nargin < 3; [ids, tools] = labclient.Sync.nextIds(); end
+            while ~isempty(ids)
+                claim = labclient.Outbox.claim(ids(1), Tool=tools(1));
+                ids(1) = [];
+                tools(1) = [];
                 if isempty(claim); continue; end   % another MATLAB took it
                 r = labclient.Sync.sendClaimed(b, claim);
                 labclient.DB.outboxChanged();
@@ -457,7 +484,7 @@ classdef Sync
             try
                 b = labclient.Outbox.read(claim.id, Tool=claim.tool);
                 if b.type == "edges"
-                    [state, reason] = labclient.Sync.sendEdges(be, b);
+                    [state, reason] = labclient.Sync.sendEdges(be, b, note.waiting_since);
                 elseif b.type == "files"
                     [state, reason] = labclient.Sync.sendFiles(be, b);
                 else
@@ -471,8 +498,9 @@ classdef Sync
                     [state, reason] = labclient.Sync.classify(ME);
                     if state == "pending" && labclient.Sync.stepsAside(ME)
                         % the database answered, and this record's transaction is to run
-                        % again: it steps aside as a record waiting for its files does (nextIds),
-                        % so one that fails so every time does not hold up the records behind it
+                        % again: it steps aside as a record waiting for its files does. Those not
+                        % tried yet go before it (nextIds) and a tick goes on past it (tick), so
+                        % however many wait, none of them holds up the records behind it
                         reason = "waiting: " + reason;
                     elseif state == "pending"
                         labclient.DB.lost(ME.message);   % out of reach: nothing else is tried, nothing reordered
@@ -480,12 +508,15 @@ classdef Sync
                 end
             end
             clear clearClaim
-            labclient.Outbox.finish(claim, state, Reason=reason, ...
-                Flags=reshape(unique([keep, reshape(string(flags), 1, [])], "stable"), 1, []));
             r.outcome = state;
+            since = "";
             if state == "pending" && startsWith(reason, "waiting")
                 r.outcome = "waiting";
+                since = note.waiting_since;   % the first time it was found so
+                if since == ""; since = labclient.Bundles.now(); end
             end
+            labclient.Outbox.finish(claim, state, Reason=reason, WaitingSince=since, ...
+                Flags=reshape(unique([keep, reshape(string(flags), 1, [])], "stable"), 1, []));
             if state == "done"
                 st = labclient.Sync.state();
                 st.LastSent = datetime("now", "TimeZone", "local");
@@ -540,8 +571,7 @@ classdef Sync
         function st = state(new)
             persistent s
             if isempty(s)
-                s = struct("Timer", [], "Parent", [], "Suspended", 0, "Warned", false, ...
-                    "Offered", strings(1, 0), "Manual", false, ...
+                s = struct("Timer", [], "Suspended", 0, "Warned", false, "Manual", false, ...
                     "LastSent", NaT("TimeZone", "local"), "Claim", []);
             end
             if nargin > 0; s = new; end
@@ -552,8 +582,6 @@ classdef Sync
             %endManual  Back to what BEFORE (useManual) says.
             st = labclient.Sync.state();
             st.Manual = before.Manual;
-            st.Parent = before.Parent;
-            st.Offered = before.Offered;
             st.LastSent = before.LastSent;
             labclient.Sync.state(st);
             if before.Running; labclient.Sync.start(); end
@@ -570,14 +598,21 @@ classdef Sync
         end
 
         function [ids, tools] = nextIds()
-            %nextIds  The sealed pending records of the registered tools that may go now, oldest first (and their tools).
+            %nextIds  The sealed pending records of the registered tools that may go now, in the order to send them (and their tools).
+            %   First those not tried yet, oldest first; then the "waiting"
+            %   ones whose turn has come again (once another record was sent
+            %   since they were tried, or after EdgesRetry), the one tried
+            %   longest ago first, so each of them gets its turn. A record
+            %   comes after those it names in "after" while they are unsent.
+            %   Only the pending records are read: the outbox keeps every
+            %   record ever sent, and this runs at every tick.
             T = labclient.Outbox.list(State="pending");
             T = T(T.sealed, :);
             ids = strings(1, 0);
             tools = strings(1, 0);
             if isempty(T); return; end
-            waiting = labclient.Outbox.list();
-            waiting = waiting.id(waiting.state ~= "done" & waiting.state ~= "discarded");
+            again = false(1, 0);                       % per id: a "waiting" one, and when it was tried
+            tried = NaT(1, 0, "TimeZone", "local");
             st = labclient.Sync.state();
             nowT = datetime("now", "TimeZone", "local");
             for k = 1:height(T)
@@ -590,14 +625,15 @@ classdef Sync
                         && ~labclient.Sync.hasHooks(labclient.Bundles.toolOf(b))
                     continue
                 end
-                if any(ismember(b.after, waiting)); continue; end   % after a record still to be sent
-                if startsWith(T.note(k), "waiting")
+                if labclient.Sync.mustFollow(b); continue; end   % after a record still to be sent
+                at = NaT("TimeZone", "local");
+                isAgain = startsWith(T.note(k), "waiting");
+                if isAgain
                     % its files were not there (edges, files), a folder's
                     % raw files are still being hashed (an event), or its
                     % transaction failed for now (a deadlock, stepsAside): tried
                     % again once something was sent since, or after EdgesRetry
                     n = labclient.Outbox.note(T.id(k), "pending", Tool=T.tool(k));
-                    at = NaT("TimeZone", "local");
                     try
                         at = datetime(n.at, "InputFormat", labclient.Bundles.TimeFormat, "TimeZone", "local");
                     catch
@@ -607,6 +643,27 @@ classdef Sync
                 end
                 ids(end + 1) = T.id(k); %#ok<AGROW>
                 tools(end + 1) = T.tool(k); %#ok<AGROW>
+                again(end + 1) = isAgain; %#ok<AGROW>
+                tried(end + 1) = at; %#ok<AGROW>
+            end
+            first = find(~again);
+            later = find(again);
+            if ~isempty(later)
+                [~, o] = sort(tried(later), "MissingPlacement", "first");
+                later = later(o);
+            end
+            ids = ids([first, later]);
+            tools = tools([first, later]);
+        end
+
+        function tf = mustFollow(b)
+            %mustFollow  True while a record B names in "after" is here and unsent (looked for by its id, nothing read).
+            tf = false;
+            for id = b.after
+                if any(labclient.Outbox.stateOf(id) == labclient.Outbox.Unsent)
+                    tf = true;
+                    return
+                end
             end
         end
 
@@ -629,7 +686,7 @@ classdef Sync
                 % A second copy of a recording (or behavior session) already in
                 % the database: its files are copies of that event's, not a
                 % new recording.
-                [cs, S, E, why, from, also, Er] = labclient.Sync.copyOf(be, b.record.outputs, ev.event_id);
+                [cs, S, E, why, from, also, Er] = labclient.Sync.copyOf(be, b.record.outputs, ev.event_id, ev.event_type);
                 if cs == "ambiguous" || cs == "withdrawn"
                     state = "held";
                     reason = why;
@@ -728,35 +785,110 @@ classdef Sync
             end
         end
 
-        function [state, reason] = sendEdges(be, b)
+        function [state, reason] = sendEdges(be, b, since)
             %sendEdges  Add the input edges of edges record B; what is still missing waits.
             %   An edge refused while its file (or its event) is not in the
             %   database waits for it; one refused with both there (a
             %   provenance cycle, a permission) fails the record, as classify
             %   says, and is never taken for a file still to come.
+            %
+            %   The edges are added to the event's version in force: one
+            %   corrected since takes them on its correction, and one
+            %   retracted holds the record, as for a files record. An input
+            %   whose id the database does not have, but whose bytes at its
+            %   place are a registered file (the database keeps the id a
+            %   file was first registered under), is that file.
+            %
+            %   SINCE is when the record was first found waiting ("" not
+            %   yet). One that has waited WaitLimit days is held: what it
+            %   waits for may never come, and a person can say. Released, it
+            %   waits as long again.
+            ev = string(b.record.event_id);
+            [target, st, how] = labclient.Sync.currentEvent(be, ev);
+            if st == "missing"
+                [state, reason] = labclient.Sync.stillWaiting(since, "the event of these inputs, " + ev + ...
+                    ", is not in the database yet");
+                return
+            elseif st ~= "current"
+                state = "held";
+                reason = "The event of these inputs, " + ev + ", " + how + ": they are not recorded as inputs of an " + ...
+                    "event that is not in force. Discard this record, or restore the event by a correction and release it.";
+                return
+            end
             missing = 0;
+            byPlace = 0;
+            roots = [];
+            s = labclient.Settings.load();
             for k = 1:numel(b.record.inputs)
+                labclient.Sync.beat();
                 it = b.record.inputs(k);
-                try
-                    be.addEventInput(b.record.event_id, it.artifact_id, it.role);
-                catch ME
-                    if endsWith(string(ME.identifier), ":Unreachable") || ...
-                            any(string(ME.identifier) == labclient.Sync.Transient)
-                        rethrow(ME);
+                added = false;
+                if it.artifact_id ~= ""
+                    try
+                        be.addEventInput(target, it.artifact_id, it.role);
+                        added = true;
+                    catch ME
+                        if endsWith(string(ME.identifier), ":Unreachable") || ...
+                                any(string(ME.identifier) == labclient.Sync.Transient)
+                            rethrow(ME);
+                        end
+                        if labclient.Sync.bothEndsThere(be, target, it.artifact_id)
+                            rethrow(ME);   % refused for another reason than a file to wait for
+                        end
                     end
-                    if labclient.Sync.bothEndsThere(be, b.record.event_id, it.artifact_id)
-                        rethrow(ME);   % refused for another reason than a file to wait for
-                    end
+                end
+                if added; continue; end
+                if isempty(roots); roots = be.storageRoots(); end
+                id = labclient.Sync.artifactAt(be, it, roots, s);
+                if id == ""
                     missing = missing + 1;
+                else
+                    be.addEventInput(target, id, it.role);
+                    byPlace = byPlace + 1;
                 end
             end
-            if missing == 0
-                state = "done";
-                reason = "sent";
-            else
-                state = "pending";
-                reason = sprintf("waiting: %d input file(s) not in the database yet", missing);
+            if missing > 0
+                [state, reason] = labclient.Sync.stillWaiting(since, sprintf("%d input file(s) not in the database yet", missing));
+                return
             end
+            state = "done";
+            reason = "sent";
+            if target ~= ev
+                reason = reason + "; the event " + ev + " was corrected since: its inputs are recorded with " + target;
+            end
+            if byPlace > 0
+                reason = reason + sprintf("; %d input(s) found by their place and bytes, registered under another id", byPlace);
+            end
+        end
+
+        function [state, reason] = stillWaiting(since, what)
+            %stillWaiting  An edges record waits for WHAT, or is held when it has waited since SINCE for more than WaitLimit days.
+            state = "pending";
+            reason = "waiting: " + what;
+            at = NaT("TimeZone", "local");
+            try
+                at = datetime(since, "InputFormat", labclient.Bundles.TimeFormat, "TimeZone", "local");
+            catch
+                % "", the first time: it waits
+            end
+            if ~isnat(at) && datetime("now", "TimeZone", "local") - at > days(labclient.Sync.WaitLimit)
+                state = "held";
+                reason = "It has waited more than " + labclient.Sync.WaitLimit + " days: " + what + ...
+                    ". Release it to wait again, or discard it if what it waits for will never be recorded.";
+            end
+        end
+
+        function id = artifactAt(be, it, roots, s)
+            %artifactAt  The active artifact row that is item IT's bytes at its place ("" when there is none, or IT has no SHA-256).
+            id = "";
+            if strlength(it.sha256) ~= 64; return; end
+            root = it.root; rel = it.rel;
+            if root == ""; [root, rel] = labclient.Roots.locate(it.path, s); end
+            rid = roots.root_id(string(roots.name) == root);
+            if isempty(rid); return; end
+            T = be.artifacts(struct("StorageRootId", rid(1), "RelativePath", rel));
+            hit = string(T.checksum) == lower(it.sha256);
+            if any(hit); id = string(T.artifact_id(find(hit, 1))); end
         end
 
         function tf = bothEndsThere(be, eventId, artifactId)
@@ -767,8 +899,15 @@ classdef Sync
                 height(be.eventRows(struct("EventId", string(eventId), "ActiveOnly", false))) > 0;
         end
 
-        function [state, S, E, why, from, also, Er] = copyOf(be, items, eventId)
-            %copyOf  Whether the raw files ITEMS are, by their SHA-256, the files of one event already in the database.
+        function [state, S, E, why, from, also, Er] = copyOf(be, items, eventId, eventType)
+            %copyOf  Whether the raw files ITEMS are, by their SHA-256, the files of one event of EVENTTYPE already in the database.
+            %   Only an event of the record's own type can be what it is a
+            %   copy of. A behavior session whose file is also a file of a
+            %   recording is an event of its own, with its own detail: the
+            %   database has both, and one row for the file. A file with no
+            %   bytes in it is the same as every other such file, so it
+            %   neither makes a record a copy nor keeps it from being one
+            %   ("" in FROM).
             %   EVENTID is the id of the record ITEMS are the outputs of: its
             %   own files (a record sent again after its first send was
             %   written, whose files have no id of their own in the record
@@ -786,32 +925,44 @@ classdef Sync
             %   files of (a settings file can be the same in two recordings).
             %   "unhashed": a SHA-256 is not known yet.
             state = "none"; S = ""; E = ""; why = ""; from = strings(1, 0); also = strings(1, 0); Er = table();
-            if nargin < 3; eventId = ""; end
             eventId = string(eventId);
             if isempty(items); return; end
             items = items(string({items.role}) == "raw");
             if isempty(items); return; end
             n = numel(items);
             evs = cell(1, n); ids = cell(1, n); ses = cell(1, n);   % per file: the events, artifacts, sessions it matches
+            hasBytes = true(1, n);
+            asked = strings(1, 0); ofType = false(1, 0);            % the events looked at, and whether each is of EVENTTYPE
             for k = 1:n
                 sha = lower(string(items(k).sha256));
                 if strlength(sha) ~= 64
                     state = "unhashed";
                     return
                 end
-                A = be.artifacts(struct("Checksum", sha, "Role", "raw"));
                 evs{k} = strings(1, 0); ids{k} = strings(1, 0); ses{k} = strings(1, 0);
+                hasBytes(k) = sha ~= labclient.Sync.EmptySha256;
+                if ~hasBytes(k); continue; end
+                A = be.artifacts(struct("Checksum", sha, "Role", "raw"));
                 if height(A) == 0 || ~all(ismember(["artifact_id" "produced_by_event_id" "session_id"], ...
                         string(A.Properties.VariableNames))); continue; end
                 % not the file itself, nor a file of the record's own event (a record sent again)
                 keep = string(A.artifact_id) ~= string(items(k).artifact_id);
                 if eventId ~= ""; keep = keep & string(A.produced_by_event_id) ~= eventId; end
+                for e = reshape(unique(string(A.produced_by_event_id(keep))), 1, [])
+                    if any(asked == e); continue; end
+                    R = be.eventRows(struct("EventId", e, "ActiveOnly", false));   % every version: a withdrawn one is judged below
+                    asked(end + 1) = e; %#ok<AGROW>
+                    ofType(end + 1) = labclient.Sync.cellText(R, "event_type") == string(eventType); %#ok<AGROW>
+                end
+                keep = keep & ismember(string(A.produced_by_event_id), asked(ofType));
                 evs{k} = reshape(string(A.produced_by_event_id(keep)), 1, []);
                 ids{k} = reshape(string(A.artifact_id(keep)), 1, []);
                 ses{k} = reshape(string(A.session_id(keep)), 1, []);
             end
-            common = unique(evs{1});
-            for k = 2:n; common = intersect(common, evs{k}); end
+            if ~any(hasBytes); return; end
+            one = find(hasBytes, 1);
+            common = unique(evs{one});
+            for k = find(hasBytes); common = intersect(common, evs{k}); end
             also = unique([strings(1, 0), evs{:}]);
             if isempty(common); return; end
             if numel(common) > 1
@@ -834,10 +985,10 @@ classdef Sync
             state = "copy";
             E = common;
             from = strings(1, n);
-            for k = 1:n
+            for k = find(hasBytes)
                 r = find(evs{k} == E, 1);
                 from(k) = ids{k}(r);
-                if k == 1; S = ses{k}(r); end
+                if k == one; S = ses{k}(r); end
             end
             if ismissing(S); S = ""; end   % an event of no session (a record of no dataset)
             also = strings(1, 0);
@@ -851,7 +1002,9 @@ classdef Sync
             %   (a raw one with copied_from, any other with copied_from when
             %   E has a file of its bytes), and its inputs become inputs of E
             %   (an edges record, sent once their files are in the
-            %   database). Held, nothing written, when an output is not
+            %   database). Its own time, notes and Detail are not E's and
+            %   change nothing there: they stay in the record kept here, and
+            %   its note says so. Held, nothing written, when an output is not
             %   under a storage root the database has, or when the subject B
             %   is about -- the one it names, or the one its dataset's
             %   session, session file or folder name gives -- is not E's.
@@ -913,7 +1066,12 @@ classdef Sync
             end
             if ~isempty(ins)
                 % what the recording read, as inputs of E (sendEdges waits for a file not there yet)
-                labclient.Outbox.put(labclient.Bundles.edges(Tool=b.tool, EventId=E, Inputs=ins, CapturedBy=b.captured_by));
+                late = labclient.Bundles.toItems(ins);
+                for k = 1:numel(late)
+                    j = find([b.record.inputs.artifact_id] == late(k).artifact_id, 1);
+                    if ~isempty(j); late(k) = b.record.inputs(j); end   % with its place and SHA-256 (artifactAt)
+                end
+                labclient.Outbox.put(labclient.Bundles.edges(Tool=b.tool, EventId=E, Inputs=late, CapturedBy=b.captured_by));
             end
             if string(ds.folder) ~= "" && S ~= ""
                 % the folder's session file takes that session (the tool's own file, so its hook);
@@ -928,7 +1086,7 @@ classdef Sync
                 where = "session " + S;
             end
             reason = sprintf("a copy of the %s %s (%s), already in the database: %d file(s) registered as its files", ...
-                ev.event_type, E, where, n);
+                ev.event_type, E, where, n) + "; the time, notes and detail of this record are kept here only";
             if ~isempty(ins)
                 reason = reason + sprintf("; %d input(s) to be added to it (an edges record)", numel(ins));
             end
@@ -1505,7 +1663,8 @@ classdef Sync
                         need = "wait";
                         return
                     end
-                    [cs, S, E, cwhy, ~, ~, Er] = labclient.Sync.copyOf(be, rb.record.outputs, rb.bundle_id);   % an event record's id is its event's
+                    [cs, S, E, cwhy, ~, ~, Er] = labclient.Sync.copyOf(be, rb.record.outputs, rb.bundle_id, ...
+                        rb.record.event.event_type);   % an event record's id is its event's
                     if cs == "ambiguous" || cs == "withdrawn"
                         why = cwhy;
                         return
@@ -1635,16 +1794,7 @@ classdef Sync
             for k = 1:numel(items)
                 it = items(k);
                 id = it.artifact_id;
-                if id == "" && strlength(it.sha256) == 64
-                    root = it.root; rel = it.rel;
-                    if root == ""; [root, rel] = labclient.Roots.locate(it.path, s); end
-                    rid = roots.root_id(string(roots.name) == root);
-                    if ~isempty(rid)
-                        T = be.artifacts(struct("StorageRootId", rid(1), "RelativePath", rel));
-                        hit = string(T.checksum) == it.sha256;
-                        if any(hit); id = string(T.artifact_id(find(hit, 1))); end
-                    end
-                end
+                if id == ""; id = labclient.Sync.artifactAt(be, it, roots, s); end
                 if id == ""
                     unresolved(end + 1) = struct("path", it.path, "root", it.root, "rel", it.rel, ...
                         "bytes", it.bytes, "mtime", it.mtime, "role", it.role); %#ok<AGROW>
@@ -1810,18 +1960,6 @@ classdef Sync
             else
                 txt = "{" + body + "," + member + "}";
             end
-        end
-
-        function offerSubjects()
-            %offerSubjects  Show the subject dialog once for a folder subject that is new, when an app is open.
-            st = labclient.Sync.state();
-            if isempty(st.Parent) || ~isvalid(st.Parent); return; end
-            T = labclient.Sync.subjectHolds();
-            ids = setdiff(unique(T.folder_id), st.Offered);
-            if isempty(ids); return; end
-            st.Offered = [st.Offered, reshape(ids, 1, [])];
-            labclient.Sync.state(st);
-            labclient.SubjectAssignDialog.open(Parent=st.Parent, FolderId=ids(1));
         end
     end
 end
