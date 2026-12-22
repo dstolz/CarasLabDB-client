@@ -135,24 +135,27 @@ Key behaviors baked into the class:
   RETURNING`, `SELECT lab.fn_...()`), which always runs inside `pTransact`;
   `pExec` for a statement that returns nothing.
   `VariableTests/fetchedWritesAreInTransactionsAndReadsAreBare` checks it.
-- `supersedeEvent`/`supersedeArtifact` implement the correction workflow:
-  read the old row(s) as exact text (`pRowsAsText`, via
-  `jsonb_each_text(to_jsonb(row))`), carry every column forward except
-  explicit overrides, set `supersedes`, insert as new. Carried values never
-  pass through a MATLAB double or datetime. `supersedeEvent` also copies the
-  event's `event_input` edges (unless `CarryInputs=false`) and supersedes each
-  active artifact it produced with one pointing at the new event — moved to
-  the new subject/session when the correction changes them — all in one
-  transaction. **The edges and artifacts are read after the new event is
-  inserted**, in that transaction (`pCarryProvenance`; R
-  `carried_provenance`; in Python the server's `lab.fn_supersede_event`): the insert takes the lock
-  after which the database refuses an edge on the old event, so an edge
-  another computer committed before is carried, never lost. `Supersedes=` on
-  an `add*Event` method carries provenance the same way. Any insert that sets
-  `supersedes` also copies the predecessor's current tags onto the successor
-  (`pCarryTags`), skipping retired tags with a warning. The database-stamped
-  `*_login` columns are never carried (nor an edge's `recorded_at`), and
-  variables are not copied by the class (the database's trigger does it).
+- `supersedeEvent` / `supersedeArtifact` (own files), `Supersedes=` on an
+  `add*Event` method (through `pInsertEvent`) and on `addArtifact` are the
+  correction workflow: check the arguments, then one call of
+  **`lab.fn_supersede_event`** / **`fn_supersede_artifact`**
+  (`docs/architecture.md` §5; `pSupersedeEvent` / `pSupersedeArtifact`), with
+  the overrides (every other column is copied inside the database) or, from an
+  `add` method, the whole new record. What a correction takes over (input
+  edges unless `CarryInputs=false`, files, tags, variables), and in which
+  order, is the function's and is not repeated here. Checked before anything is
+  sent: the ids, `supersedes` among the overrides, and each value against its
+  column's kind (`pColumnValue`); whether a name is a column is the database's
+  to say. Values travel as JSON, each written as `sqlLiteral` would write it
+  (`pColumnsLiteral`: every digit; missing, NaN, NaT and `[]` are `null`, which
+  in an override sets NULL). A retired tag left out is a
+  `CarasLabDB:retiredTagsNotCarried` warning, from the answer.
+- `pCallWrite(call, after)` makes such a call: one statement in a
+  `pTransact`, its jsonb answer decoded, the warnings (`after`) before the
+  commit, and the functions' own errors under this class's identifiers by
+  `pRecordError`, the one map (SQLSTATE `CLB05` `eventNotFound`, `CLB06`
+  `artifactNotFound`, `CLB07` `checksumMismatch`, `CLB08` `fileRecordedGone`,
+  `CLB09` `detailNotFound`, and those of `recordEvent`).
 - Variables: `setVariable(kind, id, name, value, Units=, Label=,
   Description=, Note=)`, `getVariables(kind, id, History=)` and
   `defineVariable` (own files); `unsetVariable`, `getVariableValues(name,
@@ -220,28 +223,18 @@ Key behaviors baked into the class:
   disposition log; `recordEvent` records an output's `replaces` row as
   `replaced` and a reused file that was gone as `restored`.
   `recordArtifactMove(id, StorageRootId=, RelativePath=, OccurredAt=,
-  ObservedChecksum=, VerifiedAt=, Note=)` (own file) records a file found at
-  another path with the same bytes in one `pTransact`: the row there (an
-  active present one, else a new row copied as exact text from the old one,
-  not a correction), the caller's `ok` check of it, the `moved`
-  disposition, and last the old row's current tags and variables carried
-  onto that row (`pCarryToFile`: tags through `lab.fn_tag` noted "carried
-  forward from", variables through `lab.fn_carry_variables(...,
-  p_skip_existing => true)`, which keeps `set_at` / `set_by`; nothing of a
-  row that was there already is overwritten -- a tag it has, a tag of a
-  single-valued namespace in which it has another, a retired tag and a
-  variable it has a value for are left out, listed in `NotCarried` and a
-  `CarasLabDB:notCarried` warning). `recordArtifactCopy(sourceId, StorageRootId=,
-  RelativePath=, ObservedChecksum=, VerifiedAt=, Note=)` (own file) records a
-  copy kept alongside its source the same way in one `pTransact`: the row of
-  the copy (an active present one there, else a new row copied as exact text
-  from the source), the `ok` check, one `lab.artifact_copy` row through
+  ObservedChecksum=, VerifiedAt=, Note=)` records a file found at another path
+  with the same bytes, and `recordArtifactCopy(sourceId, StorageRootId=,
+  RelativePath=, ObservedChecksum=, VerifiedAt=, Note=)` a copy kept alongside
+  its source (own files; `pRecordPlace` is both): they check their arguments
+  (every time zoned, `CarasLabDB:unzonedTime`), make one call of
+  **`lab.fn_record_artifact_move`** / **`fn_record_artifact_copy`**, which
+  writes all of it, and return the answer; what the function did not carry is
+  in `NotCarried` and a `CarasLabDB:notCarried` warning.
   `markArtifactCopy(id, SourceArtifactId=, Note=, RecordedBy=)` (inline, one
   INSERT; the database's `trg_artifact_copy_policy` refuses what is not a
-  copy), and last the source's tags and variables, carried as a move
-  carries them. R `carry_to_file` is the same step; Python calls
-  `lab.fn_record_artifact_move` / `fn_record_artifact_copy`, which write all of
-  it. `getArtifactCopies(ArtifactId=, SourceArtifactId=)` reads the
+  copy) records that two registered files are a copy and its source.
+  `getArtifactCopies(ArtifactId=, SourceArtifactId=)` reads the
   records. `addArtifactVerification` records a check through
   `lab.fn_record_verification` (one statement): a result the file's latest
   result already is, is counted as a repeat of that result's row, whose id
@@ -474,6 +467,10 @@ Rules a change must keep:
   corrected since gets the files as files of its version in force, a
   retracted one holds the record. A send cut off half way is finished when it
   is sent again (a copy registered before still records what it overwrote).
+  An event corrected between that look and the file's insert takes no new file
+  (the database refuses it; `FakeBackend` too): the record, a files record or
+  a copy, steps aside as waiting (`Sync.addFile`, `labclient:Sync:Corrected`)
+  and its next try finds the version in force.
 - **Husbandry** events (`measure`, `weight_g`, `water_ml`, `health_status`)
   go through `Bundles.event`, `Sync`, both backends and `CarasLabDB.recordEvent`.
 - `SubjectCache` keeps `lab.subject_current` + the `baseline weight` subject
@@ -597,15 +594,15 @@ must keep:
   (Python: `lab.fn_supersede_event` / `fn_supersede_artifact`, to which it
   sends the overrides as JSON, each value as `bind` would send it,
   `json_columns`) or as the text PostgreSQL prints (R: `rows_as_text`, values
-  wrapped as `as_stored`, exactly like `pRowsAsText`).
+  wrapped as `as_stored`).
 - **Corrections, moves and copies are server functions**
   (`docs/architecture.md` §5): Python's `supersede_event`,
   `supersede_artifact`, `supersedes=` of an `add_*` method,
   `record_artifact_move` and `record_artifact_copy` check their arguments and
   make one call (`_supersede_event`, `_supersede_artifact`, `_record_place`).
   What is carried, and in which order, is the function's: never add a step to
-  a client. MATLAB and R still have statements of their own for them, which
-  write the same rows, and are to be moved to the functions.
+  a client. MATLAB calls them too (above). R still has statements of its own
+  for them, which write the same rows, and is to be moved to the functions.
 - **What a read returns.** Python: `Rows` (list of dicts with `columns`),
   uuid as `str`, `numeric` as `Decimal`, jsonb parsed with fractions as
   `Decimal` (loaders registered on the client's cursors only, never on a
