@@ -111,7 +111,7 @@ message.
 \examples{
 \dontrun{
 db <- CarasLabDB$new(host = "nas-main.lab", dbname = "lab", user = "jdoe")
-files <- db$get_artifacts(subject_id = "G-0421", tags = "stage:raw")
+files <- db$get_artifacts(subject_id = "SUBJ-ID-0421", tags = "stage:raw")
 db$set_variable("session", files$session_id[1], "probe depth", 1200, units = "um")
 db$disconnect()
 }

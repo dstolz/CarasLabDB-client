@@ -1,6 +1,6 @@
 classdef SubjectAssignDialog < handle
     % labclient.SubjectAssignDialog  A folder names a subject the lab database does not have: create it, or assign the session to one it has.
-    %   dlg = labclient.SubjectAssignDialog.open(Parent=fig, FolderId="G-0421")
+    %   dlg = labclient.SubjectAssignDialog.open(Parent=fig, FolderId="SUBJ-ID-0421")
     %
     %   Opened by labclient.Sync when a record waits for its subject (and from the
     %   Database window, Assign subjects...). The database must answer: the

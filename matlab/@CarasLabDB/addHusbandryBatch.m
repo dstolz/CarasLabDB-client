@@ -1,7 +1,7 @@
 function eventIds = addHusbandryBatch(obj, T, opts)
 %ADDHUSBANDRYBATCH Record one sheet of husbandry readings, one event per row, all or none.
 %
-%   T = table(["G-0421"; "G-0422"; "G-0423"], [71.9; NaN; 68.2], ...
+%   T = table(["SUBJ-ID-0421"; "SUBJ-ID-0422"; "SUBJ-ID-0423"], [71.9; NaN; 68.2], ...
 %             VariableNames=["subject_id", "weight_g"]);
 %   ids = addHusbandryBatch(db, T, OccurredAt=datetime("now", "TimeZone", "local"))
 %   ids = addHusbandryBatch(db, T, Measure="water_restriction", Notes="week 3")

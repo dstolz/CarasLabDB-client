@@ -2,7 +2,7 @@ function assignmentIds = addTag(obj, kind, entityId, tags, opts)
 %ADDTAG Put one or more tags on an event, artifact, subject, session or project.
 %
 %   id  = addTag(db, "artifact", aid, "topic:tonotopy")
-%   ids = addTag(db, "subject", "G-0421", ["cohort:a", "auditory_cortex"], ...
+%   ids = addTag(db, "subject", "SUBJ-ID-0421", ["cohort:a", "auditory_cortex"], ...
 %                Note="assigned at weaning")
 %
 %   KIND is "event", "artifact", "subject", "session" or "project" and

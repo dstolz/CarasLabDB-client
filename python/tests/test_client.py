@@ -2117,7 +2117,7 @@ def test_integrity_report_and_frames(world):
 def test_the_demo_script_runs(monkeypatch, capsys):
     monkeypatch.setenv("PGDATABASE", TEST_DB)
     runpy.run_path(str(REPO / "examples" / "caraslabdb_demo.py"), run_name="__main__")
-    assert "demo finished for subject G-" in capsys.readouterr().out
+    assert "demo finished for subject SUBJ-ID-" in capsys.readouterr().out
 
 
 def test_record_event_sent_again_after_a_correction_still_knows_the_replaced_file(world):

@@ -2,9 +2,9 @@ function out = recordArtifactMove(obj, artifactId, opts)
 %RECORDARTIFACTMOVE Record that an artifact's file is now at another path, with the same bytes.
 %
 %   out = recordArtifactMove(db, aid, StorageRootId=1, ...
-%             RelativePath="G-0421/archive/raw.dat", OccurredAt=t)
+%             RelativePath="SUBJ-ID-0421/archive/raw.dat", OccurredAt=t)
 %   out = recordArtifactMove(db, aid, StorageRootId=1, ...
-%             RelativePath="G-0421/archive/raw.dat", OccurredAt=t, ...
+%             RelativePath="SUBJ-ID-0421/archive/raw.dat", OccurredAt=t, ...
 %             ObservedChecksum=hex, VerifiedAt=tHashed, Note="found by its checksum")
 %
 %   A file that has moved is not corrected (its row is a true record of what
@@ -125,8 +125,8 @@ function out = local_write(obj, artifactId, opts, checked)
     old = rows{1};
 
     % The new path as the database writes it (lab.fn_normalized_path, the one
-    % definition): 'G-0421\archive\raw.dat' is 'G-0421/archive/raw.dat', and
-    % 'G-0421/s1/./raw.dat' is the path the file already has.
+    % definition): 'SUBJ-ID-0421\archive\raw.dat' is 'SUBJ-ID-0421/archive/raw.dat', and
+    % 'SUBJ-ID-0421/s1/./raw.dat' is the path the file already has.
     P = obj.pSelect("SELECT " + obj.pT("fn_normalized_path") + "(" + ...
         obj.sqlLiteral(opts.RelativePath) + ") AS relative_path;");
     newPath = CarasLabDB.pColText(P.relative_path(1));

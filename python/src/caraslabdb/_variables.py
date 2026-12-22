@@ -65,7 +65,7 @@ class Variables:
 
             db.set_variable("session", sid, "Probe Depth", 1200, units="um")
             db.set_variable("session", sid, "probe depth", 1350)      # an update
-            db.set_variable("subject", "G-0421", "housing", "pair")   # a string
+            db.set_variable("subject", "SUBJ-ID-0421", "housing", "pair")   # a string
 
         NAME is canonicalised and validated locally (normalize_variable_name),
         so "Probe  Depth" and "probe depth" are one variable. VALUE is one

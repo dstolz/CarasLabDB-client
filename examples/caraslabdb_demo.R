@@ -43,7 +43,7 @@ invisible(db$add_project_member(project_id = project, person_id = db$current_per
 invisible(db$add_project_artifact(project_id = project, title = "Grant aims", kind = "google_doc",
                         uri = "https://docs.google.com/document/d/abc123/edit"))
 
-subject <- paste0("G-", suffix)
+subject <- paste0("SUBJ-ID-", suffix)
 invisible(db$add_subject(subject_id = subject, project_id = project,
                species_code = "meriones_unguiculatus", sex = "M",
                date_of_birth = as.Date("2026-01-15")))
@@ -66,7 +66,7 @@ raw <- db$add_artifact(
   size_bytes = 12000000000, role = "raw", format = "dat")
 # A file that is on disk is registered from its path instead; the size, the
 # SHA-256 and the path relative to the storage root's mount are worked out:
-#   db$add_artifact_from_file("/mnt/data/G-0421/2026-07-02_pen1/raw.dat",
+#   db$add_artifact_from_file("/mnt/data/SUBJ-ID-0421/2026-07-02_pen1/raw.dat",
 #                             produced_by_event_id = recording, storage_root_id = root,
 #                             root_path = "/mnt/data", role = "raw", session_id = session)
 

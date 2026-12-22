@@ -174,7 +174,7 @@ CarasLabDB$set("public", "retire_tag", function(tag, unretire = FALSE) {
 # Put one or more tags on an event, artifact, subject, session or project.
 #
 #   db$add_tag("artifact", aid, "topic:tonotopy")
-#   db$add_tag("subject", "G-0421", c("cohort:a", "auditory_cortex"))
+#   db$add_tag("subject", "SUBJ-ID-0421", c("cohort:a", "auditory_cortex"))
 #
 # Each tag is normalised and validated locally (normalize_tag), duplicates
 # are dropped, and each is written with lab.fn_tag, so the database applies

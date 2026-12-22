@@ -317,7 +317,7 @@ CarasLabDB$set("public", "add_analysis_event", function(
 
 # Record one sheet of husbandry readings, one event per row, all or none.
 #
-#   sheet <- data.frame(subject_id = c("G-0421", "G-0422", "G-0423"),
+#   sheet <- data.frame(subject_id = c("SUBJ-ID-0421", "SUBJ-ID-0422", "SUBJ-ID-0423"),
 #                       weight_g = c(71.9, NA, 68.2))
 #   ids <- db$add_husbandry_batch(sheet, occurred_at = Sys.time())
 #
@@ -511,7 +511,7 @@ record_event_failure <- function(error) {
 #                   parameters = json_text(options_json), status = "succeeded"),
 #     inputs = list(list(artifact_id = raw_id, role = "raw")),
 #     outputs = list(list(artifact_id = aid, storage_root_id = 1,
-#                         relative_path = "G-0421/s1/s1_extract.mat",
+#                         relative_path = "SUBJ-ID-0421/s1/s1_extract.mat",
 #                         checksum = sha256_hex, size_bytes = n, role = "lfp")))
 #
 # For a client that records work while the database may be out of reach: it

@@ -403,9 +403,9 @@ class Events:
                             recorded_by: str | None = None) -> list:
         """Record one sheet of husbandry readings, one event per row, all or none.
 
-            sheet = [{"subject_id": "G-0421", "weight_g": 71.9},
-                     {"subject_id": "G-0422"},                      # not weighed
-                     {"subject_id": "G-0423", "weight_g": 68.2}]
+            sheet = [{"subject_id": "SUBJ-ID-0421", "weight_g": 71.9},
+                     {"subject_id": "SUBJ-ID-0422"},                      # not weighed
+                     {"subject_id": "SUBJ-ID-0423", "weight_g": 68.2}]
             ids = db.add_husbandry_batch(sheet, occurred_at=datetime.now().astimezone())
 
         ROWS is a list of dicts or a pandas DataFrame with subject_id and
@@ -606,7 +606,7 @@ class Events:
                         "parameters": JsonText(options_json), "status": "succeeded"},
                 inputs=[{"artifact_id": raw_id, "role": "raw"}],
                 outputs=[{"artifact_id": aid, "storage_root_id": 1,
-                          "relative_path": "G-0421/s1/s1_extract.mat",
+                          "relative_path": "SUBJ-ID-0421/s1/s1_extract.mat",
                           "checksum": sha256_hex, "size_bytes": n, "role": "lfp"}])
 
         For a client that records work while the database may be out of

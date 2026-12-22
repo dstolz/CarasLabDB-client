@@ -1,7 +1,7 @@
 function eventId = addHusbandryEvent(obj, opts)
 %ADDHUSBANDRYEVENT Insert a husbandry/health event (base + lab.husbandry_event).
 %
-%   eventId = addHusbandryEvent(db, OccurredAt=t, SubjectId="G-0421", ...
+%   eventId = addHusbandryEvent(db, OccurredAt=t, SubjectId="SUBJ-ID-0421", ...
 %                   Measure="weight", WeightG=72.4)
 %
 %   Required:

@@ -664,8 +664,8 @@ def file_checksum(file_path: str | os.PathLike, *, algo: str = "sha256",
                   progress: Callable[[int], None] | None = None) -> str:
     """Checksum of a file's contents as lower-case hex.
 
-        file_checksum("/mnt/data/G-0421/raw.dat")             # SHA-256, 64 characters
-        file_checksum("/mnt/data/G-0421/raw.dat", algo="md5")  # 32 characters
+        file_checksum("/mnt/data/SUBJ-ID-0421/raw.dat")             # SHA-256, 64 characters
+        file_checksum("/mnt/data/SUBJ-ID-0421/raw.dat", algo="md5")  # 32 characters
 
     Reads the file 8 MiB at a time, so a recording of any size fits in
     memory. progress, when given, is called as progress(bytes_read) after

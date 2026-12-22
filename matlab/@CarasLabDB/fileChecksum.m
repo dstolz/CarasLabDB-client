@@ -1,8 +1,8 @@
 function checksum = fileChecksum(filePath, opts)
 %FILECHECKSUM Checksum of a file's contents as lower-case hex (static).
 %
-%   c = CarasLabDB.fileChecksum("Z:\data\G-0421\raw.dat")            % SHA-256, 64 chars
-%   c = CarasLabDB.fileChecksum("Z:\data\G-0421\raw.dat", Algo="md5")  % 32 chars
+%   c = CarasLabDB.fileChecksum("Z:\data\SUBJ-ID-0421\raw.dat")            % SHA-256, 64 chars
+%   c = CarasLabDB.fileChecksum("Z:\data\SUBJ-ID-0421\raw.dat", Algo="md5")  % 32 chars
 %
 %   Reads the file in chunks (8 MiB at a time, so a recording of any size
 %   fits in memory) and digests it with java.security.MessageDigest. The
@@ -19,9 +19,9 @@ function checksum = fileChecksum(filePath, opts)
 %   on Windows or on a real recording. Before relying on it there, compare
 %   its result for a few files with a known-good tool and make sure they are
 %   identical:
-%       Windows:  certutil -hashfile "Z:\data\G-0421\raw.dat" SHA256
-%       macOS:    shasum -a 256 /Volumes/data/G-0421/raw.dat
-%       Linux:    sha256sum /mnt/data/G-0421/raw.dat
+%       Windows:  certutil -hashfile "Z:\data\SUBJ-ID-0421\raw.dat" SHA256
+%       macOS:    shasum -a 256 /Volumes/data/SUBJ-ID-0421/raw.dat
+%       Linux:    sha256sum /mnt/data/SUBJ-ID-0421/raw.dat
 %   (certutil prints upper- or lower-case hex depending on the Windows
 %   version; compare ignoring case.) A wrong checksum registered here would
 %   make every later integrity check of the file report a mismatch.

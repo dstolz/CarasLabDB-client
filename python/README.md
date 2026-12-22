@@ -8,12 +8,12 @@ from datetime import datetime
 from caraslabdb import CarasLabDB
 
 db = CarasLabDB(host="nas-main.lab", dbname="lab", user="jdoe")   # password from ~/.pgpass
-session = db.add_session(subject_id="G-0421", label="2026-07-02_pen1",
-                         storage_root_id=1, relative_path="G-0421/2026-07-02_pen1")
-event = db.add_recording_event(subject_id="G-0421", session_id=session,
+session = db.add_session(subject_id="SUBJ-ID-0421", label="2026-07-02_pen1",
+                         storage_root_id=1, relative_path="SUBJ-ID-0421/2026-07-02_pen1")
+event = db.add_recording_event(subject_id="SUBJ-ID-0421", session_id=session,
                                occurred_at=datetime.now().astimezone(),
                                sample_rate_hz=30000, n_channels=64)
-files = db.get_artifacts(subject_id="G-0421", tags="stage:raw")    # a list of dicts
+files = db.get_artifacts(subject_id="SUBJ-ID-0421", tags="stage:raw")    # a list of dicts
 frame = files.to_frame()                                            # a pandas DataFrame
 ```
 

@@ -55,7 +55,7 @@ class Rows(list):
     `numeric` a decimal.Decimal, `timestamptz` a datetime with its zone,
     `bigint` an int, NULL is None.
 
-        rows = db.get_artifacts(subject_id="G-0421")
+        rows = db.get_artifacts(subject_id="SUBJ-ID-0421")
         len(rows), rows.columns, rows[0]["relative_path"]
         rows.column("artifact_id")       # one column as a list
         df = rows.to_frame()             # a pandas DataFrame

@@ -71,19 +71,19 @@ classdef CarasLabDB < handle
 %   Example:
 %       db  = CarasLabDB(Username="u", Password="p", PersonEmail="me@lab");
 %       pid = db.addProject(Name="Gerbil AC plasticity");
-%       db.addSubject(SubjectId="G-0421", ProjectId=pid, ...
+%       db.addSubject(SubjectId="SUBJ-ID-0421", ProjectId=pid, ...
 %                     SpeciesCode="meriones_unguiculatus", Sex="M");
-%       sid = db.addSession(SubjectId="G-0421", Label="2026-07-02_pen1", ...
-%                           StorageRootId=1, RelativePath="G-0421/2026-07-02_pen1");
-%       eid = db.addRecordingEvent(SubjectId="G-0421", SessionId=sid, ...
+%       sid = db.addSession(SubjectId="SUBJ-ID-0421", Label="2026-07-02_pen1", ...
+%                           StorageRootId=1, RelativePath="SUBJ-ID-0421/2026-07-02_pen1");
+%       eid = db.addRecordingEvent(SubjectId="SUBJ-ID-0421", SessionId=sid, ...
 %                       OccurredAt=datetime("now","TimeZone","local"), ...
 %                       AcquisitionSystemCode="intan_rhx", SampleRateHz=30000, ...
 %                       NChannels=64, DurationS=1800);
 %       aid = db.addArtifact(ProducedByEventId=eid, StorageRootId=1, ...
-%                       RelativePath="G-0421/2026-07-02_pen1/raw.dat", ...
+%                       RelativePath="SUBJ-ID-0421/2026-07-02_pen1/raw.dat", ...
 %                       Checksum=sha256hex, ...   % 64 lower-case hex chars
 %                       Role="raw", Format="dat", SizeBytes=1.2e10);
-%       T   = db.getArtifacts(SubjectId="G-0421");
+%       T   = db.getArtifacts(SubjectId="SUBJ-ID-0421");
 %       L   = db.artifactLineage(aid, Direction="up");
 %
 %   Large methods live in their own files under @CarasLabDB and are declared
@@ -142,7 +142,7 @@ classdef CarasLabDB < handle
 %   write goes through lab.fn_set_variable / lab.fn_unset_variable:
 %       db.setVariable("session", sid, "Probe Depth", 1200, Units="um");
 %       db.setVariable("session", sid, "probe depth", 1350);   % an update
-%       db.setVariable("subject", "G-0421", "housing", "pair");
+%       db.setVariable("subject", "SUBJ-ID-0421", "housing", "pair");
 %       T = db.getVariables("session", sid);                   % current values
 %       H = db.getVariables("session", sid, History=true);     % the log
 %       V = db.getVariableValues("probe depth");               % across rows
@@ -192,7 +192,7 @@ classdef CarasLabDB < handle
 %   protocols are read here (a birth's LitterId= must be a litter that
 %   exists); which protocol a subject is on is an append-only log:
 %       T  = db.getProtocols();                % with is_expired, the database's answer
-%       id = db.assignProtocol("G-0421", "R-JUN-22-31", AssignedOn=datetime(2026, 3, 2));
+%       id = db.assignProtocol("SUBJ-ID-0421", "R-JUN-22-31", AssignedOn=datetime(2026, 3, 2));
 %       db.withdrawProtocolAssignment(id, "entered for the wrong animal");
 %       A  = db.getProtocolAssignments(ProtocolCode="R-JUN-22-31");   % on it now
 %       U  = db.getProtocolUsage();            % approved and used, per species
@@ -1131,8 +1131,8 @@ classdef CarasLabDB < handle
             %GETSESSIONS Retrieve sessions filtered by any of the given columns.
             %   Tags= / AnyTags= / NotTags= filter on current tags (see GETEVENTS).
             %   RelativePath= is compared as the database writes a path
-            %   (lab.fn_normalized_path: "G-0421\s1" and "G-0421/s1/" find
-            %   the session at "G-0421/s1").
+            %   (lab.fn_normalized_path: "SUBJ-ID-0421\s1" and "SUBJ-ID-0421/s1/" find
+            %   the session at "SUBJ-ID-0421/s1").
             arguments
                 obj (1,1) CarasLabDB
                 opts.SessionId (1,1) string = string(missing)
@@ -2096,8 +2096,8 @@ classdef CarasLabDB < handle
 
         function assignmentId = assignProtocol(obj, subjectId, protocolCode, opts)
             %ASSIGNPROTOCOL Put a subject on an IACUC protocol; returns the assignment_id.
-            %   id = db.assignProtocol("G-0421", "R-JUN-22-31")
-            %   id = db.assignProtocol("G-0421", "R-JUN-22-31", AssignedOn=datetime(2026, 3, 2))
+            %   id = db.assignProtocol("SUBJ-ID-0421", "R-JUN-22-31")
+            %   id = db.assignProtocol("SUBJ-ID-0421", "R-JUN-22-31", AssignedOn=datetime(2026, 3, 2))
             %
             %   Appends a row to the protocol log through
             %   lab.fn_assign_protocol. The subject's protocol now is its
@@ -2192,7 +2192,7 @@ classdef CarasLabDB < handle
             %GETPROTOCOLASSIGNMENTS Which protocol each subject is on, or the whole protocol log.
             %   T = db.getProtocolAssignments()                        % every subject's protocol now
             %   T = db.getProtocolAssignments(ProtocolCode="R-JUN-22-31")   % the subjects on it now
-            %   T = db.getProtocolAssignments(SubjectId="G-0421", CurrentOnly=false)   % its history
+            %   T = db.getProtocolAssignments(SubjectId="SUBJ-ID-0421", CurrentOnly=false)   % its history
             %
             %   With CurrentOnly=true (the default) reads
             %   lab.protocol_assignment_current: one row per subject, its
