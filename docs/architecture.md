@@ -178,6 +178,44 @@ these points fixed:
   hold them.
 - `SECURITY INVOKER`, pinned `search_path`, all or nothing.
 
+**A correction, a move and a copy are server functions too**, for the same
+reason: what a correction takes over (input edges, files, tags, variables),
+and what a file at a new place does, is one rule in one place.
+
+```sql
+lab.fn_supersede_event(p_event_id uuid, p_event jsonb, p_detail jsonb,
+                       p_carry_columns boolean DEFAULT true, p_carry_inputs boolean DEFAULT true,
+                       p_by uuid DEFAULT NULL) RETURNS jsonb
+lab.fn_supersede_artifact(p_artifact_id uuid, p_columns jsonb,
+                          p_carry_columns boolean DEFAULT true, p_by uuid DEFAULT NULL) RETURNS jsonb
+lab.fn_record_artifact_move(p_record jsonb) RETURNS jsonb
+lab.fn_record_artifact_copy(p_record jsonb) RETURNS jsonb
+```
+
+- `p_event`, `p_detail` and `p_columns` are `{column: value}`. With
+  `p_carry_columns` they are the changes to the old row (a `null` sets NULL,
+  every other column is copied inside the database: `supersede_event`,
+  `supersede_artifact`); without, the whole new record (`supersedes=` of an
+  `add` method). `p_by` is the client's current person.
+- A move's record is `{artifact_id, storage_root_id, relative_path,
+  occurred_at, observed_checksum, verified_at, note, recorded_by}`; a copy's
+  has `source_artifact_id` and no `occurred_at`.
+- The answers name the new rows and what was carried and left out
+  (`retired_tags`, `not_carried`). A client turns those into its warnings and
+  does nothing about them itself.
+- A client checks what needs no database: that ids are uuids, a time names
+  its zone, a whole-number column gets a whole number, `supersedes` is not
+  overridden. Whether a name is a column is the function's to say.
+- Their own errors, told apart like those above: `CLB02` as above; `CLB05`
+  "no event with id " (`eventNotFound`); `CLB06` "no artifact with id " and
+  "no active artifact with id " (`artifactNotFound`); `CLB07` "the file at "
+  (`checksumMismatch`); `CLB08` "the file is recorded as gone: "
+  (`fileRecordedGone`); `CLB09` "no detail row for event "
+  (`detailNotFound`).
+
+The Python client calls them; the MATLAB class and the R client still write
+the same rows with statements of their own, and move to them next.
+
 The other writes of a client (a session, a subject, a storage root, a later
 input edge, a later file, a disposition) are single statements or existing
 functions and stay in the client.
