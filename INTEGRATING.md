@@ -325,7 +325,9 @@ some out; it does not give one of them another name or another meaning.
   artifact id, no `Replaces=`. Other bytes are a new file whose `Replaces=`
   is the id of the file that was there. The database registers a file's bytes
   once and keeps the first id, so an id minted for bytes it already has is an
-  id it never has, and every later record that names it points at nothing.
+  id it never has, and every later record that names it points at nothing
+  (only an input that also has its `sha256` is still found, by its place and
+  its bytes).
 - **Not recorded:** a test mode, a preview, a simulation, an autosave.
 
 ### When it is recorded and sent
@@ -426,6 +428,7 @@ program that records during acquisition or analysis does not: it uses
 | What you see | What it means |
 |---|---|
 | `useLabClient` names two folders | Another program loaded an older client in this MATLAB. Update that program's submodule or use a second MATLAB |
-| A record is *held* | It needs a person: an unknown subject, a file outside the storage roots, another login. The reason is in the Database window. Do not work around it in code |
+| A record is *held* | It needs a person: an unknown subject, a file outside the storage roots, another login, input files that have not come in for 14 days. The reason is in the Database window. Do not work around it in code |
+| A file is *unreadable* in the Database window | It was cut short or damaged and is no record any more: nothing sends it. Look at it (Details), record the work again if it was not sent, then discard it |
 | The client lacks a field, an event type or a method you need | Say so and stop there. It is a change to the client, and perhaps to the server, that the lab decides on. Do not put the data into `notes` or `attributes` to get past it |
 | The server refuses something | Its message says why. Fix what makes the record |

@@ -30,7 +30,8 @@ classdef Outbox
     %     [b, state] = labclient.Outbox.read(id)
     %     labclient.Outbox.update(b)                 % rewrite a pending or claimed bundle
     %     T = labclient.Outbox.list(State="pending") % id, tool, state, type, captured_at, sealed, file, note
-    %     n = labclient.Outbox.counts()              % one count per state
+    %     n = labclient.Outbox.counts()              % one count per state, and the damaged files (unreadable)
+    %     T = labclient.Outbox.unreadable()          % the damaged files: file, tool, state, note
     %     st = labclient.Outbox.stateOf(id)          % "" when it is not here
     %     claim = labclient.Outbox.claim(id)         % [] when another process has it
     %     labclient.Outbox.heartbeat(claim)
@@ -40,11 +41,15 @@ classdef Outbox
     %
     %   A method that takes an id looks for it in the outboxes of the
     %   registered tools; Tool= (a name, registered or not) looks in that
-    %   one only. list and counts take Tool= too. A file that is not a
-    %   bundle of this client's format (caraslabdb-bundle/2) is left where
+    %   one only. list and counts take Tool= too. A record of another
+    %   format than this client's (caraslabdb-bundle/2) is left where
     %   it is, never changed, failed or deleted: counts counts it in its
     %   state (it waits for a client that reads it), list does not show it
-    %   and nothing claims it.
+    %   and nothing claims it. A file that is no record of any format (cut
+    %   short, say) is not sent and not changed either, but nothing will
+    %   ever read it: it needs a person. counts has it in "unreadable", not
+    %   in its state, and unreadable lists it, for the lamp and the Database
+    %   window; setAside is a person's discard of it.
     %
     %   Two MATLABs (of one program) may share its outbox: a claim is an
     %   atomic rename, a claim that shows no life for MaxAge seconds goes back
@@ -57,18 +62,26 @@ classdef Outbox
 
     properties (Constant)
         States = ["pending" "claimed" "held" "failed" "done" "discarded"]
+        Unsent = ["pending" "claimed" "held" "failed"]   % the states of a record that is still to be sent, or looked at
         NotSendable = "not_sendable"   % the flag of a record held because the database would refuse it (put)
     end
 
     methods (Static)
         function d = root(tool)
             %root  The outbox folder of TOOL (tools/<tool>/outbox; each state's subfolder created when missing).
+            %   The subfolders are made once per MATLAB and folder: this is
+            %   asked for at every file. One deleted since is made again by
+            %   the write or the move that finds it missing.
+            persistent made
+            if isempty(made); made = strings(1, 0); end
             labclient.Bundles.checkTool(tool);
             d = string(fullfile(labclient.DB.folder(), "tools", tool, "outbox"));
+            if any(made == d); return; end
             for s = labclient.Outbox.States
                 f = fullfile(d, s);
                 if ~isfolder(f); mkdir(f); end
             end
+            made(end + 1) = d;
         end
 
         function f = file(id, state, tool)
@@ -96,6 +109,10 @@ classdef Outbox
             %     labclient:Outbox:Discarded  a person discarded that id
             %     labclient:Outbox:Claimed    it is being sent this moment, by
             %                                 this or another MATLAB: try again
+            %     labclient:writeJsonFile:CannotWrite  B could not be written
+            %                                 (a full disk): B is not kept, and
+            %                                 the version here before, if there
+            %                                 is one, is as it was
             %   A replacement takes the record the way a sender does (a
             %   rename into "claimed" that one process wins), so it can never
             %   be sent half old, half new, nor lose a race with a sender.
@@ -123,9 +140,9 @@ classdef Outbox
             [old, state] = labclient.Outbox.readText(id, tool);
             if state == ""
                 if isempty(why)
-                    writeJsonFile(labclient.Outbox.file(id, "pending", tool), txt, Text=true);
+                    writeJsonFile(labclient.Outbox.file(id, "pending", tool), txt, Text=true, Durable=true);
                 else
-                    writeJsonFile(labclient.Outbox.file(id, "held", tool), txt, Text=true);
+                    writeJsonFile(labclient.Outbox.file(id, "held", tool), txt, Text=true, Durable=true);
                     labclient.Outbox.moveTo(tool, id, "held", "held", reason, labclient.Outbox.NotSendable);   % its note
                 end
                 status = "added";
@@ -152,10 +169,11 @@ classdef Outbox
                 error("labclient:Outbox:Claimed", "Record %s is being sent now: try again in a moment.", id);
             end
             try
-                writeJsonFile(labclient.Outbox.file(id, "claimed", tool), txt, Text=true);
                 labclient.Hasher.clearJobs(id, tool);
+                writeJsonFile(labclient.Outbox.file(id, "claimed", tool), txt, Text=true, Durable=true);
             catch ME
-                labclient.Outbox.finish(c, "pending", Reason="its replacement could not be written: " + string(ME.message));
+                % the version that was here is whole: back where it was, with its note
+                if labclient.Outbox.owns(c); labclient.Outbox.untake(c, state); end
                 rethrow(ME);
             end
             if isempty(why)
@@ -201,19 +219,21 @@ classdef Outbox
             catch
             end
             if ~tf; return; end
-            writeJsonFile(labclient.Outbox.file(id, state, tool), labclient.Bundles.encode(b), Text=true);
+            writeJsonFile(labclient.Outbox.file(id, state, tool), labclient.Bundles.encode(b), Text=true, Durable=true);
         end
 
         function T = list(opts)
-            %list  The bundles in STATE (all states when "") of the registered tools (or of Tool=) as a table, oldest capture first.
+            %list  The bundles in STATE (one or several; all states when "") of the registered tools (or of Tool=) as a table, oldest capture first.
             %   Columns: id, tool, state, type, captured_at, sealed, file,
-            %   note (why it is held or failed, "" for none).
+            %   note (why it is held or failed, "" for none). Every bundle
+            %   listed is read, and "done" holds every record ever sent:
+            %   what is done again and again asks for Unsent only.
             arguments
-                opts.State (1,1) string = ""
+                opts.State (1,:) string = ""
                 opts.Tool (1,1) string = ""
             end
             states = labclient.Outbox.States;
-            if opts.State ~= ""; states = opts.State; end
+            if ~isequal(opts.State, ""); states = opts.State; end
             id = strings(0, 1); tl = id; st = id; ty = id; at = id; fl = id; nt = id; sealed = false(0, 1);
             for tool = labclient.Outbox.toolsOf(opts.Tool)
               for s = states
@@ -221,9 +241,9 @@ classdef Outbox
                 for k = 1:numel(d)
                     f = string(fullfile(d(k).folder, d(k).name));
                     try
-                        b = labclient.Bundles.decode(fileread(f));
+                        b = labclient.Bundles.decode(labclient.DB.readText(f));
                     catch
-                        continue   % not a bundle of this format: left alone
+                        continue   % not a bundle of this format: left alone (a damaged file: unreadable)
                     end
                     id(end+1, 1) = b.bundle_id; %#ok<AGROW>
                     tl(end+1, 1) = tool; %#ok<AGROW>
@@ -240,6 +260,56 @@ classdef Outbox
             T = table(id, tl, st, ty, at, sealed, fl, nt, ...
                 'VariableNames', {'id', 'tool', 'state', 'type', 'captured_at', 'sealed', 'file', 'note'});
             T = sortrows(T, 'captured_at');
+        end
+
+        function T = unreadable(opts)
+            %unreadable  The files among the unsent records that are no record of any format, as a table: file, tool, state, note.
+            %   Cut short by a full disk, say, or edited by hand. Nothing
+            %   reads such a file, so it would wait for ever: it needs a
+            %   person. A record of another format version is not one.
+            arguments
+                opts.Tool (1,1) string = ""
+            end
+            fl = strings(0, 1); tl = fl; st = fl; nt = fl;
+            for tool = labclient.Outbox.toolsOf(opts.Tool)
+                for s = labclient.Outbox.Unsent
+                    d = labclient.Outbox.bundleFiles(tool, s);
+                    for k = 1:numel(d)
+                        if ~labclient.Outbox.isDamaged(d(k)); continue; end
+                        f = string(fullfile(d(k).folder, d(k).name));
+                        fl(end+1, 1) = f; %#ok<AGROW>
+                        tl(end+1, 1) = tool; %#ok<AGROW>
+                        st(end+1, 1) = s; %#ok<AGROW>
+                        nt(end+1, 1) = "This file cannot be read as a record (cut short or damaged), so it is never sent: " + ...
+                            f + ". Look at what it holds, then discard it."; %#ok<AGROW>
+                    end
+                end
+            end
+            T = table(fl, tl, st, nt, 'VariableNames', {'file', 'tool', 'state', 'note'});
+        end
+
+        function setAside(file, opts)
+            %setAside  A person's discard of FILE, one that unreadable lists: moved as it is to "discarded", with who and why.
+            arguments
+                file (1,1) string
+                opts.Reason (1,1) string = ""
+            end
+            d = dir(file);
+            if ~isscalar(d) || ~labclient.Outbox.isDamaged(d)
+                error("labclient:Outbox:State", "%s is not a damaged file of the outbox: it is left as it is.", file);
+            end
+            [from, stem] = fileparts(file);
+            to = fullfile(fileparts(from), "discarded");
+            name = stem;
+            if isfile(fullfile(to, name + ".json")); name = stem + "." + labclient.Bundles.newId(); end
+            [ok, msg] = labclient.Outbox.rename(file, fullfile(to, name + ".json"));
+            if ~ok
+                error("labclient:Outbox:Move", "%s could not be moved to %s: %s", file, to, msg);
+            end
+            old = fullfile(from, stem + ".note.json");
+            if isfile(old); delete(old); end
+            writeJsonFile(fullfile(to, name + ".note.json"), struct("state", "discarded", "reason", opts.Reason, ...
+                "at", labclient.Bundles.now(), "host", labclient.Bundles.host()));
         end
 
         function st = stateOf(id, opts)
@@ -260,7 +330,10 @@ classdef Outbox
         function c = counts(opts)
             %counts  The number of files in each state, as a struct, over the registered tools (or Tool=).
             %   A file of a format this client does not read is counted in
-            %   the state it is in: it waits for a client that reads it.
+            %   the state it is in: it waits for a client that reads it. A
+            %   damaged file (see unreadable) is counted in the member
+            %   unreadable instead: it waits for a person. An unsent file is
+            %   read for this once, "done" and "discarded" never.
             arguments
                 opts.Tool (1,1) string = ""
             end
@@ -268,9 +341,18 @@ classdef Outbox
             for s = labclient.Outbox.States
                 c.(s) = 0;
             end
+            c.unreadable = 0;
             for tool = labclient.Outbox.toolsOf(opts.Tool)
                 for s = labclient.Outbox.States
-                    c.(s) = c.(s) + numel(labclient.Outbox.bundleFiles(tool, s));
+                    d = labclient.Outbox.bundleFiles(tool, s);
+                    bad = 0;
+                    if any(s == labclient.Outbox.Unsent)
+                        for k = 1:numel(d)
+                            if labclient.Outbox.isDamaged(d(k)); bad = bad + 1; end
+                        end
+                    end
+                    c.(s) = c.(s) + numel(d) - bad;
+                    c.unreadable = c.unreadable + bad;
                 end
             end
         end
@@ -279,12 +361,14 @@ classdef Outbox
             %note  The note of bundle ID in STATE: state, reason, at, host ("" each when none), flags.
             %   FLAGS (a string row) are what a person decided for it, e.g.
             %   "on_behalf" (send it although another login captured it).
+            %   WAITING_SINCE is when a "waiting" record was first found so
+            %   ("" for any other).
             arguments
                 id (1,1) string
                 state (1,1) string
                 opts.Tool (1,1) string = ""
             end
-            n = struct("state", "", "reason", "", "at", "", "host", "", "flags", strings(1, 0));
+            n = struct("state", "", "reason", "", "at", "", "host", "", "waiting_since", "", "flags", strings(1, 0));
             id = labclient.Outbox.checkId(id);
             tool = labclient.Outbox.toolOf(id, state, opts.Tool);
             if tool == ""; return; end
@@ -292,7 +376,7 @@ classdef Outbox
             if ~isfile(f); return; end
             x = readJsonFile(f, ErrorOnFail=false);
             if ~isstruct(x); return; end
-            for k = ["state" "reason" "at" "host"]
+            for k = ["state" "reason" "at" "host" "waiting_since"]
                 if isfield(x, k); n.(k) = string(x.(k)); end
             end
             if isfield(x, "flags") && ~isempty(x.flags)
@@ -328,12 +412,17 @@ classdef Outbox
                 if tool == ""; continue; end
                 src = labclient.Outbox.file(id, s, tool);
                 dst = labclient.Outbox.file(id, "claimed", tool);
-                [ok, ~] = movefile(src, dst);
+                [ok, ~] = labclient.Outbox.rename(src, dst);
                 if ~ok || ~isfile(dst); return; end
                 labclient.Outbox.moveNote(tool, id, s, "claimed");
                 c = struct("id", id, "tool", tool, "host", labclient.Bundles.host(), "pid", labclient.Outbox.pid(), ...
                     "claimed_at", labclient.Bundles.now());
-                labclient.Outbox.writeBeat(c);   % the claim's heartbeat: what owns looks for
+                try
+                    labclient.Outbox.writeBeat(c);   % the claim's heartbeat: what owns looks for
+                catch ME
+                    labclient.Outbox.untake(c, s);   % no claim without one (a full disk): the record stays where it was
+                    rethrow(ME);
+                end
                 return
             end
         end
@@ -372,17 +461,19 @@ classdef Outbox
             %   back (a send that took longer than recoverStale's MaxAge
             %   with no sign of life). The send is then harmless to have
             %   made twice (the database writes a record once), and nothing
-            %   here is changed.
+            %   here is changed. When the note cannot be written (a full
+            %   disk) it raises, and the claim is as it was.
             arguments
                 claim (1,1) struct
                 state (1,1) string {mustBeMember(state, ["done" "failed" "held" "pending"])}
                 opts.Reason (1,1) string = ""
                 opts.Flags (1,:) string = string(missing)   % replace the flags (default: keep them)
+                opts.WaitingSince (1,1) string = ""         % for a record that waits: since when (note)
             end
             kept = labclient.Outbox.owns(claim);
             if ~kept; return; end
             flags = labclient.Outbox.flagsFor(claim.tool, claim.id, "claimed", opts.Flags);
-            labclient.Outbox.moveTo(claim.tool, claim.id, "claimed", state, opts.Reason, flags);
+            labclient.Outbox.moveTo(claim.tool, claim.id, "claimed", state, opts.Reason, flags, opts.WaitingSince);
             hb = fullfile(labclient.Outbox.root(claim.tool), "claimed", claim.id + ".claim.json");
             if isfile(hb); delete(hb); end
         end
@@ -441,7 +532,7 @@ classdef Outbox
             for k = 1:numel(d)
                 id = string(erase(d(k).name, ".json"));
                 try
-                    labclient.Bundles.decode(fileread(fullfile(d(k).folder, d(k).name)));
+                    labclient.Bundles.decode(labclient.DB.readText(fullfile(d(k).folder, d(k).name)));
                 catch
                     continue   % a format this client does not read: not its claim to give back
                 end
@@ -453,10 +544,11 @@ classdef Outbox
                 end
                 if seconds(nowT - beat) <= opts.MaxAge; continue; end
                 if labclient.Outbox.beatOf(hbFile) ~= who; continue; end   % claimed anew, or ended, meanwhile
-                flags = labclient.Outbox.note(id, "claimed", Tool=tool).flags;
+                was = labclient.Outbox.note(id, "claimed", Tool=tool);
                 if isfile(hbFile); delete(hbFile); end
                 try
-                    labclient.Outbox.moveTo(tool, id, "claimed", "pending", "claim given back: its MATLAB stopped", flags);
+                    labclient.Outbox.moveTo(tool, id, "claimed", "pending", "claim given back: its MATLAB stopped", ...
+                        was.flags, was.waiting_since);
                     n = n + 1;
                     quiet = quiet(quiet ~= id);
                 catch
@@ -490,8 +582,9 @@ classdef Outbox
             %locate  The tool (of TOOL, or the registered ones) and the state whose outbox holds bundle ID ("" "" when none).
             state = "";
             for t = labclient.Outbox.toolsOf(tool)
+                r = labclient.Outbox.root(t);
                 for s = labclient.Outbox.States
-                    if isfile(fullfile(labclient.Outbox.root(t), s, id + ".json"))
+                    if isfile(fullfile(r, s, id + ".json"))
                         tool = t;
                         state = s;
                         return
@@ -519,30 +612,90 @@ classdef Outbox
             d = d(~endsWith({d.name}, [".note.json" ".claim.json"]));
         end
 
+        function tf = isDamaged(d)
+            %isDamaged  True when file D (a row of dir) is no record: not a bundle of this format, nor one of another version of it.
+            %   A record of another version says so: a JSON object whose
+            %   format begins as Bundles.Format does. Each file is read once
+            %   (again when its size or its time changed), so the lamp can
+            %   ask at every change.
+            persistent seen
+            if isempty(seen); seen = containers.Map('KeyType', 'char', 'ValueType', 'logical'); end
+            f = fullfile(d.folder, d.name);
+            key = sprintf('%s|%d|%.9f', f, d.bytes, d.datenum);
+            if isKey(seen, key); tf = seen(key); return; end
+            tf = false;
+            try
+                txt = labclient.DB.readText(f);
+            catch
+                return   % moved meanwhile (it is looked at where it is), or not to be read just now
+            end
+            try
+                labclient.Bundles.decode(txt);
+            catch
+                tf = true;
+                try
+                    x = jsondecode(char(txt));
+                    if isstruct(x) && isscalar(x) && isfield(x, "format")
+                        kind = extractBefore(labclient.Bundles.Format, "/") + "/";
+                        given = string(x.format);
+                        tf = ~(isscalar(given) && startsWith(given, kind) && given ~= labclient.Bundles.Format);
+                    end
+                catch
+                end
+            end
+            if seen.Count >= 20000; seen = containers.Map('KeyType', 'char', 'ValueType', 'logical'); end
+            seen(key) = tf;
+        end
+
+        function [ok, msg] = rename(src, dst)
+            %rename  Move file SRC to DST (one process wins), making DST's folder when it was deleted since root made it.
+            [ok, msg] = movefile(src, dst);
+            if ~ok && isfile(src) && ~isfolder(fileparts(dst))
+                mkdir(fileparts(dst));
+                [ok, msg] = movefile(src, dst);
+            end
+        end
+
+        function untake(claim, state)
+            %untake  Undo take: the record goes back to STATE as it was, its note with it. Renames only: no disk space is needed.
+            hb = fullfile(labclient.Outbox.root(claim.tool), "claimed", claim.id + ".claim.json");
+            if isfile(hb); delete(hb); end
+            ok = labclient.Outbox.rename(labclient.Outbox.file(claim.id, "claimed", claim.tool), ...
+                labclient.Outbox.file(claim.id, state, claim.tool));
+            if ok; labclient.Outbox.moveNote(claim.tool, claim.id, "claimed", state); end
+        end
+
         function [txt, state, tool] = readText(id, tool)
             id = labclient.Outbox.checkId(id);
             txt = "";
             [tool, state] = labclient.Outbox.locate(id, tool);
             if state ~= ""
-                txt = string(fileread(fullfile(labclient.Outbox.root(tool), state, id + ".json")));
+                txt = string(labclient.DB.readText(fullfile(labclient.Outbox.root(tool), state, id + ".json")));
             end
         end
 
-        function moveTo(tool, id, from, to, reason, flags)
+        function moveTo(tool, id, from, to, reason, flags, since)
+            %moveTo  Move bundle ID from state FROM to TO with its new note, or raise and leave both as they were.
             if nargin < 6; flags = strings(1, 0); end
+            if nargin < 7; since = ""; end
             old = fullfile(labclient.Outbox.root(tool), from, id + ".note.json");
+            src = labclient.Outbox.file(id, from, tool);
+            dst = labclient.Outbox.file(id, to, tool);
             if from ~= to
-                src = labclient.Outbox.file(id, from, tool);
-                dst = labclient.Outbox.file(id, to, tool);
-                [ok, msg] = movefile(src, dst);
+                [ok, msg] = labclient.Outbox.rename(src, dst);
                 if ~ok
                     error("labclient:Outbox:Move", "Bundle %s could not be moved from %s to %s: %s", id, from, to, msg);
                 end
             end
-            if isfile(old); delete(old); end
             n = struct("state", to, "reason", reason, "at", labclient.Bundles.now(), "host", labclient.Bundles.host(), ...
-                "flags", {cellstr(flags)});
-            writeJsonFile(fullfile(labclient.Outbox.root(tool), to, id + ".note.json"), n);
+                "waiting_since", since, "flags", {cellstr(flags)});
+            try
+                writeJsonFile(fullfile(labclient.Outbox.root(tool), to, id + ".note.json"), n, Durable=true);
+            catch ME
+                if from ~= to; labclient.Outbox.rename(dst, src); end   % its old note is still there
+                rethrow(ME);
+            end
+            if from ~= to && isfile(old); delete(old); end
         end
 
         function f = flagsFor(tool, id, state, given)

@@ -292,6 +292,31 @@ Rules a change must keep:
   dataset *folder*. Every record carries its `tool`; there is no untagged
   record. A MATLAB looks at, counts and sends only the outboxes of the tools
   registered in it. Private JSON helpers live in `+labclient/private`.
+- **A write is whole or it raises.** `writeJsonFile` counts the bytes, checks
+  `fclose` and the file's size before the rename (`fwrite` and `fclose` raise
+  nothing on a full disk), so what was there stays; `Durable=true` (bundles
+  and notes) also syncs it. `Outbox.put` then raises and never says "added",
+  and a take is undone by renames alone (`untake`), the note with it; a move
+  whose note cannot be written is taken back. The tests stand in for the
+  reads and writes with `DB.useFiles` (hidden; tests only).
+- **A damaged file needs a person.** A file among the unsent records that is
+  no record of any `caraslabdb-bundle/` version is counted in
+  `Outbox.counts().unreadable` ("need you" on the lamp), listed by
+  `Outbox.unreadable` and shown in the Database window; `Outbox.list` has
+  records only. A record of another version is left untouched, as waiting.
+- **Records sent are never read again.** `done` keeps every record ever
+  sent: a tick and the Database window's refresh read the `Outbox.Unsent`
+  states only and count directory entries for the rest; what a record names
+  in `after` is looked up by its id (`stateOf`).
+- **Records that wait hold up none that are new.** `Sync.nextIds` gives the
+  records not tried yet first (oldest first), then the "waiting" ones whose
+  turn has come (another record sent since, or `EdgesRetry`), the one tried
+  longest ago first; a tick that finds one still waiting tries the next,
+  `WaitingPerTick` at most. A note keeps `waiting_since`, and an edges record
+  that has waited `WaitLimit` (14) days is held with its reason.
+- **The timer opens no window.** `SubjectAssignDialog` is opened from the
+  Database window only, with nothing chosen in it: Enter neither creates nor
+  assigns a subject until a person has chosen.
 - **A record whose transaction fails for now steps aside.** `Sync.stepsAside`
   (a deadlock, a serialization failure, a statement cancelled -- SQLSTATE
   40P01 / 40001 / 57014, and 55P03 for a lock timeout) puts it
@@ -303,7 +328,10 @@ Rules a change must keep:
   (57P03) keeps the record's place,
   `DB.lost`, and nothing else is sent. An edges record waits only while an
   end of its edge is not in the database (`Sync.bothEndsThere`); any other
-  refusal fails it with the database's reason. **Which of these a failure
+  refusal fails it with the database's reason. Its edges go to the event's
+  version in force (`Sync.currentEvent`; a retracted event holds it), and an
+  input whose id the database does not have is looked for by its place and
+  SHA-256 (`Sync.artifactAt`). **Which of these a failure
   is, is decided by what kind of error it is, before any word of its
   message** (`Sync.kindOf`: the identifier, then the SQLSTATE, then a
   `CarasLabDB:` / `labclient:Refused` identifier, then the server's
@@ -381,11 +409,15 @@ Rules a change must keep:
   an encoder of its own (`jsonencode` writes `5000000000` as `5.0E+9`, and
   the golden bundle holds that). A record with no such number has the text
   and the digest it always had; never change that.
-- **Copies.** A record whose raw file is byte for byte a file of a recording
-  or behavior event already in the database (`Sync.copyOf`) is recorded as a
+- **Copies.** A recording or behavior record whose raw file is byte for byte
+  a file of an event of the same type already in the database (`Sync.copyOf`)
+  is recorded as a
   copy of that event, whichever program sent it first: every output becomes a
-  file of that event and its inputs that event's (an edges record), nothing
-  dropped. It is held when that event is not in force (read with
+  file of that event and its inputs that event's (an edges record); its own
+  time, notes and Detail stay in the record kept here, as its note says. An
+  event of another type with the same bytes makes nothing a copy (a behavior
+  session whose file is a recording's is an event of its own), nor does a
+  file with no bytes. It is held when that event is not in force (read with
   `ActiveOnly=false`: retracted, or corrected while its files stayed with it;
   a withdrawn event's files stay active rows), or when the subject the record
   is about -- the one it names, or the one its dataset's session, session

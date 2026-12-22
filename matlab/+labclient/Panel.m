@@ -17,7 +17,10 @@ classdef Panel < handle
     %   record, Hold one, Release a held one (Send as me for one captured
     %   under another login), Discard (asks first; the record is kept,
     %   marked discarded, with who and why), Details (the record as
-    %   written) and Assign subjects... (labclient.SubjectAssignDialog).
+    %   written) and Assign subjects... (labclient.SubjectAssignDialog; the
+    %   one place it is opened from). A file that cannot be read as a record
+    %   (damaged) is a row too, state "unreadable": Details and Discard act
+    %   on it.
     %
     %   Local cache... (labclient.CachePanel) opens the window that keeps
     %   copies of registered files on this computer.
@@ -34,7 +37,7 @@ classdef Panel < handle
         Fig = []
         Ctl struct = struct()
         Roots struct = struct("Name", {}, "Path", {})
-        OutboxIds (:,1) string = strings(0, 1)   % the record of each outbox row
+        OutboxIds (:,1) string = strings(0, 1)   % the record of each outbox row (the file, <...>.json, of an unreadable one)
     end
 
     properties (Access = private)
@@ -83,6 +86,13 @@ classdef Panel < handle
             area.Layout.Row = 1;
             b = uibutton(g, "Text", "Close", "ButtonPushedFcn", @(~, ~) delete(fig));
             b.Layout.Row = 2;
+        end
+    end
+
+    methods (Static, Access = private)
+        function tf = isFile(id)
+            %isFile  True when outbox row ID is an unreadable file's (its path) and not a record's id.
+            tf = endsWith(id, ".json");
         end
     end
 
@@ -150,11 +160,14 @@ classdef Panel < handle
 
         function T = refreshOutbox(obj)
             %refreshOutbox  Show the outbox: state, captured, what, dataset, note (one row per record), and the tool first when several are registered.
-            T = labclient.Outbox.list();
-            T = T(T.state ~= "done" & T.state ~= "discarded", :);
+            %   A file that is no record is a row at the end, state
+            %   "unreadable". Records sent are only counted, never read:
+            %   this runs at every change.
+            T = labclient.Outbox.list(State=labclient.Outbox.Unsent);
+            U = labclient.Outbox.unreadable();
             n = height(T);
             several = numel(labclient.Sync.tools()) > 1;
-            data = cell(n, 5 + several);
+            data = cell(n + height(U), 5 + several);
             for k = 1:n
                 what = T.type(k);
                 ds = "";
@@ -174,6 +187,12 @@ classdef Panel < handle
                 if several; row = [{char(T.tool(k))}, row]; end %#ok<AGROW>
                 data(k, :) = row;
             end
+            for k = 1:height(U)
+                [~, nm, ext] = fileparts(U.file(k));
+                row = {'unreadable', '', char(nm + ext), '', char(U.note(k))};
+                if several; row = [{char(U.tool(k))}, row]; end %#ok<AGROW>
+                data(n + k, :) = row;
+            end
             names = {'State', 'Captured', 'What', 'Dataset', 'Note'};
             widths = {70, 170, 130, 150, 'auto'};
             if several
@@ -183,10 +202,12 @@ classdef Panel < handle
             obj.Ctl.Outbox.ColumnName = names;
             obj.Ctl.Outbox.ColumnWidth = widths;
             obj.Ctl.Outbox.Data = data;
-            obj.OutboxIds = T.id;
+            obj.OutboxIds = [T.id; U.file];
             c = labclient.Outbox.counts();
-            obj.Ctl.OutboxPanel.Title = sprintf('Outbox: %d to send, %d held, %d failed (%d sent)', ...
-                c.pending + c.claimed, c.held, c.failed, c.done);
+            damaged = '';
+            if c.unreadable > 0; damaged = sprintf(', %d unreadable', c.unreadable); end
+            obj.Ctl.OutboxPanel.Title = sprintf('Outbox: %d to send, %d held, %d failed%s (%d sent)', ...
+                c.pending + c.claimed, c.held, c.failed, damaged, c.done);
         end
 
         function sendNow(obj)
@@ -196,6 +217,7 @@ classdef Panel < handle
             r = labclient.Sync.flush(Budget=30);
             obj.refreshOutbox();
             msg = sprintf('%d record(s) sent; %d waiting, %d held, %d failed.', r.sent, r.pending, r.held, r.failed);
+            if r.unreadable > 0; msg = msg + " " + r.unreadable + " file(s) unreadable: see the list."; end
             if r.message ~= ""; msg = msg + " " + r.message; end
             obj.say(msg, r.failed > 0);
         end
@@ -218,6 +240,7 @@ classdef Panel < handle
                 opts.OnBehalf (1,1) logical = false
             end
             for id = ids
+                if labclient.Panel.isFile(id); continue; end   % an unreadable file: there is no record to release
                 [~, st] = labclient.Outbox.read(id);
                 if st ~= "held"; continue; end
                 n = labclient.Outbox.note(id, "held");
@@ -248,6 +271,14 @@ classdef Panel < handle
             why = "discarded by " + labclient.Bundles.osUser() + " on " + labclient.Bundles.host();
             if opts.Reason ~= ""; why = why + ": " + opts.Reason; end
             for id = ids
+                if labclient.Panel.isFile(id)
+                    try
+                        labclient.Outbox.setAside(id, Reason=why);
+                    catch ME
+                        obj.say(string(ME.message), true);
+                    end
+                    continue
+                end
                 [~, st] = labclient.Outbox.read(id);
                 if ismember(st, ["pending" "held" "failed"])
                     labclient.Outbox.move(id, "discarded", Reason=why);
@@ -259,6 +290,17 @@ classdef Panel < handle
 
         function txt = details(obj, id)
             %details  The record ID as it is written, in a window of its own.
+            if labclient.Panel.isFile(id)
+                try
+                    txt = "Not a readable record: " + id + newline + newline + string(fileread(id));
+                catch ME
+                    txt = string(ME.message);
+                end
+                if obj.Fig.Visible == "on"
+                    labclient.Panel.showText("Unreadable file", split(txt, newline), obj.Fig);
+                end
+                return
+            end
             [b, st] = labclient.Outbox.read(id);
             if isempty(b); txt = ""; return; end
             n = labclient.Outbox.note(id, st);
@@ -270,7 +312,7 @@ classdef Panel < handle
         end
 
         function assignSubjects(obj)
-            %assignSubjects  The subject window for the first folder subject records wait for.
+            %assignSubjects  The subject window, for the subjects records wait for (its Next subject goes through them all).
             T = labclient.Sync.subjectHolds();
             if isempty(T)
                 obj.say("No record waits for a subject.", false);
@@ -545,6 +587,7 @@ classdef Panel < handle
 
         function moveSelected(obj, ids, from, to, reason)
             for id = reshape(string(ids), 1, [])
+                if labclient.Panel.isFile(id); continue; end   % an unreadable file: there is no record to move
                 [~, st] = labclient.Outbox.read(id);
                 if st == from; labclient.Outbox.move(id, to, Reason=reason); end
             end
