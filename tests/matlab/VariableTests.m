@@ -406,6 +406,80 @@ classdef (SharedTestFixtures = {LabScratchDb}) VariableTests < matlab.unittest.T
             tc.verifyEqual(string(conn.AutoCommit), "on");
         end
 
+        function husbandryBatchKeepsTheClassOfItsColumns(tc)
+            % single(68.2) is 68.1999969482422 as a double.
+            [db, conn] = VariableTests.recordingDb();
+            conn.Results("INSERT INTO lab.event ") = table(string(VariableTests.FakeId), 'VariableNames', {'event_id'});
+            t = datetime(2026, 11, 2, 9, 30, 0, "TimeZone", "UTC");
+            sheet = table(["S-1"; "S-2"], single([68.2; NaN]), single([NaN; 2.6]), ...
+                'VariableNames', {'subject_id', 'weight_g', 'water_ml'});
+            db.addHusbandryBatch(sheet, OccurredAt=t);
+            sent = conn.Log(contains(conn.Log, "lab.husbandry_event"));
+            tc.assertSize(sent, [2 1]);
+            tc.verifySubstring(sent(1), "68.2");
+            tc.verifyFalse(contains(sent(1), "68.199") || contains(sent(1), "water_ml"));
+            tc.verifySubstring(sent(2), "2.6");
+        end
+
+        function husbandryBatchWithIdsIsRecordedOnce(tc)
+            % EventIds=: checked before anything is sent; then one
+            % lab.fn_record_event per row, all in one transaction.
+            [db, conn] = VariableTests.recordingDb();
+            t = datetime(2026, 11, 2, 9, 30, 0, "TimeZone", "UTC");
+            ids = "0f8a2a5e-6c1b-4c1e-9d0e-3a1b2c3d4e0" + ["1"; "2"; "3"];
+            none = string(missing);
+            sheet = table(["S-1"; "S-2"; "S-3"], [71.9; NaN; 68], ...
+                'VariableNames', {'subject_id', 'weight_g'});
+            bad = {strings(0, 1), ids(1:2), [ids; ids(1)], ids([1 1 3]), [ids(1); none; upper(ids(1))], ...
+                [ids(1); none; none], [ids(1:2); "nope"], [ids(1:2); ""], [1; 2; 3]};
+            for i = 1:numel(bad)
+                tc.verifyError(@() db.addHusbandryBatch(sheet, OccurredAt=t, EventIds=bad{i}), ...
+                    "CarasLabDB:invalidValue", "ids " + i);
+            end
+            tc.verifyError(@() db.addHusbandryBatch(sheet, OccurredAt=datetime(2026, 11, 2), EventIds=ids), ...
+                "CarasLabDB:unzonedTime");
+            tc.verifyEmpty(conn.Log, "a refused sheet sent SQL");
+
+            answer = @(outcome) table("{""event_id"":""x"",""outcome"":""" + outcome + """,""outputs"":[]," + ...
+                """skipped_inputs"":[],""skipped_replaces"":[]}", 'VariableNames', {'answer'});
+            conn.Results("fn_record_event") = answer("inserted");
+            given = [upper(ids(1)); none; ids(3)];
+            out = db.addHusbandryBatch(sheet, OccurredAt=t, Notes="weekly", EventIds=given);
+            tc.verifyEqual(out, [ids(1); none; ids(3)]);
+            tc.assertSize(conn.Log, [2 1]);
+            tc.verifyTrue(all(conn.LogInTransaction));
+            tc.verifyEqual(conn.Commits, 1);
+            tc.verifySubstring(conn.Log(1), "SELECT lab.fn_record_event('{""event_type"":""husbandry""," + ...
+                """occurred_at"":""2026-11-02T09:30:00.000000+00:00"",""subject_id"":""S-1"",""notes"":""weekly""," + ...
+                """recorded_by"":""00000000-0000-0000-0000-000000000001"",""event_id"":""" + ids(1) + """," + ...
+                """detail"":{""measure"":""weight"",""weight_g"":71.9}}'::jsonb, '");
+            digests = extractBetween(conn.Log, "::jsonb, '", "', false)::text AS answer;");
+            tc.verifyTrue(all(strlength(digests) == 64) && digests(1) ~= digests(2));
+            sent = conn.Log;
+
+            % the same sheet, its time told in another zone: the same record
+            conn.clearLog();
+            conn.Results("fn_record_event") = answer("existing");
+            there = t;
+            there.TimeZone = "America/New_York";
+            out = db.addHusbandryBatch(sheet, OccurredAt=there, Notes="weekly", EventIds=given);
+            tc.verifyEqual(out, [ids(1); none; ids(3)]);
+            tc.verifyEqual(conn.Log, sent);
+
+            % a row without a value whose id is an event: another sheet
+            conn.clearLog();
+            conn.Results("SELECT event_id::text AS event_id FROM lab.event") = table(ids(2), ...
+                'VariableNames', {'event_id'});
+            tc.verifyError(@() db.addHusbandryBatch(sheet, OccurredAt=t, EventIds=ids), "CarasLabDB:idConflict");
+            tc.verifyEqual([conn.Commits conn.Rollbacks], [0 1]);
+            tc.verifyEqual(string(conn.AutoCommit), "on");
+
+            % the database's refusal, named
+            conn.Errors("fn_record_event") = MException("MATLAB:database:error", "%s", "ERROR: event " + ids(1) + ...
+                " is in the database already as a different record (digest 00, not 11)");
+            tc.verifyError(@() db.addHusbandryBatch(sheet, OccurredAt=t, EventIds=given), "CarasLabDB:idConflict");
+        end
+
         function fileChecksumMatchesKnownHashes(tc)
             % fileChecksum against published test vectors and a file longer
             % than one read chunk. This is the check its help text asks for.
@@ -526,6 +600,7 @@ classdef (SharedTestFixtures = {LabScratchDb}) VariableTests < matlab.unittest.T
                 @() db.checkIntegrity()
                 @() db.addHusbandryBatch(T)
                 @() db.addHusbandryBatch(T, Measure="health_check", Notes="n", RecordedBy=id)
+                @() db.addHusbandryBatch(T, EventIds=id)
                 @() db.addArtifactFromFile("no_such_file.dat", ProducedByEventId=id, ...
                         StorageRootId=1, RootPath="no_such_folder")
                 @() CarasLabDB.fileChecksum("no_such_file.dat")};
@@ -878,6 +953,50 @@ classdef (SharedTestFixtures = {LabScratchDb}) VariableTests < matlab.unittest.T
             tc.errorOf(@() db.addHusbandryBatch(bad, OccurredAt=t));
             tc.verifyEqual(tc.Fx.counts(), n0, "a failed sheet left rows behind");
             tc.verifyEqual(string(db.Connection.AutoCommit), "on");
+        end
+
+        function aHusbandrySheetSentTwiceIsStoredOnce(tc)
+            db = tc.requireDb();
+            a = tc.Fx.makeWorld("batch", 0);
+            b = tc.Fx.makeWorld("batch", 0);
+            t = datetime(2026, 11, 5, 9, 0, 0, "TimeZone", "UTC");
+            sheet = table([a.SubjectId; b.SubjectId; b.SubjectId], single([68.2; NaN; 71.9]), ...
+                'VariableNames', {'subject_id', 'weight_g'});
+            ids = strings(3, 1);
+            for k = 1:3
+                ids(k) = string(sprintf("0f8a2a5e-6c1b-4c1e-9d0f-%012x", tc.Fx.next()));
+            end
+            n0 = tc.Fx.counts();
+            out = db.addHusbandryBatch(sheet, OccurredAt=t, EventIds=ids);
+            tc.verifyEqual(out, [ids(1); missing; ids(3)]);
+            stored = @(id) string(db.runQuery("SELECT weight_g::text AS v FROM lab.husbandry_event " + ...
+                "WHERE event_id = '" + id + "'").v);
+            tc.verifyEqual([stored(ids(1)), stored(ids(3))], ["68.2", "71.9"]);
+            n1 = tc.Fx.counts();
+            tc.verifyNotEqual(n1, n0);
+            tc.verifyEqual(db.addHusbandryBatch(sheet, OccurredAt=t, EventIds=ids), out, "sent again");
+            tc.verifyEqual(tc.Fx.counts(), n1, "each event is stored once");
+
+            changed = sheet;
+            changed.weight_g(3) = 72;
+            emptied = sheet;
+            emptied.weight_g(3) = NaN;
+            filled = sheet;
+            filled.weight_g(2) = 70;
+            for other = {changed, emptied, filled}
+                err = tc.errorOf(@() db.addHusbandryBatch(other{1}, OccurredAt=t, EventIds=ids));
+                tc.verifyEqual(string(err.identifier), "CarasLabDB:idConflict");
+                tc.verifyEqual(tc.Fx.counts(), n1, "nothing is written for another sheet");
+            end
+
+            % the other paths of a single, and a struct's digits, as stored
+            db.setVariable("subject", a.SubjectId, "mt single " + tc.Fx.next(), single(71.9));
+            V = db.getVariables("subject", a.SubjectId);
+            tc.verifyTrue(any(string(V.value) == "71.9"));
+            id = db.addAnalysisEvent(OccurredAt=t, SubjectId=a.SubjectId, PipelineName="p", ...
+                Parameters=struct("x", 2/3));
+            tc.verifyEqual(string(db.runQuery("SELECT parameters->>'x' AS v FROM lab.analysis_event " + ...
+                "WHERE event_id = '" + id + "'").v), "0.6666666666666666");
         end
 
         function artifactFromFileIsRegistered(tc)

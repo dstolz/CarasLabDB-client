@@ -26,8 +26,8 @@ def _attributes(value: Any) -> Any:
 
 def _pups(value: Any) -> V.JsonText:
     """The pups of a litter as the JSON list lab.fn_add_litter_pups takes."""
-    if hasattr(value, "to_dict") and hasattr(value, "columns"):       # a DataFrame
-        value = value.to_dict("records")
+    if V.is_frame(value):
+        value = V.frame_records(value, ("subject_id", "sex", "birth_weight_g"))
     if isinstance(value, str):
         value = [value]
     out, no_id, bad_sex, bad_weight = [], [], [], []

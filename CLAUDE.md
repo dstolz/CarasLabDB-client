@@ -82,11 +82,17 @@ Key behaviors baked into the class:
   `*_active` views or full history; overridable per call with `ActiveOnly=`.
 - All SQL is built by hand and values are escaped via the static
   `sqlLiteral` helper (quote-doubling, typed casts for `timestamptz`/`jsonb`,
+  a struct / `containers.Map` / `dictionary` through the static `pJson` (own
+  file), the class's one JSON encoder: every number with its digits, NaN and
+  Inf `invalidJson`, a datetime without a zone `unzonedTime`, never
+  `jsonencode`, which rounds to 15 digits;
   non-integer numbers as the shortest decimal that round-trips the double --
   a `single` as the shortest that round-trips that single, `71.9` and not
   `71.9000015258789`; Python does the same for a numpy `float32` /
   `float16` (`_of_its_class`), also inside JSON -- timestamps to
-  microseconds).
+  microseconds). A value reaches it in the caller's class: a real-number
+  argument is declared `(1,1) {mustBeNumeric, mustBeReal}`, never `double`,
+  and no `double(...)` stands on the way.
   **Table/column identifiers are always supplied internally, never from
   end-user input** — preserve that invariant in any new method.
 - `pSet`/`pIsProvided` implement "omit unset Name=Value args from the INSERT
@@ -102,8 +108,9 @@ Key behaviors baked into the class:
 - Tags: `addTag`/`removeTag`/`setTag`/`registerTag`/`addTagNamespace`/
   `getEntityTags`/`findByTags` (own files) and `getTagNamespaces`/`getTags`/
   `updateTagNamespace`/`retireTag` (inline) write through `lab.fn_tag` or the
-  vocabulary tables; `Tags=`/`AnyTags=`/`NotTags=` on the `get*` methods call
-  `lab.fn_tag_match` via `pTagWhere`. Static `normalizeTag`/`parseTag`/
+  vocabulary tables; `Tags=`/`AnyTags=`/`NotTags=` on the `get*` methods keep
+  the rows whose id is in `lab.fn_find_by_tags(..., false)` (`pTagWhere`; the
+  relation read decides which rows are active). Static `normalizeTag`/`parseTag`/
   `displayTag` mirror `fn_canonical_tag` locally (keep them in step with it:
   in all three clients and in `labclient.Tags` only `A`-`Z` are folded,
   never with `lower()`, and a tag with a character outside ASCII is
@@ -165,7 +172,10 @@ Key behaviors baked into the class:
 - Retraction and housekeeping: `retractEvent(id, reason)` /
   `retractArtifact(id, reason)` (through `lab.fn_retract`), `checkIntegrity()`
   (`lab.fn_check_integrity()`), `addHusbandryBatch(T, OccurredAt=)` (one
-  weigh-in sheet in one transaction), `addArtifactFromFile(path,
+  weigh-in sheet in one transaction; with `EventIds=`, one uuid per row, each
+  event goes through `lab.fn_record_event` under its id and the SHA-256 of
+  its record, so the same sheet sent again is stored once and another sheet
+  under those ids, also one with a row more or less, is `idConflict`), `addArtifactFromFile(path,
   ProducedByEventId=, StorageRootId=, RootPath=)` (computes size and SHA-256).
 - Work recorded while the server may be unreachable: ids minted by the caller
   (`EventId=` on every `add*Event`, `ArtifactId=` on
@@ -550,7 +560,9 @@ must keep:
   would read; `WHOLE_NUMBER_COLUMNS` take a whole number, which PostgreSQL
   would otherwise round). Text carried from the database (`Text` /
   `as_stored`) passes as it is.
-- **Nothing loses digits on the way in.** A float is sent as the shortest
+- **Nothing loses digits on the way in.** A cell of a DataFrame is taken from
+  its column (`frame_records`, `cells`), never through `to_dict`, `tolist` or
+  iteration, which make a float32 a Python float. A float is sent as the shortest
   decimal that reads back as the same double (`Decimal(repr(x))`;
   `number_text`), a whole one as a whole number at any size (`exact_number`;
   `72`, not `72.0`; `2.0**53` not `...992.0`), a timestamp with microseconds

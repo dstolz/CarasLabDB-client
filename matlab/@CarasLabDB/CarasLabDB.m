@@ -2749,7 +2749,12 @@ classdef CarasLabDB < handle
         end
 
         function w = pTagWhere(obj, kind, allTags, anyTags, noneTags)
-            %PTAGWHERE The lab.fn_tag_match clause for Tags= / AnyTags= / NotTags=.
+            %PTAGWHERE The lab.fn_find_by_tags clause for Tags= / AnyTags= / NotTags=.
+            %   The function finds the matching rows once, as a set;
+            %   lab.fn_tag_match in the WHERE clause would be called for
+            %   every row. Its p_active_only is always false: the relation
+            %   the getter reads decides which rows are active, so a filter
+            %   over the full history finds superseded rows too.
             %   Returns strings(1,0) when no token was given, so pSelectFrom
             %   adds nothing. The id column comes from the fixed PTAGENTITY
             %   map, never from the caller; every token is validated locally
@@ -2763,8 +2768,8 @@ classdef CarasLabDB < handle
                 return
             end
             obj.pCheckTagFilter(kind, allTags, anyTags, noneTags);
-            w = obj.pT("fn_tag_match") + "(" + obj.sqlLiteral(kind) + ", " + ...
-                pk + "::text, " + strjoin(arrs, ", ") + ")";
+            w = pk + "::text IN (SELECT entity_id FROM " + obj.pT("fn_find_by_tags") + ...
+                "(" + obj.sqlLiteral(kind) + ", " + strjoin(arrs, ", ") + ", false))";
         end
 
         function pCheckTagFilter(obj, kind, allTags, anyTags, noneTags)
@@ -3127,6 +3132,10 @@ classdef CarasLabDB < handle
     end
 
     methods (Static, Access = private)
+        text        = pJson(v)      % the one JSON encoder; its own file
+    end
+
+    methods (Static, Access = private)
         function id = pCheckUuid(id, name)
             %PCHECKUUID A caller-minted id, checked to be a uuid and lower-cased.
             %   A missing ID is returned as it is (the database then generates
@@ -3297,21 +3306,16 @@ classdef CarasLabDB < handle
             %   char row. Anything else raises CarasLabDB:invalidVariableValue;
             %   NAME only labels the message. The number is formatted by
             %   sqlLiteral (shortest decimal that reads back as the same
-            %   double), so the numeric column stores the digits typed; an
-            %   integer class (int64, uint64, ...) is written from its own
-            %   digits, never through a double.
+            %   number of its class), so the numeric column stores the
+            %   digits typed. It is handed over in its own class: a single
+            %   or an int64 made a double is another number.
             if isnumeric(value) && isscalar(value)
-                if isinteger(value)
-                    v = value;
-                else
-                    v = double(value);
-                end
-                if ~isreal(v) || ~isfinite(v)
+                if ~isreal(value) || ~isfinite(value)
                     error("CarasLabDB:invalidVariableValue", ...
                         "Variable '%s' needs a finite real number; NaN, Inf and complex " + ...
                         "values are not stored. Use unsetVariable to clear a value.", name);
                 end
-                arg = "p_number => " + CarasLabDB.sqlLiteral(v);
+                arg = "p_number => " + CarasLabDB.sqlLiteral(value);
             elseif (isstring(value) && isscalar(value)) || ...
                     (ischar(value) && (isrow(value) || isempty(value)))
                 t = string(value);
@@ -3507,6 +3511,46 @@ classdef CarasLabDB < handle
             end
         end
 
+        function ME = pRecordError(ME)
+            %PRECORDERROR The server's own refusals of a record, as this class names them.
+            %   fn_record_event raises SQLSTATE CLB01 (the id is another record's),
+            %   CLB02 (the record is not valid) and CLB04 (a file registered only by
+            %   withdrawn rows). The database's reason stays in the message; any other
+            %   error reaches the caller as it is.
+            code = "";
+            msg = string(ME.message);
+            tok = regexp(char(string(ME.identifier)), ':(CLB0[0-9])$', 'tokens', 'once');
+            if isempty(tok)
+                tok = regexp(char(msg), '(?<![0-9A-Za-z])(CLB0[0-9])(?![0-9A-Za-z])', 'tokens', 'once');
+            end
+            if ~isempty(tok)
+                code = string(tok{1});
+            elseif contains(msg, "the record cannot be stored: ")
+                code = "CLB02";    % the driver may not carry the SQLSTATE: the messages begin as the function documents
+            elseif ~isempty(regexp(char(msg), 'event [0-9a-f-]{36} is in the database already as a different record', 'once'))
+                code = "CLB01";
+            elseif ~isempty(regexp(char(msg), 'outputs\[\d+\]: no active row describes the file ', 'once'))
+                code = "CLB04";
+            end
+            switch code
+                case "CLB01"; id = "CarasLabDB:idConflict";
+                case "CLB02"; id = "CarasLabDB:invalidValue";
+                case "CLB04"; id = "CarasLabDB:fileWithdrawn";
+                otherwise; return
+            end
+            ME = MException(id, "%s", string(ME.message));
+        end
+
+        function digest = pTextSha256(text)
+            %PTEXTSHA256 The SHA-256 of TEXT's UTF-8 bytes, 64 lower-case hexadecimal digits.
+            digester = java.security.MessageDigest.getInstance('SHA-256');
+            bytes = unicode2native(char(text), 'UTF-8');
+            digester.update(bytes, 0, numel(bytes));
+            % signed bytes, as in FILECHECKSUM
+            hexDigits = dec2hex(typecast(digester.digest(), 'uint8'), 2);
+            digest = string(lower(reshape(hexDigits', 1, [])));
+        end
+
         function s = pShortestDecimal(v)
             %PSHORTESTDECIMAL Shortest %g text (15-17 significant digits) that reads back as V.
             %   %.17g always round-trips an IEEE double, but it spells out the
@@ -3569,9 +3613,10 @@ classdef CarasLabDB < handle
             %   Handles NULLs (string(missing), the missing object, NaN, NaT,
             %   []), text (quotes doubled),
             %   numbers, logicals, datetime (timestamptz), and jsonb (struct /
-            %   containers.Map / dictionary via jsonencode, which would write
-            %   NaN and Inf as null, so they are refused: CarasLabDB:invalidJson;
-            %   or JSON text as written: CarasLabDB.jsonText).
+            %   containers.Map / dictionary via PJSON: every number with its
+            %   digits, NaN and Inf refused as CarasLabDB:invalidJson, a time
+            %   without a zone as CarasLabDB:unzonedTime; or JSON text as
+            %   written: CarasLabDB.jsonText).
             if isempty(v)
                 out = "NULL";
                 return
@@ -3622,16 +3667,7 @@ classdef CarasLabDB < handle
                 return
             end
             if isstruct(v) || isa(v, "containers.Map") || isa(v, "dictionary")
-                js = string(jsonencode(v));
-                % jsonencode writes NaN, Inf and -Inf as null by default: the
-                % value stored would not be the one given. Encoded without
-                % that conversion the text differs exactly when there is one.
-                if js ~= string(jsonencode(v, ConvertInfAndNaN=false))
-                    error("CarasLabDB:invalidJson", ...
-                        "NaN and infinite numbers cannot be written as JSON (they would be " + ...
-                        "stored as null). Leave the member out, or give it as text.");
-                end
-                out = CarasLabDB.pQuoteText(js) + "::jsonb";
+                out = CarasLabDB.pQuoteText(CarasLabDB.pJson(v)) + "::jsonb";
                 return
             end
             if islogical(v)
@@ -3689,7 +3725,7 @@ classdef CarasLabDB < handle
             %   j = CarasLabDB.jsonText('{"Th": [9, 3], "fs": 30000.0}')
             %   Pass the result where a jsonb value is taken (Parameters=,
             %   Attributes=, recordEvent's Detail and Outputs, ...). Unlike a
-            %   struct, which goes through jsonencode, the text reaches
+            %   struct, which is encoded, the text reaches
             %   PostgreSQL unchanged, so a value read from a JSON file keeps
             %   its numbers' digits rather than passing through a MATLAB
             %   double. (jsonb itself drops insignificant white space, orders

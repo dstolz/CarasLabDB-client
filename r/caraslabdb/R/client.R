@@ -636,7 +636,12 @@ CarasLabDB <- R6::R6Class(
       invisible(NULL)
     },
 
-    # The lab.fn_tag_match clause for tags / any_tags / not_tags (none: no clause).
+    # The lab.fn_find_by_tags clause for tags / any_tags / not_tags (none: no
+    # clause). The function finds the matching rows once, as a set;
+    # lab.fn_tag_match in the WHERE clause would be called for every row. Its
+    # p_active_only is always false: the relation the getter reads decides
+    # which rows are active, so a filter over the full history finds
+    # superseded rows too.
     tag_where = function(kind, tags, any_tags, not_tags, bound) {
       pk <- ENTITY_PK[[check_kind(kind)]]
       groups <- list(tag_tokens(tags), tag_tokens(any_tags), tag_tokens(not_tags))
@@ -644,8 +649,8 @@ CarasLabDB <- R6::R6Class(
       private$check_tag_filter(kind, unlist(groups))
       kind_placeholder <- bound$text(kind)
       arrays <- vapply(groups, function(g) private$text_array(g, bound), character(1))
-      paste0(private$t("fn_tag_match"), "(", kind_placeholder, ", ", pk, "::text, ",
-             paste(arrays, collapse = ", "), ")")
+      paste0(pk, "::text IN (SELECT entity_id FROM ", private$t("fn_find_by_tags"), "(",
+             kind_placeholder, ", ", paste(arrays, collapse = ", "), ", false))")
     }
   )
 )
