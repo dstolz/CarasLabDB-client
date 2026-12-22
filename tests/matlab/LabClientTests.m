@@ -1577,6 +1577,7 @@ classdef LabClientTests < matlab.unittest.TestCase
             % Two MATLABs send records of one new dataset at once: both find no session of the
             % folder and both make one. The second is refused as a duplicate, with the session
             % there; its record is sent under that session, not failed.
+            tc.registerTool(LabClientTests.DatasetTool);
             f = tc.file("sessions/race/beh.mat", 101:190);
             b = tc.record(f, Dataset=tc.datasetBlock("race", "SUBJ-1"));
             labclient.Outbox.put(b);
