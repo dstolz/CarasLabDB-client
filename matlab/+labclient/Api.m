@@ -121,6 +121,9 @@ classdef Api
     %            (a full disk); Outbox.unreadable, counts().unreadable and
     %            flush().unreadable give damaged files, and Outbox.list
     %            (State=) takes several states.
+    %          - a correction (supersedeEvent, Supersedes= on an add*Event)
+    %            also takes over an input edge or a file that another
+    %            computer added to the old event while it began.
     %
     %   The version is about what programs call. The format of a record
     %   (labclient.Bundles.Format) and the schema of the database
