@@ -2036,7 +2036,7 @@ classdef CarasLabDB < handle
             s = obj.pSet(s, "notes", opts.Notes);
             s = obj.pSet(s, "created_by", obj.pCreatedBy(opts.CreatedBy));
             if withPups
-                litterId = obj.pTransact(@() obj.pInsertLitterWithPups(s, opts));
+                litterId = obj.pInsertLitterWithPups(s, opts);
             else
                 litterId = obj.pInsertReturning(obj.pT("litter"), s, "litter_id");
             end
@@ -2286,6 +2286,8 @@ classdef CarasLabDB < handle
     % Private helpers used by both inline and external methods
     % ==================================================================
     methods (Access = private)
+        sql         = pLitterPupsCall(obj, litterSql, pups, opts)
+
         function w = pProjectMemberWhere(obj, projectId, personId)
             %PPROJECTMEMBERWHERE The WHERE clause naming one lab.project_member row.
             w = "project_id = " + obj.sqlLiteral(projectId) + ...
@@ -2344,10 +2346,20 @@ classdef CarasLabDB < handle
         end
 
         function litterId = pInsertLitterWithPups(obj, s, opts)
-            %PINSERTLITTERWITHPUPS A litter and its pups; run inside PTRANSACT (ADDLITTER).
-            litterId = obj.pInsertReturning(obj.pT("litter"), s, "litter_id");
-            obj.addLitterPups(litterId, opts.Pups, ProjectId=opts.ProjectId, ...
-                SpeciesCode=opts.SpeciesCode, CreatedBy=opts.CreatedBy);
+            %PINSERTLITTERWITHPUPS A litter and its pups in one statement (ADDLITTER).
+            %   One statement and not two in a transaction: the driver rolls
+            %   back and sends a failed FETCH again, so a refused pup would
+            %   be reported as "there is no litter ..." (the litter was just
+            %   rolled back) and not with the database's reason.
+            call = obj.pLitterPupsCall("l.litter_id", opts.Pups, opts);
+            T = obj.pWrite("WITH new_litter AS (" + CarasLabDB.pInsertSql(obj.pT("litter"), s) + ...
+                " RETURNING litter_id) SELECT l.litter_id FROM new_litter l CROSS JOIN LATERAL " + ...
+                call + ";");
+            if height(T) == 0
+                error("CarasLabDB:insertFailed", "Insert into %s returned no rows.", obj.pT("litter"));
+            end
+            ids = CarasLabDB.pColText(T.litter_id);
+            litterId = ids(1);
         end
 
         function n = pUpdate(obj, tableRef, s, whereClause, keyCol)

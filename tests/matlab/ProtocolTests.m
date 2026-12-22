@@ -160,6 +160,18 @@ classdef (SharedTestFixtures = {LabScratchDb}) ProtocolTests < matlab.unittest.T
             tc.verifySubstring(conn.Log(end), "[{""subject_id"":""SUBJ-ID-0501"",""sex"":""F"",""birth_weight_g"":2.9}," + ...
                 "{""subject_id"":""SUBJ-ID-0502"",""birth_weight_g"":0.6666666666666666}]");
             tc.verifySubstring(conn.Log(end), "'p'::uuid, 'meriones_unguiculatus', ");
+            % With the litter, in one statement: a refused pup's reason reaches the caller.
+            conn.clearLog();
+            try
+                db.addLitter(LitterId="L-1", Pups="SUBJ-ID-0501", ProjectId="p");
+            catch
+                % only the statement matters here
+            end
+            sent = conn.Log(contains(conn.Log, "litter"));
+            tc.assertSize(sent, [1 1]);
+            tc.verifySubstring(sent, "WITH new_litter AS (INSERT INTO lab.litter");
+            tc.verifySubstring(sent, "RETURNING litter_id) SELECT l.litter_id FROM new_litter l " + ...
+                "CROSS JOIN LATERAL lab.fn_add_litter_pups(l.litter_id, ");
             % Refused before anything is sent.
             conn.clearLog();
             tc.verifyError(@() db.updateBreederPair("GG", Notes="x", Clear="notes"), ...

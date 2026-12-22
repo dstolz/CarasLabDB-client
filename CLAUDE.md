@@ -237,7 +237,10 @@ Key behaviors baked into the class:
   SpeciesCode=)` (own file) registers a litter's pups through
   `lab.fn_add_litter_pups`, which decides their date of birth, parents and
   species from the records (none of that is in a client), and
-  `addLitter(Pups=)` does it with the litter in one `pTransact`.
+  `addLitter(Pups=)` does it with the litter in one statement (in MATLAB: a
+  failed `fetch` is sent again after a rollback, and a second statement would
+  then report "there is no litter" in place of the database's reason; Python
+  and R use one transaction).
   `getBreederPairs`, `getLitters`,
   `getProtocols` (with `is_expired`), `addBreederPair`, `addLitter`,
   `addProtocol` and `setProtocolSpeciesLimit(protocolCode, speciesCode,
