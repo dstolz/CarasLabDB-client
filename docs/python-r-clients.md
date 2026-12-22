@@ -302,11 +302,10 @@ These are the MATLAB class's workflows, unchanged:
 
 - `supersede_event` / `supersede_artifact`, and `supersedes=` on an
   `add_*_event` method or `add_artifact`, insert a superseding row in one
-  transaction. Every column not overridden is carried forward exactly: Python
-  has the database copy it (`lab.fn_supersede_event`,
+  transaction. Every column not overridden is carried forward exactly: the
+  database copies it (`lab.fn_supersede_event`,
   `lab.fn_supersede_artifact`; [architecture.md](architecture.md) section 5),
-  R as the text PostgreSQL prints for it, so it never passes through a float
-  or a date-time of the client. The correction takes over the input edges
+  so it never passes through a float or a date-time of the client. The correction takes over the input edges
   (`carry_inputs`), re-points the files the event produced, and carries the
   current tags (a retired tag is skipped with the warning
   `retiredTagsNotCarried`); the database carries the variables.

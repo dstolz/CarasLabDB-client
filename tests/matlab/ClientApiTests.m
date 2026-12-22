@@ -612,6 +612,210 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             tc.verifySubstring(conn.Log(end), "source_artifact_id = '" + ClientApiTests.OutputId + "'");
         end
 
+        function aCorrectionOfAnEventIsOneCall(tc)
+            % supersedeEvent sends the changes, an add*Event with Supersedes= the whole new record;
+            % the reading and the carrying are the server's.
+            [db, conn] = ClientApiTests.recordingDb();
+            conn.Results("fn_supersede_event") = ClientApiTests.jsonAnswer("{""event_id"": """ + ...
+                ClientApiTests.OutputId + """, ""inputs_carried"": 0, ""tags_carried"": [], " + ...
+                """retired_tags"": [], ""artifacts"": []}");
+            old = ClientApiTests.EventId;
+            id = db.supersedeEvent(upper(old), Notes="x", ...
+                DetailOverrides=struct("weight_g", 71.9, "water_ml", missing));
+            tc.verifyEqual(id, ClientApiTests.OutputId);
+            tc.assertSize(conn.Log, [1 1], "one statement");
+            tc.verifyTrue(startsWith(conn.Log(1), "SELECT lab.fn_supersede_event('" + old + "'::uuid, "), conn.Log(1));
+            tc.verifyTrue(endsWith(conn.Log(1), ", true, true, '" + ClientApiTests.PersonId + ...
+                "'::uuid)::text AS answer;"), conn.Log(1));
+            tc.verifyEqual(ClientApiTests.sentJson(conn), ["{""notes"":""x""}", "{""weight_g"":71.9,""water_ml"":null}"]);
+            tc.verifyEqual([conn.Commits conn.Rollbacks], [1 0]);
+
+            conn.clearLog();
+            t = datetime(2026, 7, 2, 10, 0, 0, "TimeZone", "UTC");
+            id = db.addHusbandryEvent(OccurredAt=t, SubjectId="SUBJ-ID-0123", Measure="weight", WeightG=single(71.9), ...
+                Supersedes=old, CarryInputs=false);
+            tc.verifyEqual(id, ClientApiTests.OutputId);
+            tc.assertSize(conn.Log, [1 1], "one statement");
+            tc.verifyTrue(endsWith(conn.Log(1), ", false, false, '" + ClientApiTests.PersonId + ...
+                "'::uuid)::text AS answer;"), conn.Log(1));
+            tc.verifyEqual(ClientApiTests.sentJson(conn), ["{""event_type"":""husbandry""," + ...
+                """occurred_at"":""2026-07-02T10:00:00.000000+00:00"",""subject_id"":""SUBJ-ID-0123""," + ...
+                """recorded_by"":""" + ClientApiTests.PersonId + """}", "{""measure"":""weight"",""weight_g"":71.9}"]);
+
+            % the tags the function left out are said, the event's and each file's
+            conn.Results("fn_supersede_event") = ClientApiTests.jsonAnswer("{""event_id"": """ + ...
+                ClientApiTests.OutputId + """, ""retired_tags"": [""topic:a"", ""topic:b""], ""artifacts"": [" + ...
+                "{""artifact_id"": ""n1"", ""retired_tags"": [], ""old_artifact_id"": ""o1""}, " + ...
+                "{""artifact_id"": ""n2"", ""retired_tags"": [""topic:c""], ""old_artifact_id"": ""o2""}]}");
+            lastwarn("");
+            db.supersedeEvent(old);
+            [msg, warned] = lastwarn();
+            tc.verifyEqual(string(warned), "CarasLabDB:retiredTagsNotCarried");
+            tc.verifySubstring(string(msg), "artifact n2 supersedes o2, whose retired tag(s) topic:c were not carried");
+        end
+
+        function theOverridesOfACorrectionTravelAsGiven(tc)
+            % Every digit; no value as null; JSON text as written; and what is refused is refused before anything is sent.
+            [db, conn] = ClientApiTests.recordingDb();
+            conn.Results("fn_supersede_event") = ClientApiTests.jsonAnswer("{""event_id"": """ + ...
+                ClientApiTests.OutputId + """, ""retired_tags"": [], ""artifacts"": []}");
+            t = datetime(2026, 7, 2, 10, 0, 0, 250, "TimeZone", "UTC");
+            ev = struct("event_id", ClientApiTests.InputId, "recorded_at", t, "subject_id", 'SUBJ-ID-0123', ...
+                "session_id", string(missing), "attributes", '{"gain": 0.19500}');
+            d = struct("sample_rate_hz", 0.1 + 0.2, "duration_s", single(0.1), "n_channels", int64(64), ...
+                "probe_id", NaN, "modality", [], "stimulus_protocol", "it's a\b", ...
+                "hardware_config", CarasLabDB.jsonText('{"fs": 30000.0}'));
+            db.supersedeEvent(ClientApiTests.EventId, EventOverrides=ev, DetailOverrides=d);
+            sent = ClientApiTests.sentJson(conn);
+            tc.verifyEqual(sent(1), "{""event_id"":""" + ClientApiTests.InputId + """," + ...
+                """recorded_at"":""2026-07-02T10:00:00.250000+00:00"",""subject_id"":""SUBJ-ID-0123""," + ...
+                """session_id"":null,""attributes"":""{\""gain\"": 0.19500}""}");
+            tc.verifyEqual(sent(2), "{""sample_rate_hz"":0.30000000000000004,""duration_s"":0.1,""n_channels"":64," + ...
+                """probe_id"":null,""modality"":null,""stimulus_protocol"":""it's a\\b""," + ...
+                """hardware_config"":{""fs"": 30000.0}}");
+
+            conn.clearLog();
+            id = ClientApiTests.EventId;
+            cases = {
+                "CarasLabDB:invalidValue", @() db.supersedeEvent("nope")
+                "CarasLabDB:invalidValue", @() db.supersedeArtifact("nope")
+                "CarasLabDB:invalidValue", @() db.supersedeEvent(string(missing))
+                "CarasLabDB:supersedesNotOverridable", @() db.supersedeEvent(id, EventOverrides=struct("supersedes", id))
+                "CarasLabDB:supersedesNotOverridable", @() db.supersedeArtifact(id, Overrides=struct("supersedes", id))
+                "CarasLabDB:unzonedTime", @() db.supersedeEvent(id, EventOverrides=struct("occurred_at", datetime(2026, 7, 2)))
+                "CarasLabDB:invalidValue", @() db.supersedeEvent(id, EventOverrides=struct("occurred_at", "2026-07-02 10:00"))
+                "CarasLabDB:invalidValue", @() db.supersedeEvent(id, DetailOverrides=struct("n_channels", 64.6))
+                "CarasLabDB:invalidJson", @() db.supersedeEvent(id, DetailOverrides=struct("parameters", struct("x", Inf)))
+                "CarasLabDB:nonFiniteValue", @() db.supersedeEvent(id, DetailOverrides=struct("weight_g", Inf))
+                "CarasLabDB:scalarExpected", @() db.supersedeEvent(id, DetailOverrides=struct("weight_g", [70 71]))
+                "CarasLabDB:scalarExpected", @() db.supersedeEvent(id, DetailOverrides=struct("task", ["a" "b"]))
+                };
+            for k = 1:size(cases, 1)
+                tc.verifyError(cases{k, 2}, cases{k, 1}, "case " + k);
+            end
+            tc.verifyEmpty(conn.Log, "nothing is sent for a correction that fails its checks");
+        end
+
+        function aCorrectionOfAnArtifactIsOneCall(tc)
+            [db, conn] = ClientApiTests.recordingDb();
+            conn.Results("fn_supersede_artifact") = ClientApiTests.jsonAnswer("{""artifact_id"": """ + ...
+                ClientApiTests.EventId + """, ""tags_carried"": [], ""retired_tags"": [""topic:x""]}");
+            old = ClientApiTests.OutputId;
+            id = tc.verifyWarning(@() db.supersedeArtifact(old, Overrides=struct("format", missing)), ...
+                "CarasLabDB:retiredTagsNotCarried");
+            tc.verifyEqual(id, ClientApiTests.EventId);
+            tc.assertSize(conn.Log, [1 1], "one statement");
+            tc.verifyTrue(startsWith(conn.Log(1), "SELECT lab.fn_supersede_artifact('" + old + "'::uuid, "), conn.Log(1));
+            tc.verifyTrue(endsWith(conn.Log(1), ", true, '" + ClientApiTests.PersonId + "'::uuid)::text AS answer;"), conn.Log(1));
+            tc.verifyEqual(ClientApiTests.sentJson(conn), "{""format"":null}");
+
+            conn.Results("fn_supersede_artifact") = ClientApiTests.jsonAnswer("{""artifact_id"": """ + ...
+                ClientApiTests.EventId + """, ""tags_carried"": [""topic:x""], ""retired_tags"": []}");
+            conn.clearLog();
+            id = db.addArtifact(ProducedByEventId=ClientApiTests.EventId, StorageRootId=3, RelativePath="f.dat", ...
+                Checksum=ClientApiTests.Hash, SizeBytes=10, Supersedes=old);
+            tc.verifyEqual(id, ClientApiTests.EventId);
+            tc.assertSize(conn.Log, [1 1], "one statement");
+            tc.verifyTrue(endsWith(conn.Log(1), ", false, '" + ClientApiTests.PersonId + "'::uuid)::text AS answer;"), conn.Log(1));
+            tc.verifyEqual(ClientApiTests.sentJson(conn), "{""produced_by_event_id"":""" + ClientApiTests.EventId + ...
+                """,""storage_root_id"":3,""relative_path"":""f.dat"",""checksum"":""" + ClientApiTests.Hash + ...
+                """,""size_bytes"":10,""created_by"":""" + ClientApiTests.PersonId + """}");
+        end
+
+        function aMoveAndACopyAreOneCallEach(tc)
+            [db, conn] = ClientApiTests.recordingDb();
+            id = ClientApiTests.OutputId;
+            new = ClientApiTests.EventId;
+            t = datetime(2026, 7, 2, 10, 0, 0, "TimeZone", "UTC");
+            stamp = "2026-07-02T10:00:00.000000+00:00";
+            conn.Results("fn_record_artifact_move") = ClientApiTests.jsonAnswer("{""registered"": true, " + ...
+                """not_carried"": [], ""tags_carried"": [""tag:pilot""], ""disposition_id"": 3, " + ...
+                """verification_id"": 7, ""variables_carried"": 2, ""successor_artifact_id"": """ + new + """}");
+            out = db.recordArtifactMove(id, StorageRootId=3, RelativePath="a\b.dat", OccurredAt=t, ...
+                ObservedChecksum=" " + upper(ClientApiTests.Hash), VerifiedAt=t);
+            tc.verifyEqual(out, struct("SuccessorArtifactId", new, "Registered", true, "VerificationId", 7, ...
+                "DispositionId", 3, "TagsCarried", "tag:pilot", "VariablesCarried", 2, "NotCarried", strings(0, 1)));
+            tc.assertSize(conn.Log, [1 1], "one statement");
+            tc.verifyTrue(startsWith(conn.Log(1), "SELECT lab.fn_record_artifact_move(") & ...
+                endsWith(conn.Log(1), "'::jsonb)::text AS answer;"), conn.Log(1));
+            rec = jsondecode(char(ClientApiTests.sentJson(conn)));
+            tc.verifyEqual(string(fieldnames(rec)), ["artifact_id"; "storage_root_id"; "relative_path"; "occurred_at"; ...
+                "observed_checksum"; "verified_at"; "recorded_by"]);
+            tc.verifyEqual([string(rec.artifact_id), string(rec.relative_path), string(rec.occurred_at), ...
+                lower(string(rec.observed_checksum)), string(rec.verified_at), string(rec.recorded_by)], ...
+                [id, "a\b.dat", stamp, ClientApiTests.Hash, stamp, ClientApiTests.PersonId], "the path as given");
+            tc.verifyEqual(rec.storage_root_id, 3);
+
+            % no check given; what was left out is listed, and said in one warning
+            conn.clearLog();
+            conn.Results("fn_record_artifact_copy") = ClientApiTests.jsonAnswer("{""registered"": false, " + ...
+                """not_carried"": [""tag stage:raw: x"", ""variable side: y""], ""tags_carried"": [], ""copy_id"": 4, " + ...
+                """verification_id"": null, ""variables_carried"": 0, ""copy_artifact_id"": """ + new + """}");
+            out = tc.verifyWarning(@() db.recordArtifactCopy(id, StorageRootId=3, RelativePath="b.dat", Note="backup"), ...
+                "CarasLabDB:notCarried");
+            tc.verifyEqual(out, struct("CopyArtifactId", new, "Registered", false, "VerificationId", NaN, ...
+                "CopyId", 4, "TagsCarried", strings(1, 0), "VariablesCarried", 0, ...
+                "NotCarried", ["tag stage:raw: x"; "variable side: y"]));
+            tc.assertSize(conn.Log, [1 1], "one statement");
+            tc.verifyEqual(ClientApiTests.sentJson(conn), "{""source_artifact_id"":""" + id + ...
+                """,""storage_root_id"":3,""relative_path"":""b.dat"",""note"":""backup"",""recorded_by"":""" + ...
+                ClientApiTests.PersonId + """}");
+
+            % a time names its zone
+            conn.clearLog();
+            tc.verifyError(@() db.recordArtifactMove(id, StorageRootId=3, RelativePath="b.dat", ...
+                OccurredAt=datetime(2026, 7, 2)), "CarasLabDB:unzonedTime");
+            tc.verifyError(@() db.recordArtifactCopy(id, StorageRootId=3, RelativePath="b.dat", ...
+                ObservedChecksum=ClientApiTests.Hash, VerifiedAt=datetime(2026, 7, 2)), "CarasLabDB:unzonedTime");
+            tc.verifyEmpty(conn.Log);
+        end
+
+        function correctionsNameTheServersRefusalsAndKeepItsReason(tc)
+            t = datetime(2026, 7, 2, 10, 0, 0, "TimeZone", "UTC");
+            id = ClientApiTests.EventId;
+            event = @(db) db.supersedeEvent(id);
+            file = @(db) db.supersedeArtifact(id);
+            move = @(db) db.recordArtifactMove(id, StorageRootId=1, RelativePath="b.dat", OccurredAt=t);
+            copy = @(db) db.recordArtifactCopy(id, StorageRootId=1, RelativePath="b.dat");
+            cases = {
+                event, "fn_supersede_event", "CLB02", "CarasLabDB:invalidValue", ...
+                    "the record cannot be stored: event.note: is not a column of lab.event"
+                event, "fn_supersede_event", "CLB05", "CarasLabDB:eventNotFound", "no event with id " + id
+                event, "fn_supersede_event", "CLB09", "CarasLabDB:detailNotFound", ...
+                    "no detail row for event " + id + " (type husbandry): it cannot be corrected"
+                file, "fn_supersede_artifact", "CLB06", "CarasLabDB:artifactNotFound", "no artifact with id " + id
+                move, "fn_record_artifact_move", "CLB06", "CarasLabDB:artifactNotFound", ...
+                    "no active artifact with id " + id + ": a move is recorded against the current row"
+                move, "fn_record_artifact_move", "CLB07", "CarasLabDB:checksumMismatch", ...
+                    "the file at b.dat has checksum aa, not the bb of artifact " + id + ": it is not the same bytes"
+                copy, "fn_record_artifact_copy", "CLB08", "CarasLabDB:fileRecordedGone", ...
+                    "the file is recorded as gone: artifact " + id + " describes these bytes at b.dat"
+                };
+            for k = 1:size(cases, 1)
+                for withCode = [true false]
+                    [db, conn] = ClientApiTests.recordingDb();
+                    code = "";
+                    if withCode; code = ":" + cases{k, 3}; end
+                    conn.Errors(char(cases{k, 2})) = MException("MATLAB:database:error" + code, "%s", ...
+                        "ERROR: " + cases{k, 5});
+                    err = [];
+                    try
+                        cases{k, 1}(db);
+                    catch err
+                    end
+                    tc.assertNotEmpty(err, cases{k, 5});
+                    tc.verifyEqual(string(err.identifier), cases{k, 4}, cases{k, 3} + " " + withCode);
+                    tc.verifySubstring(string(err.message), cases{k, 5}, "the database's reason stays");
+                    tc.verifyEqual([conn.Commits conn.Rollbacks], [0 1]);
+                end
+            end
+            % any other error reaches the caller as it is
+            [db, conn] = ClientApiTests.recordingDb();
+            conn.Errors("fn_supersede_event") = MException("MATLAB:database:error", "%s", ...
+                'ERROR: duplicate key value violates unique constraint "uq_event_supersedes"');
+            tc.verifyError(@() db.supersedeEvent(id), "MATLAB:database:error");
+        end
+
         function presentOnlyReadsArtifactPresent(tc)
             [db, conn] = ClientApiTests.recordingDb();
             db.getArtifacts(PresentOnly=true);
@@ -799,6 +1003,50 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             tc.verifyError(@() db.recordEvent("analysis", args{:}), ?MException);
             tc.verifyEqual(fx.counts(), before);
             tc.verifyEmpty(db.getEvents(EventId=ids.EventId, ActiveOnly=false));
+        end
+
+        function theOverridesOfACorrectionAreStoredAsGiven(tc)
+            % What an override stores, against the database: the value as given, NULL for no value,
+            % the caller's own event id; what the database sets itself, a name that is no column and a
+            % value its column does not take are refused together, with nothing written.
+            db = tc.requireDb();
+            fx = tc.Fx;
+            w = fx.makeWorld("ovr", 1);
+            minted = ClientApiTests.newId(fx);
+            newE = db.supersedeEvent(w.EventId, EventOverrides=struct("event_id", minted, ...
+                "attributes", '{"gain": 0.19500}'), DetailOverrides=struct("sample_rate_hz", single(24414.06), ...
+                "duration_s", NaN, "hardware_config", struct("third", 1/3)));
+            tc.verifyEqual(newE, minted);
+            tc.verifyEqual(string(fx.scalar("SELECT concat_ws('|', e.attributes, d.sample_rate_hz, " + ...
+                "d.duration_s IS NULL, d.hardware_config) FROM lab.event e JOIN lab.recording_event d USING (event_id) " + ...
+                "WHERE e.event_id = " + LabScratchDb.quote(minted))), ...
+                "{""gain"": 0.19500}|24414.06|t|{""third"": 0.3333333333333333}");
+            before = fx.counts();
+            err = [];
+            try
+                db.supersedeEvent(newE, EventOverrides=struct("note", "x"), ...
+                    DetailOverrides=struct("probe", 1, "probe_id", "x"));
+            catch err
+            end
+            tc.assertNotEmpty(err);
+            tc.verifyEqual(string(err.identifier), "CarasLabDB:invalidValue");
+            for name = ["event.note:", "detail.probe:", "detail.probe_id:"]
+                tc.verifySubstring(string(err.message), name);
+            end
+            tc.verifyError(@() db.supersedeEvent(newE, EventOverrides=struct("recorded_login", "x")), ...
+                "CarasLabDB:invalidValue", "stamped by the database");
+            tc.verifyError(@() db.supersedeEvent(newE, DetailOverrides=struct("hardware_config", "not JSON")), ...
+                "CarasLabDB:invalidValue");
+            nobody = ClientApiTests.newId(fx);
+            tc.verifyError(@() db.supersedeEvent(nobody), "CarasLabDB:eventNotFound");
+            tc.verifyError(@() db.supersedeArtifact(nobody), "CarasLabDB:artifactNotFound");
+            tc.verifyError(@() db.recordArtifactCopy(nobody, StorageRootId=fx.RootId, RelativePath="mt/x.dat"), ...
+                "CarasLabDB:artifactNotFound");
+            t = datetime(2026, 11, 3, 9, 0, 0, "TimeZone", "UTC");
+            tc.verifyError(@() db.addRecordingEvent(OccurredAt=t, SubjectId=w.SubjectId, SessionId=w.SessionId, ...
+                Supersedes=nobody), "CarasLabDB:eventNotFound");
+            tc.verifyError(@() db.supersedeEvent(w.EventId), ?MException, "corrected already");
+            tc.verifyEqual(fx.counts(), before, "nothing written");
         end
 
         function dispositionsSayWhereAFileIs(tc)
@@ -1182,6 +1430,26 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             %SEND db.recordEvent("analysis", ...) with the fields of struct A as Name=Value arguments.
             args = namedargs2cell(a);
             out = db.recordEvent("analysis", args{:});
+        end
+
+        function T = jsonAnswer(text)
+            %JSONANSWER A server function's jsonb answer TEXT, as the fetch of its one statement returns it.
+            T = table(string(text), 'VariableNames', {'answer'});
+        end
+
+        function texts = sentJson(conn)
+            %SENTJSON The jsonb arguments of the statement a connection was sent last, as the JSON text of each, in order.
+            stmt = char(conn.Log(end));
+            found = regexp(stmt, "(E?'(?:[^']|'')*')::jsonb", "tokens");
+            texts = strings(1, numel(found));
+            for k = 1:numel(found)
+                lit = string(found{k}{1});
+                isEscaped = startsWith(lit, "E");
+                if isEscaped; lit = extractAfter(lit, 1); end
+                text = replace(extractBetween(lit, 2, strlength(lit) - 1), "''", "'");
+                if isEscaped; text = replace(text, "\\", "\"); end
+                texts(k) = text;
+            end
         end
 
         function T = answer(outcome, outputs, unchanged, skippedInputs, skippedReplaces)

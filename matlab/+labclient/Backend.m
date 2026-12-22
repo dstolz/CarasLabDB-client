@@ -44,7 +44,8 @@ classdef (Abstract) Backend < handle
     %     id = b.addArtifact(a)      % a: ArtifactId ("" none: the database gives one, returned),
     %                                %   ProducedByEventId, StorageRootId, RelativePath,
     %                                %   Checksum, SizeBytes, Role, Format, AttributesJson (one file, filed
-    %                                %   under its event's subject and session)
+    %                                %   under its event's subject and session; refused for an event that
+    %                                %   was corrected: a new file belongs to the version in force)
     %     T = b.subjectCurrent(ids)  % lab.subject_current rows of subject ids IDS (none for an unknown one)
     %     T = b.variableValues(name, kind)   % variable_current: entity_kind, entity_id, value, value_num, value_text, units, set_at
     %     T = b.entityTags(kind, ids)        % the current tags of the KIND rows IDS (lab.tag_current): entity_id, tag,
