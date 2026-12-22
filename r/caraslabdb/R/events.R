@@ -58,45 +58,59 @@ CarasLabDB$set("private", "event_base", function(
 # therefore never commit an event whose edges, files or tags are only half
 # carried.
 CarasLabDB$set("private", "insert_event", function(base, table, detail, carry_inputs = TRUE) {
-  private$transact(function() {
-    inputs <- list()
-    artifacts <- list()
-    old <- stored_text(base$supersedes)
-    if (is_provided(old)) {
-      if (flag_or(carry_inputs, "carry_inputs", TRUE)) {
-        inputs <- private$rows_as_text("event_input", "r.event_id = $1::uuid", old,
-                                       "artifact_id")
-        inputs <- lapply(inputs, function(edge) edge[names(edge) != "event_id"])
-      }
-      artifacts <- lapply(
-        private$rows_as_text("artifact_active", "r.produced_by_event_id = $1::uuid", old,
-                             "artifact_id"),
-        function(row) private$artifact_successor(row))
-    }
-    private$insert_event_rows(base, table, detail, inputs, artifacts)
-  })
+  # Judged here, not where it is first used: arguments are evaluated lazily.
+  if (is_provided(stored_text(base$supersedes))) {
+    carry_inputs <- flag_or(carry_inputs, "carry_inputs", TRUE)
+  }
+  private$transact(function() private$insert_event_rows(base, table, detail, carry_inputs))
 })
 
-# The writes of insert_event. Run only inside a transaction.
-CarasLabDB$set("private", "insert_event_rows", function(base, table, detail, inputs,
-                                                        artifacts) {
+# What a correction of event OLD takes over: a list of inputs (edges) and
+# artifacts (the successors of its active files), as insert lists of exact
+# text whose event_id / produced_by_event_id the caller sets. recorded_at and
+# recorded_login of an edge are the database's, and not carried.
+#
+# Run only after the successor is inserted, in the same transaction: from that
+# insert on the database accepts no further edge on OLD, so an edge committed
+# by another computer up to then is in this read. (A file registered as OLD's
+# is not refused: one committed after this read stays with OLD, and
+# lab.fn_check_integrity() reports artifact_producer_superseded.)
+CarasLabDB$set("private", "carried_provenance", function(old, carry_inputs) {
+  inputs <- list()
+  if (carry_inputs) {
+    inputs <- lapply(
+      private$rows_as_text("event_input", "r.event_id = $1::uuid", old, "artifact_id"),
+      function(edge) edge[!(names(edge) %in% c("event_id", "recorded_at", "recorded_login"))])
+  }
+  artifacts <- lapply(
+    private$rows_as_text("artifact_active", "r.produced_by_event_id = $1::uuid", old,
+                         "artifact_id"),
+    function(row) private$artifact_successor(row))
+  list(inputs = inputs, artifacts = artifacts)
+})
+
+# The statements of insert_event. Run only inside a transaction.
+CarasLabDB$set("private", "insert_event_rows", function(base, table, detail,
+                                                        carry_inputs = TRUE) {
   event_id <- private$insert_returning("event", base, "event_id")
   detail <- put(detail, "event_id", event_id)
   if (!("event_type" %in% names(detail))) detail <- put(detail, "event_type", base$event_type)
   private$insert(table, detail)
-  for (edge in inputs) {
+  old <- stored_text(base$supersedes)
+  if (!is_provided(old)) return(event_id)
+  carried <- private$carried_provenance(old, carry_inputs)
+  for (edge in carried$inputs) {
     private$insert("event_input", put(edge, "event_id", event_id))
   }
-  old <- stored_text(base$supersedes)
-  if (is_provided(old)) private$carry_tags("event", old, event_id)
-  if (!length(artifacts)) return(event_id)
+  private$carry_tags("event", old, event_id)
+  if (!length(carried$artifacts)) return(event_id)
   # The files follow the corrected event. The new event's subject and
   # session are read back as stored, i.e. after the database has derived the
   # subject from the session, and each re-pointed file is filed under them;
   # where the event names none the file keeps its own. A correction that
   # moves an event to another animal or session thus moves its files too.
   stored <- private$rows_as_text("event", "r.event_id = $1::uuid", event_id, "event_id")
-  for (artifact in artifacts) {
+  for (artifact in carried$artifacts) {
     artifact <- put(artifact, "produced_by_event_id", event_id)
     if (length(stored)) {
       for (column in c("subject_id", "session_id")) {
@@ -436,7 +450,7 @@ CarasLabDB$set("public", "add_husbandry_batch", function(
       detail <- set_if(detail, "weight_g", weight[i])
       detail <- set_if(detail, "water_ml", water[i])
       detail <- set_if(detail, "health_status", health[i])
-      ids[i] <<- private$insert_event_rows(base, "husbandry_event", detail, list(), list())
+      ids[i] <<- private$insert_event_rows(base, "husbandry_event", detail)
     }
   })
   ids
