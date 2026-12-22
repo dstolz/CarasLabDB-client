@@ -2287,6 +2287,7 @@ classdef CarasLabDB < handle
     % ==================================================================
     methods (Access = private)
         sql         = pLitterPupsCall(obj, litterSql, pups, opts)
+        out         = pRecordPlace(obj, what, artifactId, opts)
 
         function w = pProjectMemberWhere(obj, projectId, personId)
             %PPROJECTMEMBERWHERE The WHERE clause naming one lab.project_member row.
@@ -2393,22 +2394,11 @@ classdef CarasLabDB < handle
 
         function eventId = pInsertEvent(obj, base, detailTable, detail, opts)
             %PINSERTEVENT Insert the base event and its detail row in one transaction.
-            %   The one write path of every event, new or correcting.
-            %
-            %   When BASE sets supersedes (supersedeEvent, or Supersedes= on an
-            %   addXEvent method) the new event is a correction, and it takes
-            %   over the superseded event's provenance in the same transaction
-            %   (PINSERTEVENTROWS; PCARRYPROVENANCE reads what is taken over):
-            %     * its event_input edges are copied to the new event, unless
-            %       CarryInputs=false (the caller re-declares them);
-            %     * every active artifact it produced is superseded by a row
-            %       produced by the new event and filed under the new event's
-            %       subject and session;
-            %     * its current tags, and each re-pointed artifact's, are
-            %       copied onto the new rows (PCARRYTAGS).
-            %   A correction can therefore never commit an event whose edges,
-            %   files or tags are only half-carried over, whichever method
-            %   made it.
+            %   The one write path of the addXEvent methods. When BASE sets
+            %   supersedes (their Supersedes=) the new event is a correction,
+            %   which the server writes with all that it takes over from the
+            %   corrected event (PSUPERSEDEEVENT); CarryInputs=false leaves
+            %   that event's input edges out, for the caller to re-declare.
             arguments
                 obj (1,1) CarasLabDB
                 base (1,1) struct
@@ -2416,103 +2406,74 @@ classdef CarasLabDB < handle
                 detail (1,1) struct
                 opts.CarryInputs (1,1) logical = true
             end
-            eventId = obj.pTransact(@() ...
-                obj.pInsertEventRows(base, detailTable, detail, opts.CarryInputs));
+            if isfield(base, "supersedes")
+                oldEventId = CarasLabDB.pCheckUuid(base.supersedes, "Supersedes");
+                eventId = obj.pSupersedeEvent(oldEventId, rmfield(base, "supersedes"), ...
+                    detail, false, opts.CarryInputs);
+                return
+            end
+            eventId = obj.pTransact(@() obj.pInsertEventRows(base, detailTable, detail));
         end
 
-        function [inputs, artifacts] = pCarryProvenance(obj, oldEventId, carryInputs)
-            %PCARRYPROVENANCE What a correction of event OLDEVENTID takes over from it.
-            %   INPUTS is a cell array of lab.event_input insert structs
-            %   (artifact_id, role; event_id is set on insert), one per edge
-            %   of the old event, or empty when CARRYINPUTS is false.
-            %   ARTIFACTS is a cell array of lab.artifact insert structs, the
-            %   successor of each active artifact the old event produced
-            %   (PARTIFACTSUCCESSOR; produced_by_event_id, subject_id and
-            %   session_id are set on insert). Rows are read as exact text
-            %   (PROWSASTEXT), so nothing carried passes through a double.
-            %   recorded_at and recorded_login of an edge are the database's,
-            %   and not carried.
-            %
-            %   Run only inside PTRANSACT, after the successor is inserted:
-            %   from that insert on the database accepts no further edge on
-            %   the old event, so an edge committed by another computer up to
-            %   then is in this read. (A file registered as the old event's is
-            %   not refused: one committed after this read stays with it, and
-            %   lab.fn_check_integrity reports artifact_producer_superseded.)
-            arguments
-                obj (1,1) CarasLabDB
-                oldEventId (1,1) string
-                carryInputs (1,1) logical = true
-            end
-            litOld = obj.sqlLiteral(oldEventId);
-            inputs = {};
-            if carryInputs
-                inputs = obj.pRowsAsText(obj.pT("event_input"), ...
-                    "r.event_id = " + litOld, "artifact_id");
-                for k = 1:numel(inputs)
-                    inputs{k} = rmfield(inputs{k}, intersect(fieldnames(inputs{k}), ...
-                        {'event_id', 'recorded_at', 'recorded_login'}));
-                end
-            end
-            artifacts = obj.pRowsAsText(obj.pT("artifact_active"), ...
-                "r.produced_by_event_id = " + litOld, "artifact_id");
-            for k = 1:numel(artifacts)
-                artifacts{k} = obj.pArtifactSuccessor(artifacts{k});
+        function eventId = pSupersedeEvent(obj, oldEventId, event, detail, carryColumns, carryInputs)
+            %PSUPERSEDEEVENT lab.fn_supersede_event: the one write path of an event's correction.
+            %   EVENT and DETAIL are column->value structs of lab.event and the
+            %   detail table: with CARRYCOLUMNS the changes to the old event,
+            %   else the whole new record. What a correction takes over (input
+            %   edges, files, tags, variables) is the function's to know; a
+            %   retired tag it left out is a warning here. Returns the new
+            %   event_id.
+            call = obj.pT("fn_supersede_event") + "(" + obj.sqlLiteral(oldEventId) + "::uuid, " + ...
+                CarasLabDB.pColumnsLiteral(event) + ", " + CarasLabDB.pColumnsLiteral(detail) + ", " + ...
+                obj.sqlLiteral(carryColumns) + ", " + obj.sqlLiteral(carryInputs) + ", " + ...
+                obj.sqlLiteral(obj.CurrentPersonId) + "::uuid)";
+            answer = obj.pCallWrite(call, @(a) CarasLabDB.pWarnRetired("event", oldEventId, a));
+            eventId = string(answer.event_id);
+        end
+
+        function artifactId = pSupersedeArtifact(obj, oldArtifactId, columns, carryColumns)
+            %PSUPERSEDEARTIFACT lab.fn_supersede_artifact: the one write path of an artifact's correction.
+            %   COLUMNS is a column->value struct of lab.artifact: with
+            %   CARRYCOLUMNS the changes to the old row, else the whole new
+            %   one. Returns the new artifact_id.
+            call = obj.pT("fn_supersede_artifact") + "(" + obj.sqlLiteral(oldArtifactId) + "::uuid, " + ...
+                CarasLabDB.pColumnsLiteral(columns) + ", " + obj.sqlLiteral(carryColumns) + ", " + ...
+                obj.sqlLiteral(obj.CurrentPersonId) + "::uuid)";
+            answer = obj.pCallWrite(call, @(a) CarasLabDB.pWarnRetired("artifact", oldArtifactId, a));
+            artifactId = string(answer.artifact_id);
+        end
+
+        function answer = pCallWrite(obj, call, after)
+            %PCALLWRITE One call of a server function that writes, as one transaction; its jsonb answer, decoded.
+            %   CALL is the function with its arguments as SQL text, built by
+            %   the caller from internal names and sqlLiteral values. AFTER is
+            %   called with the answer before the commit (the warnings about
+            %   what was not carried). The function's own refusals are raised
+            %   under this class's identifiers (PRECORDERROR), any other
+            %   database error as it is.
+            sql = "SELECT " + call + "::text AS answer;";
+            try
+                answer = obj.pTransact(@() obj.pReadAnswer(sql, after));
+            catch ME
+                throw(CarasLabDB.pRecordError(ME));
             end
         end
 
-        function eventId = pInsertEventRows(obj, base, detailTable, detail, carryInputs)
-            %PINSERTEVENTROWS The statements of PINSERTEVENT. Run only inside PTRANSACT.
-            %   CARRYINPUTS is PINSERTEVENT's CarryInputs, of no effect for an
-            %   event that corrects nothing.
+        function answer = pReadAnswer(obj, sql, after)
+            %PREADANSWER The statement of PCALLWRITE. Run only inside PTRANSACT.
+            R = obj.pWrite(sql);
+            answer = jsondecode(char(CarasLabDB.pColText(R.answer(1))));
+            after(answer);
+        end
+
+        function eventId = pInsertEventRows(obj, base, detailTable, detail)
+            %PINSERTEVENTROWS A new event and its detail row. Run only inside PTRANSACT.
             eventId = obj.pInsertReturning(obj.pT("event"), base, "event_id");
             detail.event_id = eventId;
             if ~isfield(detail, "event_type")
                 detail.event_type = base.event_type;
             end
             obj.pInsert(detailTable, detail);
-            if ~isfield(base, "supersedes") || ~obj.pIsProvided(base.supersedes)
-                return
-            end
-            [inputs, artifacts] = obj.pCarryProvenance(base.supersedes, carryInputs);
-            for k = 1:numel(inputs)
-                edge = inputs{k};
-                edge.event_id = eventId;
-                obj.pInsert(obj.pT("event_input"), edge);
-            end
-            obj.pCarryTags("event", base.supersedes, eventId);
-            if isempty(artifacts)
-                return
-            end
-            % The files follow the corrected event. The new event's subject
-            % and session are read back as stored, i.e. after
-            % trg_event_fill_subject has derived the subject from the session,
-            % and each re-pointed file is filed under them; where the event
-            % names none the file keeps its own. A correction that moves an
-            % event to another animal or session thus moves its files too
-            % (trg_artifact_matches_event rejects leaving them behind).
-            stored = obj.pRowsAsText(obj.pT("event"), ...
-                "r.event_id = " + obj.sqlLiteral(eventId), "event_id");
-            for k = 1:numel(artifacts)
-                a = artifacts{k};
-                a.produced_by_event_id = eventId;
-                if ~isempty(stored)
-                    a = CarasLabDB.pFollowEvent(a, stored{1});
-                end
-                obj.pInsertArtifact(a);
-            end
-        end
-
-        function artifactId = pInsertArtifact(obj, s)
-            %PINSERTARTIFACT Insert one lab.artifact row; carry tags if it supersedes.
-            %   S is a column->value insert struct. When it sets supersedes, the
-            %   predecessor's current tags are copied onto the new row, so the
-            %   caller must run this inside PTRANSACT: the artifact and its
-            %   carried tags commit together or not at all.
-            artifactId = obj.pInsertReturning(obj.pT("artifact"), s, "artifact_id");
-            if isfield(s, "supersedes") && obj.pIsProvided(s.supersedes)
-                obj.pCarryTags("artifact", s.supersedes, artifactId);
-            end
         end
 
         function ids = pInsertEventBatch(obj, bases, detailTable, details)
@@ -2522,7 +2483,7 @@ classdef CarasLabDB < handle
             %   Returns the new event ids as a string column, in order.
             ids = strings(numel(bases), 1);
             for k = 1:numel(bases)
-                ids(k) = obj.pInsertEventRows(bases{k}, detailTable, details{k}, true);
+                ids(k) = obj.pInsertEventRows(bases{k}, detailTable, details{k});
             end
         end
 
@@ -2540,148 +2501,6 @@ classdef CarasLabDB < handle
                 obj.sqlLiteral(reason) + ", " + ...
                 obj.sqlLiteral(obj.pCreatedBy(by)) + "::uuid) AS retraction_id;");
             id = double(R.retraction_id(1));
-        end
-
-        function pCarryTags(obj, kind, oldId, newId)
-            %PCARRYTAGS Copy the current tags of a superseded event/artifact to its successor.
-            %   A correction is a new row, so without this it would start with
-            %   no tags and drop out of every tag filter the original matched
-            %   (lab.fn_check_integrity reports that as tag_not_carried_forward).
-            %   One INSERT ... SELECT writes a new 'add' log row per current tag
-            %   of OLDID, noted "carried forward from <OLDID>" and applied by
-            %   the current person; nothing existing is altered. The successor
-            %   is brand new, so no row can be a duplicate, and copying the
-            %   predecessor's (policy-valid) current set cannot break a
-            %   single-valued namespace or applies_to.
-            %
-            %   Retired tags are skipped, with a CarasLabDB:retiredTagsNotCarried
-            %   warning. The policy trigger rejects any new assignment of a
-            %   retired tag, so carrying one would make the whole correction
-            %   fail -- a weight could not be fixed because a stage value was
-            %   retired. Skipping keeps the correction possible and stays
-            %   visible: the warning names the tags, and fn_check_integrity
-            %   keeps reporting tag_not_carried_forward for the successor until
-            %   someone re-tags it (or un-retires the tag and adds it).
-            %
-            %   Must run inside PTRANSACT, with the successor's insert.
-            arguments
-                obj (1,1) CarasLabDB
-                kind (1,1) string {mustBeMember(kind, ["event", "artifact"])}
-                oldId (1,1) string
-                newId (1,1) string
-            end
-            [~, pk] = CarasLabDB.pTagEntity(kind);
-            litKind = obj.sqlLiteral(kind);
-            litOld  = obj.sqlLiteral(oldId);
-            src = " FROM " + obj.pT("tag_current") + " c JOIN " + obj.pT("tag") + ...
-                " t ON t.tag = c.tag WHERE c.entity_kind = " + litKind + ...
-                " AND c." + pk + " = " + litOld + "::uuid";
-
-            R = obj.pSelect("SELECT c.tag" + src + " AND t.retired_at IS NOT NULL ORDER BY c.tag;");
-            if height(R) > 0
-                warning("CarasLabDB:retiredTagsNotCarried", ...
-                    "%s %s supersedes %s, whose retired tag(s) %s were not carried " + ...
-                    "forward (a retired tag cannot be assigned); lab.fn_check_integrity() " + ...
-                    "reports this as tag_not_carried_forward.", kind, newId, oldId, ...
-                    strjoin(reshape(CarasLabDB.pColText(R.tag), 1, []), ", "));
-            end
-
-            obj.pExec("INSERT INTO " + obj.pT("tag_assignment") + ...
-                " (entity_kind, " + pk + ", tag, op, note, applied_by)" + ...
-                " SELECT " + litKind + ", " + obj.sqlLiteral(newId) + "::uuid, c.tag, 'add', " + ...
-                obj.sqlLiteral("carried forward from " + oldId) + ", " + ...
-                obj.sqlLiteral(obj.CurrentPersonId) + "::uuid" + ...
-                src + " AND t.retired_at IS NULL ORDER BY c.tag;");
-        end
-
-        function c = pCarryToFile(obj, oldId, newId)
-            %PCARRYTOFILE Carry an artifact's current tags and variables onto the row of its file at a new place.
-            %   c = pCarryToFile(obj, oldId, newId), for RECORDARTIFACTMOVE and
-            %   RECORDARTIFACTCOPY, inside their PTRANSACT. Nothing of NEWID's
-            %   own is changed or overwritten:
-            %     * each current tag of OLDID that NEWID does not have is added
-            %       (lab.fn_tag, noted "carried forward from <OLDID>"), except a
-            %       retired tag (it cannot be assigned) and a tag of a
-            %       single-valued namespace in which NEWID has another tag;
-            %     * each current variable of OLDID that NEWID has no value for is
-            %       copied by lab.fn_carry_variables(p_skip_existing => true),
-            %       keeping its set_at and set_by; a variable NEWID has with
-            %       another value keeps that value.
-            %   C has TagsCarried (string row), VariablesCarried (count) and
-            %   NotCarried (string column, one sentence per tag or variable left
-            %   out); when NotCarried is not empty a CarasLabDB:notCarried
-            %   warning says the same.
-            arguments
-                obj (1,1) CarasLabDB
-                oldId (1,1) string
-                newId (1,1) string
-            end
-            if oldId == newId
-                c = struct("TagsCarried", strings(1, 0), "VariablesCarried", 0, ...
-                    "NotCarried", strings(0, 1));
-                return
-            end
-            litOld = obj.sqlLiteral(oldId) + "::uuid";
-            litNew = obj.sqlLiteral(newId) + "::uuid";
-            c = struct("TagsCarried", strings(1, 0), "VariablesCarried", 0, ...
-                "NotCarried", strings(0, 1));
-
-            T = obj.pSelect("SELECT c.tag, (t.retired_at IS NOT NULL) AS retired, " + ...
-                "EXISTS (SELECT 1 FROM " + obj.pT("tag_current") + " n WHERE n.entity_kind = " + ...
-                "'artifact' AND n.artifact_id = " + litNew + " AND n.tag = c.tag) AS present, " + ...
-                "(SELECT string_agg(n.tag, ', ' ORDER BY n.tag) FROM " + obj.pT("tag_current") + ...
-                " n WHERE ns.cardinality = 'single' AND n.entity_kind = 'artifact' AND " + ...
-                "n.artifact_id = " + litNew + " AND n.namespace = c.namespace AND n.tag <> c.tag) " + ...
-                "AS other FROM " + obj.pT("tag_current") + " c JOIN " + obj.pT("tag") + ...
-                " t ON t.tag = c.tag JOIN " + obj.pT("tag_namespace") + ...
-                " ns ON ns.namespace = t.namespace WHERE c.entity_kind = 'artifact' AND " + ...
-                "c.artifact_id = " + litOld + " ORDER BY c.tag");
-            if height(T) > 0
-                tags = CarasLabDB.pColText(T.tag);
-                retired = logical(T.retired);
-                present = logical(T.present);
-                other = CarasLabDB.pColText(T.other);
-                for k = 1:numel(tags)
-                    if present(k)
-                        continue
-                    elseif retired(k)
-                        c.NotCarried(end+1, 1) = "tag " + tags(k) + ": it is retired, " + ...
-                            "and a retired tag cannot be assigned";
-                    elseif ~ismissing(other(k)) && strlength(other(k)) > 0
-                        c.NotCarried(end+1, 1) = "tag " + tags(k) + ": the row at the new " + ...
-                            "place has " + other(k) + " in that single-valued namespace";
-                    else
-                        obj.pFnTag("artifact", newId, tags(k), "add", ...
-                            "carried forward from " + oldId, obj.CurrentPersonId);
-                        c.TagsCarried(end+1) = tags(k);
-                    end
-                end
-            end
-
-            V = obj.pSelect("SELECT s.variable, s.value AS was, n.value AS here FROM " + ...
-                obj.pT("variable_current") + " s JOIN " + obj.pT("variable_current") + ...
-                " n ON n.entity_kind = s.entity_kind AND n.variable = s.variable AND " + ...
-                "n.entity_id = " + litNew + "::text WHERE s.entity_kind = 'artifact' AND " + ...
-                "s.entity_id = " + litOld + "::text AND n.value IS DISTINCT FROM s.value " + ...
-                "ORDER BY s.variable");
-            if height(V) > 0
-                names = CarasLabDB.pColText(V.variable);
-                was = CarasLabDB.pColText(V.was);
-                here = CarasLabDB.pColText(V.here);
-                for k = 1:numel(names)
-                    c.NotCarried(end+1, 1) = "variable " + names(k) + ": the row at the new " + ...
-                        "place has " + here(k) + " (kept), not " + was(k);
-                end
-            end
-            R = obj.pWrite("SELECT " + obj.pT("fn_carry_variables") + "('artifact', " + ...
-                litOld + ", " + litNew + ", true) AS n;");
-            c.VariablesCarried = double(R.n(1));
-
-            if ~isempty(c.NotCarried)
-                warning("CarasLabDB:notCarried", ...
-                    "Artifact %s: not carried onto artifact %s:\n  %s", oldId, newId, ...
-                    strjoin(reshape(c.NotCarried, 1, []), newline + "  "));
-            end
         end
 
         function out = pTransact(obj, fn)
@@ -3095,53 +2914,6 @@ classdef CarasLabDB < handle
             end
         end
 
-        function rows = pRowsAsText(obj, tableRef, whereClause, idCol)
-            %PROWSASTEXT Read rows as structs of exact text values (missing = NULL).
-            %   Each column comes back as the text Postgres itself prints for
-            %   it (jsonb_each_text(to_jsonb(row))): numeric with its stored
-            %   digits and scale, timestamptz as ISO 8601 with an explicit
-            %   offset, jsonb as its JSON text, '' distinct from NULL. Written
-            %   back through sqlLiteral those strings are assignment-cast into
-            %   the same column types, so a value carried forward by a
-            %   correction is stored exactly as it was: it never passes through
-            %   a MATLAB double or an unzoned datetime. WHERECLAUSE refers to
-            %   the row as alias r; IDCOL is a column unique within the result.
-            %   Returns a cell array of structs, one per row, ordered by IDCOL.
-            R = obj.pSelect("SELECT r." + idCol + "::text AS row_id, j.key, j.value, " + ...
-                "(j.value IS NULL) AS is_null FROM " + tableRef + " r " + ...
-                "CROSS JOIN LATERAL jsonb_each_text(to_jsonb(r)) j " + ...
-                "WHERE " + whereClause + " ORDER BY r." + idCol + ", j.key;");
-            rows = {};
-            if height(R) == 0
-                return
-            end
-            ids = CarasLabDB.pColText(R.row_id);
-            keys = CarasLabDB.pColText(R.key);
-            vals = CarasLabDB.pColText(R.value);
-            vals(logical(R.is_null)) = string(missing);
-            [~, first] = unique(ids, "stable");
-            bounds = [first; numel(ids) + 1];
-            rows = cell(1, numel(first));
-            for k = 1:numel(first)
-                s = struct();
-                for i = bounds(k):bounds(k + 1) - 1
-                    s.(char(keys(i))) = vals(i);
-                end
-                rows{k} = s;
-            end
-        end
-
-        function s = pArtifactSuccessor(obj, row)
-            %PARTIFACTSUCCESSOR Insert struct for the row that supersedes artifact ROW.
-            %   ROW is a pRowsAsText struct of lab.artifact. Every column is
-            %   carried forward except the regenerated ones (created_login is
-            %   stamped by the database); supersedes points at ROW and
-            %   created_by is the current person.
-            s = rmfield(row, intersect(fieldnames(row), ...
-                {'artifact_id', 'created_at', 'created_by', 'created_login', 'supersedes'}));
-            s.supersedes = row.artifact_id;
-            s = obj.pSet(s, "created_by", obj.pCreatedBy(string(missing)));
-        end
     end
 
     methods (Static, Access = private)
@@ -3228,7 +3000,7 @@ classdef CarasLabDB < handle
             %   and turns an unknown code into a clear error instead of a
             %   confusing "relation does not exist". 'observation' is an entry
             %   made on a form (web/forms/, lab.fn_record_observation); it is
-            %   here so that supersedeEvent and the readers can handle one.
+            %   here so that the readers can handle one.
             known = ["birth", "surgery", "recording", "behavior", ...
                      "husbandry", "endpoint", "histology", "analysis", "observation"];
             eventType = string(eventType);
@@ -3345,19 +3117,6 @@ classdef CarasLabDB < handle
             end
         end
 
-        function a = pFollowEvent(a, ev)
-            %PFOLLOWEVENT File artifact insert struct A under event EV's subject and session.
-            %   EV is a pRowsAsText struct of the producing lab.event row.
-            %   Where it names a subject or a session, A takes it; where it
-            %   does not (NULL), A keeps its own value.
-            for col = ["subject_id", "session_id"]
-                c = char(col);
-                if isfield(ev, c) && CarasLabDB.pIsProvided(ev.(c))
-                    a.(c) = ev.(c);
-                end
-            end
-        end
-
         function s = pApplyClear(s, cols, clearable)
             %PAPPLYCLEAR Add "column = NULL" to update struct S for each column in COLS.
             %   COLS holds database column names and must be a subset of
@@ -3461,6 +3220,58 @@ classdef CarasLabDB < handle
             end
         end
 
+        function lit = pColumnsLiteral(s)
+            %PCOLUMNSLITERAL Column->value struct S as the jsonb literal a server function reads columns from.
+            %   Each value is what SQLLITERAL would write for it: a number has
+            %   the same digits, what it refuses (several values, a number
+            %   that is not finite) is refused, "no value" (missing, NaN, NaT,
+            %   []) is null, and a datetime without a zone is this
+            %   workstation's local time. The column names are data here.
+            names = reshape(string(fieldnames(s)), 1, []);
+            members = strings(1, numel(names));
+            for k = 1:numel(names)
+                v = s.(names(k));
+                if CarasLabDB.sqlLiteral(v) == "NULL"
+                    text = "null";
+                elseif isdatetime(v)
+                    if isempty(v.TimeZone)
+                        v.TimeZone = "local";
+                    end
+                    text = CarasLabDB.pJson(v);
+                elseif isnumeric(v) || islogical(v) || isstruct(v) || isa(v, "CarasLabDBJson") || ...
+                        isa(v, "containers.Map") || isa(v, "dictionary")
+                    text = CarasLabDB.pJson(v);
+                else
+                    text = CarasLabDB.pJson(string(v));     % one text: sqlLiteral refused more
+                end
+                members(k) = CarasLabDB.pJson(names(k)) + ":" + text;
+            end
+            lit = CarasLabDB.sqlLiteral(CarasLabDB.jsonText("{" + strjoin(members, ",") + "}"));
+        end
+
+        function pWarnRetired(kind, oldId, answer)
+            %PWARNRETIRED Say which current tags of a corrected row are not on its successor: retired ones.
+            %   ANSWER is what lab.fn_supersede_event / fn_supersede_artifact
+            %   returned for event or artifact (KIND) OLDID: the new row's id
+            %   and retired_tags, and for an event its files, each with its own.
+            newId = string(answer.(kind + "_id"));
+            retired = reshape(string(answer.retired_tags), 1, []);
+            if ~isempty(retired)
+                warning("CarasLabDB:retiredTagsNotCarried", ...
+                    "%s %s supersedes %s, whose retired tag(s) %s were not carried " + ...
+                    "forward (a retired tag cannot be assigned); lab.fn_check_integrity() " + ...
+                    "reports this as tag_not_carried_forward.", kind, newId, oldId, ...
+                    strjoin(retired, ", "));
+            end
+            if ~isfield(answer, "artifacts")
+                return
+            end
+            files = answer.artifacts;       % [] for none, a struct array otherwise
+            for k = 1:numel(files)
+                CarasLabDB.pWarnRetired("artifact", string(files(k).old_artifact_id), files(k));
+            end
+        end
+
         function v = pColumnValue(name, v, what)
             %PCOLUMNVALUE A value given for column NAME by its name, held to the column's kind.
             %   The Name=Value arguments of the add* methods are typed one by
@@ -3526,10 +3337,15 @@ classdef CarasLabDB < handle
 
         function ME = pRecordError(ME)
             %PRECORDERROR The server's own refusals of a record, as this class names them.
-            %   fn_record_event raises SQLSTATE CLB01 (the id is another record's),
-            %   CLB02 (the record is not valid) and CLB04 (a file registered only by
-            %   withdrawn rows). The database's reason stays in the message; any other
-            %   error reaches the caller as it is.
+            %   The functions that write a whole record raise SQLSTATEs of their
+            %   own: fn_record_event CLB01 (the id is another record's), CLB02
+            %   (the record is not valid) and CLB04 (a file registered only by
+            %   withdrawn rows); the corrections, moves and copies CLB02, CLB05
+            %   (no such event), CLB06 (no such artifact, or not an active one),
+            %   CLB07 (the file has another checksum), CLB08 (its file there is
+            %   recorded as gone) and CLB09 (an event without its detail row).
+            %   The database's reason stays in the message; any other error
+            %   reaches the caller as it is.
             code = "";
             msg = string(ME.message);
             tok = regexp(char(string(ME.identifier)), ':(CLB0[0-9])$', 'tokens', 'once');
@@ -3544,11 +3360,26 @@ classdef CarasLabDB < handle
                 code = "CLB01";
             elseif ~isempty(regexp(char(msg), 'outputs\[\d+\]: no active row describes the file ', 'once'))
                 code = "CLB04";
+            elseif ~isempty(regexp(char(msg), 'no event with id ([0-9a-f-]{36}|NULL)', 'once'))
+                code = "CLB05";
+            elseif ~isempty(regexp(char(msg), 'no (active )?artifact with id ([0-9a-f-]{36}|NULL)', 'once'))
+                code = "CLB06";
+            elseif ~isempty(regexp(char(msg), 'the file at .* has checksum .*, not the [0-9a-f]+ of artifact ', 'once'))
+                code = "CLB07";
+            elseif contains(msg, "the file is recorded as gone: artifact ")
+                code = "CLB08";
+            elseif ~isempty(regexp(char(msg), 'no detail row for event [0-9a-f-]{36}', 'once'))
+                code = "CLB09";
             end
             switch code
                 case "CLB01"; id = "CarasLabDB:idConflict";
                 case "CLB02"; id = "CarasLabDB:invalidValue";
                 case "CLB04"; id = "CarasLabDB:fileWithdrawn";
+                case "CLB05"; id = "CarasLabDB:eventNotFound";
+                case "CLB06"; id = "CarasLabDB:artifactNotFound";
+                case "CLB07"; id = "CarasLabDB:checksumMismatch";
+                case "CLB08"; id = "CarasLabDB:fileRecordedGone";
+                case "CLB09"; id = "CarasLabDB:detailNotFound";
                 otherwise; return
             end
             ME = MException(id, "%s", string(ME.message));
@@ -3668,8 +3499,8 @@ classdef CarasLabDB < handle
                 % driver returns timestamptz unzoned, so re-tagging it "local"
                 % would shift the instant whenever the server session zone
                 % differs. pInitSession sets the session zone to the local
-                % zone to keep the two aligned, and supersedeEvent carries
-                % values forward as exact text (pRowsAsText), not datetimes.
+                % zone to keep the two aligned, and a value a correction
+                % carries forward never leaves the database.
                 if isempty(v.TimeZone)
                     v.TimeZone = "local";
                 end

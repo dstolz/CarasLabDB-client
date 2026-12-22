@@ -273,10 +273,15 @@ classdef (SharedTestFixtures = {LabScratchDb}) VariableTests < matlab.unittest.T
                 @() db.artifactLineage(id)
                 @() db.recordArtifactMove(id, StorageRootId=1, RelativePath="a/b.dat", ...
                         OccurredAt=datetime(2026, 11, 3, 9, 0, 0, "TimeZone", "UTC"))
+                @() db.recordArtifactCopy(id, StorageRootId=1, RelativePath="a/b.dat")
+                @() db.supersedeEvent(id)
+                @() db.supersedeArtifact(id)
                 @() db.getArtifactVerifications(ArtifactId=id, ByFile=true)
                 @() db.runQuery("SELECT 1 AS one;")};
             writes = ["INSERT ", "UPDATE ", "DELETE ", "fn_tag(", "fn_set_variable(", ...
-                "fn_unset_variable(", "fn_define_variable(", "fn_retract(", "fn_rename_subject("];
+                "fn_unset_variable(", "fn_define_variable(", "fn_retract(", "fn_rename_subject(", ...
+                "fn_supersede_event(", "fn_supersede_artifact(", "fn_record_artifact_move(", ...
+                "fn_record_artifact_copy("];
             for i = 1:numel(calls)
                 conn.clearLog();
                 try

@@ -3,9 +3,9 @@ function newEventId = supersedeEvent(obj, oldEventId, opts)
 %
 %   The schema is append-only. To "edit" an event you insert a new event of
 %   the same type whose supersedes column points at the row being replaced;
-%   the event_active view then hides the old row. This helper reads the old
-%   base + detail rows, applies your overrides, and inserts the new pair in
-%   one transaction.
+%   the event_active view then hides the old row. This method checks your
+%   overrides and calls the server's lab.fn_supersede_event, which writes the
+%   new pair, and all that it takes over, in one transaction.
 %
 %   newId = supersedeEvent(db, oldEventId)                       % exact re-log
 %   newId = supersedeEvent(db, oldEventId, Notes="corrected weight")
@@ -29,15 +29,16 @@ function newEventId = supersedeEvent(obj, oldEventId, opts)
 %
 %   Override struct field names must be actual database column names (e.g.
 %   "subject_id", "weight_g"). A field holding missing, string(missing), NaN,
-%   NaT or [] sets that column to NULL. A value is held to its column's kind
+%   NaT or [] sets that column to NULL. The database names every field that
+%   is not a column, or that it sets itself, and every value a column does not
+%   take, all at once (CarasLabDB:invalidValue, nothing written). A value is held to its column's kind
 %   before anything is written: a column ending in _at takes a datetime with
 %   its time zone (CarasLabDB:unzonedTime; text is refused), and n_channels,
 %   trials_completed and form_version a whole number (CarasLabDB:invalidValue;
 %   the database would round 64.6 to 65). Every column not overridden is
-%   carried forward from the superseded row exactly as stored -- read as the
-%   text Postgres prints for it and written back as that text, so numbers
-%   keep their digits and timestamps their instant and microseconds (see
-%   pRowsAsText). recorded_by is set to the current person; recorded_at is
+%   carried forward from the superseded row exactly as stored: the database
+%   copies it, so numbers keep their digits and timestamps their instant and
+%   microseconds. recorded_by is set to the current person; recorded_at is
 %   regenerated, and recorded_login is stamped by the database.
 %
 %   In the same transaction the correction also takes over the event's
@@ -63,6 +64,12 @@ function newEventId = supersedeEvent(obj, oldEventId, opts)
 %
 %   Returns the new event_id (uuid string).
 %
+%   Errors (nothing is written): CarasLabDB:eventNotFound,
+%   CarasLabDB:detailNotFound (the event has no detail row),
+%   CarasLabDB:invalidValue, CarasLabDB:unzonedTime,
+%   CarasLabDB:supersedesNotOverridable; an event that is corrected already
+%   is refused by the database, with its reason.
+%
 %   See also CARASLABDB, SUPERSEDEARTIFACT, ADDEVENTINPUT, ARTIFACTLINEAGE.
 
     arguments
@@ -80,47 +87,18 @@ function newEventId = supersedeEvent(obj, oldEventId, opts)
             "supersedes is set by this method and cannot be overridden.");
     end
 
-    where = "r.event_id = " + obj.sqlLiteral(oldEventId);
-
-    E = obj.pRowsAsText(obj.pT("event"), where, "event_id");
-    if isempty(E)
-        error("CarasLabDB:eventNotFound", "No event with id %s.", oldEventId);
+    oldEventId = CarasLabDB.pCheckUuid(oldEventId, "oldEventId");
+    if ismissing(oldEventId)
+        error("CarasLabDB:invalidValue", "oldEventId is required.");
     end
-    E = E{1};
-    eventType = E.event_type;
-    detailTable = obj.pT(obj.pDetailTable(eventType));
 
-    D = obj.pRowsAsText(detailTable, where, "event_id");
-    if isempty(D)
-        error("CarasLabDB:detailNotFound", ...
-            "No %s detail row for event %s.", eventType, oldEventId);
-    end
-    D = D{1};
+    % The changes to the old event; every other column is carried forward by
+    % the database. A field holding no value sets its column to NULL.
+    event = struct();
+    event = obj.pSet(event, "occurred_at", opts.OccurredAt);
+    event = obj.pSet(event, "notes", opts.Notes);
+    event = obj.pMergeOverrides(event, opts.EventOverrides, "EventOverrides");
+    detail = obj.pMergeOverrides(struct(), opts.DetailOverrides, "DetailOverrides");
 
-    % --- the new base event: every column carried forward except the ones
-    % regenerated for the new row (recorded_login is stamped by the
-    % database), then the overrides ---
-    base = rmfield(E, intersect(fieldnames(E), ...
-        {'event_id', 'recorded_at', 'recorded_by', 'recorded_login', 'supersedes'}));
-    if obj.pIsProvided(opts.OccurredAt)
-        base.occurred_at = opts.OccurredAt;
-    end
-    if obj.pIsProvided(opts.Notes)
-        base.notes = opts.Notes;
-    end
-    base = obj.pSet(base, "recorded_by", obj.pCreatedBy(string(missing)));
-    base = obj.pMergeOverrides(base, opts.EventOverrides, "EventOverrides");
-    base.supersedes = oldEventId;   % always point at the row we replace
-
-    % --- the new detail row: every column carried forward, then overrides
-    % (event_id and event_type are set by pInsertEvent) ---
-    detail = rmfield(D, intersect(fieldnames(D), {'event_id', 'event_type'}));
-    detail = obj.pMergeOverrides(detail, opts.DetailOverrides, "DetailOverrides");
-
-    % base.supersedes makes pInsertEvent carry the old event's provenance
-    % forward -- its input edges (unless CarryInputs=false), the files it
-    % produced and the tags -- in the same transaction as the two inserts.
-    % Without that the correction silently orphans the DAG: the edges and
-    % files stay on a row event_active hides.
-    newEventId = obj.pInsertEvent(base, detailTable, detail, CarryInputs=opts.CarryInputs);
+    newEventId = obj.pSupersedeEvent(oldEventId, event, detail, true, opts.CarryInputs);
 end
