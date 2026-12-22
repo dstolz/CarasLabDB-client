@@ -98,10 +98,20 @@ CarasLabDB$set("public", "update_breeder_pair", function(
 # the date the record plans for weaning, not a wean that happened.
 # claimed_by is a person_id; litter_number the pair's 1st, 2nd, ... litter.
 # A litter is changed with update_litter.
+#
+# pups adds the litter's pups in the same step (all of it or nothing), as
+# add_litter_pups takes them; project_id and species_code are the pups' and
+# are given only with them. n_pups is still the record's count: it is not
+# worked out from pups.
 CarasLabDB$set("public", "add_litter", function(litter_id, pair_code = NULL, litter_number = NULL,
                                                 born_on = NULL, n_pups = NULL,
                                                 scheduled_wean_on = NULL, claimed_by = NULL,
-                                                notes = NULL, created_by = NULL) {
+                                                notes = NULL, pups = NULL, project_id = NULL,
+                                                species_code = NULL, created_by = NULL) {
+  with_pups <- length(pups) > 0L
+  if (!with_pups && (is_provided(project_id) || is_provided(species_code))) {
+    invalid("project_id and species_code are the pups': give them with pups.")
+  }
   values <- list(litter_id = required(as_text(litter_id, "litter_id"), "litter_id"))
   values <- set_if(values, "pair_code", as_text(pair_code, "pair_code"))
   values <- set_if(values, "litter_number", as_integer(litter_number, "litter_number", 1))
@@ -111,8 +121,102 @@ CarasLabDB$set("public", "add_litter", function(litter_id, pair_code = NULL, lit
   values <- set_if(values, "claimed_by", check_uuid(claimed_by, "claimed_by"))
   values <- set_if(values, "notes", as_text(notes, "notes"))
   values <- set_if(values, "created_by", private$by(created_by, "created_by"))
-  private$insert_returning("litter", values, "litter_id")
+  if (!with_pups) return(private$insert_returning("litter", values, "litter_id"))
+  private$transact(function() {
+    litter <- private$insert_returning("litter", values, "litter_id")
+    self$add_litter_pups(litter, pups, project_id = project_id, species_code = species_code,
+                         created_by = created_by)
+    litter
+  })
 })
+
+# Register the pups of a litter: a subject and a birth event each, all or
+# none.
+#
+#   ids <- db$add_litter_pups("LITTER-ID-31", c("SUBJ-ID-0501", "SUBJ-ID-0502"),
+#                             project_id = pid)
+#   pups <- data.frame(subject_id = c("SUBJ-ID-0501", "SUBJ-ID-0502"),
+#                      sex = c("F", "M"), birth_weight_g = c(2.9, NA))
+#   ids <- db$add_litter_pups("LITTER-ID-31", pups, project_id = pid)
+#
+# PUPS is the new subject ids, or a data frame with subject_id and any of sex
+# ("F", "M" or "U"; NA or blank is "U", undetermined) and birth_weight_g
+# (grams, > 0; NA = not measured), and no other column. add_litter takes the
+# same with pups =, for a new litter.
+#
+# The rest comes from the records, through lab.fn_add_litter_pups: the date of
+# birth is the litter's born_on, the dam and sire are its breeder pair's, the
+# source is "bred_in_house". The birth event is at 12:00 in America/New_York
+# on that date with attributes.occurred_precision = "day": the record gives a
+# date, not a time. The litter's n_pups is not changed. project_id is
+# required; species_code is by default the parents', when both have the same
+# one recorded, and must be given otherwise.
+#
+# The database refuses a litter with no date of birth and a subject id that
+# exists; then no pup is registered. Returns the birth event ids, one per
+# pup, in the order given.
+CarasLabDB$set("public", "add_litter_pups", function(litter_id, pups, project_id = NULL,
+                                                     species_code = NULL, created_by = NULL) {
+  litter_id <- required(as_text(litter_id, "litter_id"), "litter_id")
+  project_id <- required(check_uuid(project_id, "project_id"), "project_id")
+  list_text <- litter_pups_json(pups)
+  bound <- binder()
+  sql <- paste0(
+    "SELECT event_id::text AS event_id FROM ", private$t("fn_add_litter_pups"), "(",
+    bound$text(litter_id), ", ", bound$text(list_text, "::jsonb"), ", ",
+    bound$text(project_id, "::uuid"), ", ", bound$text(as_text(species_code, "species_code")),
+    ", ", bound$text(private$by(created_by, "created_by"), "::uuid"),
+    ") WITH ORDINALITY ORDER BY ordinality")
+  as.character(private$fetch(sql, bound$values())$event_id)
+})
+
+# The pups of a litter as the JSON list lab.fn_add_litter_pups takes.
+litter_pups_json <- function(pups) {
+  if (is.factor(pups)) pups <- as.character(pups)
+  if (is.character(pups)) {
+    pups <- data.frame(subject_id = unname(pups), stringsAsFactors = FALSE)
+  }
+  if (!is.data.frame(pups)) {
+    invalid("pups must be the pups' subject ids or a data frame with a subject_id column.")
+  }
+  other <- setdiff(names(pups), c("subject_id", "sex", "birth_weight_g"))
+  if (length(other)) {
+    invalid("A pup has a subject_id, a sex and a birth_weight_g, not ",
+            paste(other, collapse = ", "), ".")
+  }
+  if (!("subject_id" %in% names(pups))) invalid("pups need a subject_id column.")
+  n <- nrow(pups)
+  if (!n) invalid("Give at least one pup.")
+  text_column <- function(name) {
+    column <- pups[[name]]
+    if (is.factor(column)) column <- as.character(column)
+    if (is.null(column) || all(is.na(column))) return(rep(NA_character_, n))
+    if (!is.character(column)) invalid(name, " must hold text.")
+    column[!is.na(column) & !nzchar(trimws(column))] <- NA_character_
+    column
+  }
+  refuse <- function(bad, problem) {
+    if (any(bad)) {
+      invalid("Pup(s) ", paste(which(bad), collapse = ", "), " ", problem,
+              ". Nothing was written.")
+    }
+  }
+  ids <- text_column("subject_id")
+  sex <- text_column("sex")
+  weight <- pups[["birth_weight_g"]]
+  if (is.null(weight) || all(is.na(weight))) weight <- rep(NA_real_, n)
+  if (!is.numeric(weight)) invalid("birth_weight_g must be a numeric column (NA = not measured).")
+  refuse(is.na(ids), "have no subject_id")
+  refuse(!is.na(sex) & !(sex %in% c("F", "M", "U")), "have a sex that is not F, M or U")
+  refuse(!is.na(weight) & !(is.finite(weight) & weight > 0),
+         "have a birth_weight_g that is not a positive number")
+  json_encode(lapply(seq_len(n), function(i) {
+    pup <- list(subject_id = ids[i])
+    if (!is.na(sex[i])) pup$sex <- sex[i]
+    if (!is.na(weight[i])) pup$birth_weight_g <- weight[i]
+    pup
+  }))
+}
 
 # In-place update of a litter (lab.row_history records the change). Only the
 # arguments supplied are changed. clear = names columns to set to NULL, any

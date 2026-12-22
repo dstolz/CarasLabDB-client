@@ -147,6 +147,19 @@ classdef (SharedTestFixtures = {LabScratchDb}) ProtocolTests < matlab.unittest.T
                     tc.verifySubstring(conn.Log(end), part, func2str(want{i}));
                 end
             end
+            % The pups of a litter: the ids, or a table; a weight keeps its digits.
+            conn.clearLog();
+            T = table(["SUBJ-ID-0501"; "SUBJ-ID-0502"], ["F"; missing], [2.9; 2/3], ...
+                VariableNames=["subject_id", "sex", "birth_weight_g"]);
+            try
+                db.addLitterPups("L-1", T, ProjectId="p", SpeciesCode="meriones_unguiculatus");
+            catch
+                % only the statement matters here
+            end
+            tc.verifySubstring(conn.Log(end), "lab.fn_add_litter_pups('L-1', ");
+            tc.verifySubstring(conn.Log(end), "[{""subject_id"":""SUBJ-ID-0501"",""sex"":""F"",""birth_weight_g"":2.9}," + ...
+                "{""subject_id"":""SUBJ-ID-0502"",""birth_weight_g"":0.6666666666666666}]");
+            tc.verifySubstring(conn.Log(end), "'p'::uuid, 'meriones_unguiculatus', ");
             % Refused before anything is sent.
             conn.clearLog();
             tc.verifyError(@() db.updateBreederPair("GG", Notes="x", Clear="notes"), ...
@@ -155,6 +168,17 @@ classdef (SharedTestFixtures = {LabScratchDb}) ProtocolTests < matlab.unittest.T
             tc.verifyError(@() db.updateProtocol("R-1", Clear="code"), "CarasLabDB:invalidValue");
             tc.verifyError(@() db.setProtocolSpeciesLimit("R-1", "sp", -1), ?MException);
             tc.verifyError(@() db.addLitter(LitterId="L-2", NPups=1.5), ?MException);
+            tc.verifyError(@() db.addLitter(LitterId="L-2", ProjectId="x"), "CarasLabDB:invalidValue");
+            pid = string(java.util.UUID.randomUUID());
+            for pups = {strings(0, 1), "", 5, ["SUBJ-ID-0501" ""], ...
+                    table("SUBJ-ID-0501", "f", VariableNames=["subject_id", "sex"]), ...
+                    table("SUBJ-ID-0501", 0, VariableNames=["subject_id", "birth_weight_g"]), ...
+                    table("SUBJ-ID-0501", "x", VariableNames=["subject_id", "strain"]), ...
+                    table("F", VariableNames="sex")}
+                tc.verifyError(@() db.addLitterPups("L-2", pups{1}, ProjectId=pid), ...
+                    "CarasLabDB:invalidValue");
+            end
+            tc.verifyError(@() db.addLitterPups("L-2", "SUBJ-ID-0501"), "CarasLabDB:invalidValue");
             tc.verifyEmpty(conn.Log, "SQL was sent: " + strjoin(conn.Log, newline));
         end
 
@@ -166,6 +190,7 @@ classdef (SharedTestFixtures = {LabScratchDb}) ProtocolTests < matlab.unittest.T
                 @() db.assignProtocol("S-1", "R-1")
                 @() db.withdrawProtocolAssignment(42, "wrong animal")
                 @() db.getProtocolAssignments(CurrentOnly=false)
+                @() db.addLitterPups("L-1", "SUBJ-ID-0501", ProjectId="p")
                 @() db.getProtocolUsage()
                 @() db.getProtocols()
                 @() db.getBreederPairs(SubjectId="BF-1")
@@ -180,7 +205,8 @@ classdef (SharedTestFixtures = {LabScratchDb}) ProtocolTests < matlab.unittest.T
                 tc.assertNotEmpty(conn.Log, func2str(calls{i}));
                 for k = find(conn.LogVia == "fetch")'
                     sql = conn.Log(k);
-                    if contains(sql, ["fn_assign_protocol(", "fn_withdraw_protocol_assignment("])
+                    if contains(sql, ["fn_assign_protocol(", "fn_withdraw_protocol_assignment(", ...
+                            "fn_add_litter_pups("])
                         tc.verifyTrue(conn.LogInTransaction(k), ...
                             "a write fetched outside a transaction: " + sql);
                     else
@@ -207,6 +233,7 @@ classdef (SharedTestFixtures = {LabScratchDb}) ProtocolTests < matlab.unittest.T
                 @() db.addBreederPair(PairCode=bad, DamSubjectId=bad, Notes=bad)
                 @() db.updateBreederPair(bad, Notes=bad)
                 @() db.addLitter(LitterId=bad, PairCode=bad)
+                @() db.addLitterPups(bad, bad, ProjectId=bad, SpeciesCode=bad)
                 @() db.updateLitter(bad, Notes=bad)
                 @() db.addProtocol(Code=bad, Title=bad)
                 @() db.updateProtocol(bad, Description=bad)
@@ -337,6 +364,29 @@ classdef (SharedTestFixtures = {LabScratchDb}) ProtocolTests < matlab.unittest.T
                 "WHERE litter_id = " + q(litter))), "5|one lost");
             err = tc.errorOf(@() db.updateLitter("NO-" + w.Key, NPups=1));
             tc.verifyEqual(string(err.identifier), "CarasLabDB:litterNotFound");
+
+            % A litter with its pups, and one more pup later; a refused pup
+            % takes the litter with it.
+            second = "LX-" + w.Key;
+            ids = "SUBJ-ID-" + w.Key + ["-1"; "-2"; "-3"];
+            add = @(pups) db.addLitter(LitterId=second, PairCode=pair, LitterNumber=2, ...
+                BornOn=datetime(2026, 1, 15), NPups=6, Pups=pups, ProjectId=w.ProjectId);
+            err = tc.errorOf(@() add([ids(1); dam]));
+            tc.verifySubstring(string(err.message), "in the database already: " + dam);
+            tc.verifyEqual(double(fx.scalar("SELECT (SELECT count(*) FROM lab.litter WHERE litter_id = " + ...
+                q(second) + ") + (SELECT count(*) FROM lab.subject WHERE subject_id = " + q(ids(1)) + ") AS v")), 0);
+            tc.verifyEqual(add(table(ids(1:2), ["F"; "M"], [2.9; NaN], ...
+                VariableNames=["subject_id", "sex", "birth_weight_g"])), second);
+            eid = db.addLitterPups(second, ids(3), ProjectId=w.ProjectId);
+            tc.verifySize(eid, [1 1]);
+            tc.verifyEqual(string(fx.scalar("SELECT string_agg(concat_ws('|', s.sex, s.date_of_birth, " + ...
+                "s.species_code, b.dam_subject_id = " + q(dam) + ", b.sire_subject_id = " + q(sire) + ...
+                ", coalesce(b.birth_weight_g::text, '-'), e.occurred_at = '2026-01-15 17:00Z'), ';' " + ...
+                "ORDER BY s.subject_id) AS v FROM lab.birth_event b JOIN lab.event e USING (event_id) " + ...
+                "JOIN lab.subject s USING (subject_id) WHERE b.litter_id = " + q(second))), ...
+                "F|2026-01-15|meriones_unguiculatus|t|t|2.9|t;" + ...
+                "M|2026-01-15|meriones_unguiculatus|t|t|-|t;" + ...
+                "U|2026-01-15|meriones_unguiculatus|t|t|-|t");
 
             tc.verifyEqual(db.addProtocol(Code=code, Title="Test", ExpiresOn=datetime(2022, 6, 25)), code);
             P = db.getProtocols(Code=code);

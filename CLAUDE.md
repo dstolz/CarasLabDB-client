@@ -233,7 +233,12 @@ Key behaviors baked into the class:
   `lab.artifact_verification_history` (each result with `n_checks` and its
   latest check); `ByFile=true` lists the checks of the file across every
   row describing it.
-- Colony and protocols: `getBreederPairs`, `getLitters`,
+- Colony and protocols: `addLitterPups(litterId, pups, ProjectId=,
+  SpeciesCode=)` (own file) registers a litter's pups through
+  `lab.fn_add_litter_pups`, which decides their date of birth, parents and
+  species from the records (none of that is in a client), and
+  `addLitter(Pups=)` does it with the litter in one `pTransact`.
+  `getBreederPairs`, `getLitters`,
   `getProtocols` (with `is_expired`), `addBreederPair`, `addLitter`,
   `addProtocol` and `setProtocolSpeciesLimit(protocolCode, speciesCode,
   approvedN, Note=, Clear=)` (an `INSERT ... ON CONFLICT DO UPDATE` of the

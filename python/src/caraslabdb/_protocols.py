@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import decimal
+import math
+import numbers
+from collections.abc import Mapping
 from typing import Any
 
 from . import _values as V
@@ -18,6 +22,50 @@ def _attributes(value: Any) -> Any:
         return value
     raise V.invalid("attributes must be a dict or JsonText (a JSON object), "
                     f"not a {type(value).__name__}.")
+
+
+def _pups(value: Any) -> V.JsonText:
+    """The pups of a litter as the JSON list lab.fn_add_litter_pups takes."""
+    if hasattr(value, "to_dict") and hasattr(value, "columns"):       # a DataFrame
+        value = value.to_dict("records")
+    if isinstance(value, str):
+        value = [value]
+    out, no_id, bad_sex, bad_weight = [], [], [], []
+    for n, pup in enumerate(value, 1):
+        pup = dict(pup) if isinstance(pup, Mapping) else {"subject_id": pup}
+        other = [str(k) for k in pup if k not in ("subject_id", "sex", "birth_weight_g")]
+        if other:
+            raise V.invalid("A pup has a subject_id, a sex and a birth_weight_g, not "
+                            + ", ".join(other) + ".")
+        item: dict = {}
+        for key in ("subject_id", "sex"):
+            text = V.plain(pup.get(key))
+            if V.is_provided(text) and not isinstance(text, str):
+                raise V.invalid(f"{key} must hold text.")
+            if V.is_provided(text) and text.strip():
+                item[key] = text
+        weight = V.plain(pup.get("birth_weight_g"))
+        if V.is_provided(weight):
+            if isinstance(weight, bool) or not isinstance(weight, (numbers.Real, decimal.Decimal)):
+                raise V.invalid("birth_weight_g must be a number "
+                                "(None or NaN where it was not measured).")
+            if not (math.isfinite(weight) and weight > 0):
+                bad_weight.append(n)
+            else:
+                item["birth_weight_g"] = weight
+        if "subject_id" not in item:
+            no_id.append(n)
+        if item.get("sex", "U") not in ("F", "M", "U"):
+            bad_sex.append(n)
+        out.append(item)
+    if not out:
+        raise V.invalid("Give at least one pup.")
+    for bad, problem in ((no_id, "have no subject_id"),
+                         (bad_sex, "have a sex that is not F, M or U"),
+                         (bad_weight, "have a birth_weight_g that is not a positive number")):
+        if bad:
+            raise V.invalid(f"Pup(s) {', '.join(map(str, bad))} {problem}. Nothing was written.")
+    return V.JsonText(V.json_encode(out))
 
 
 class Protocols:
@@ -111,14 +159,23 @@ class Protocols:
                    litter_number: int | None = None, born_on: Any = None,
                    n_pups: int | None = None, scheduled_wean_on: Any = None,
                    claimed_by: str | None = None, notes: str | None = None,
-                   created_by: str | None = None) -> str:
+                   pups: Any = None, project_id: str | None = None,
+                   species_code: str | None = None, created_by: str | None = None) -> str:
         """Insert a litter (lab.litter); returns its litter_id.
 
         n_pups is the count the breeding record gives, kept as the record has
         it. scheduled_wean_on is the date the record plans for weaning, not
         a wean that happened. claimed_by is a person_id. litter_number is the
         pair's 1st, 2nd, ... litter. A litter is changed with update_litter.
+
+        pups adds the litter's pups in the same step (all of it or nothing),
+        as add_litter_pups takes them; project_id and species_code are the
+        pups' and are given only with them. n_pups is still the record's
+        count: it is not worked out from pups.
         """
+        with_pups = pups is not None and len(pups) > 0
+        if not with_pups and (V.is_provided(project_id) or V.is_provided(species_code)):
+            raise V.invalid("project_id and species_code are the pups': give them with pups.")
         values = {"litter_id": V.as_text(litter_id, "litter_id")}
         _set(values, "pair_code", V.as_text(pair_code, "pair_code"))
         _set(values, "litter_number", V.as_integer(litter_number, "litter_number", minimum=1))
@@ -128,7 +185,54 @@ class Protocols:
         _set(values, "claimed_by", V.check_uuid(claimed_by, "claimed_by"))
         _set(values, "notes", V.as_text(notes, "notes"))
         _set(values, "created_by", self._by(created_by, "created_by"))
-        return self._insert_returning("litter", values, "litter_id")
+        if not with_pups:
+            return self._insert_returning("litter", values, "litter_id")
+        with self._transaction():
+            litter = self._insert_returning("litter", values, "litter_id")
+            self.add_litter_pups(litter, pups, project_id=project_id,
+                                 species_code=species_code, created_by=created_by)
+        return litter
+
+    def add_litter_pups(self, litter_id: str, pups: Any, *, project_id: str | None = None,
+                        species_code: str | None = None, created_by: str | None = None) -> list:
+        """Register the pups of a litter: a subject and a birth event each, all or none.
+
+            ids = db.add_litter_pups("LITTER-ID-31", ["SUBJ-ID-0501", "SUBJ-ID-0502"],
+                                     project_id=pid)
+            ids = db.add_litter_pups("LITTER-ID-31",
+                [{"subject_id": "SUBJ-ID-0501", "sex": "F", "birth_weight_g": 2.9}],
+                project_id=pid)
+
+        pups is a list of the new subject ids, or of dicts (or a DataFrame)
+        with subject_id and any of sex ("F", "M" or "U"; not given is "U",
+        undetermined) and birth_weight_g (grams, > 0), and no other key.
+        add_litter takes the same with pups=, for a new litter.
+
+        The rest comes from the records, through lab.fn_add_litter_pups: the
+        date of birth is the litter's born_on, the dam and sire are its
+        breeder pair's, the source is "bred_in_house". The birth event is at
+        12:00 in America/New_York on that date with
+        attributes.occurred_precision = "day": the record gives a date, not
+        a time. The litter's n_pups is not changed. project_id is required;
+        species_code is by default the parents', when both have the same one
+        recorded, and must be given otherwise.
+
+        The database refuses a litter with no date of birth and a subject id
+        that exists; then no pup is registered. Returns the birth event ids,
+        one per pup, in the order given.
+        """
+        litter_id = V.as_text(litter_id, "litter_id")
+        if litter_id is None:
+            raise V.invalid("litter_id is required.")
+        project_id = V.check_uuid(project_id, "project_id")
+        if project_id is None:
+            raise V.invalid("project_id is required: every subject belongs to a project.")
+        rows = self._fetch(
+            f"SELECT event_id FROM {self._t('fn_add_litter_pups')}(%s, %s::jsonb, %s::uuid, "
+            "%s, %s::uuid) WITH ORDINALITY ORDER BY ordinality",
+            [litter_id, _pups(pups).text, project_id, V.as_text(species_code, "species_code"),
+             self._by(created_by, "created_by")])
+        return [r["event_id"] for r in rows]
 
     def update_litter(self, litter_id: str, *, pair_code: str | None = None,
                       litter_number: int | None = None, born_on: Any = None,

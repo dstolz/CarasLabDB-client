@@ -91,6 +91,10 @@ classdef Api
     %          - CarasLabDB.sqlLiteral writes a single as the shortest
     %            decimal that reads back as that single (71.9, not
     %            71.9000015258789).
+    %     19   CarasLabDB.addLitterPups registers the pups of a litter (a
+    %          subject and a birth event each, all or none, with the litter's
+    %          date and the pair's dam and sire), and addLitter takes them
+    %          with Pups=, ProjectId= and SpeciesCode= in the same step.
     %
     %   The version is about what programs call. The format of a record
     %   (labclient.Bundles.Format) and the schema of the database
@@ -101,7 +105,7 @@ classdef Api
     %   See also labclient.Bundles, labclient.Sync, labclient.CarasBackend.
 
     properties (Constant)
-        Version = 18   % see the list above when this changes, and add to it
+        Version = 19   % see the list above when this changes, and add to it
     end
 
     methods (Static)
