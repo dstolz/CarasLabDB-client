@@ -182,6 +182,22 @@ classdef LabClientTests < matlab.unittest.TestCase
                 fullfile(tc.Top, rel), Role="raw", ArtifactId=labclient.Bundles.newId()));
         end
 
+        function correct(tc, old, new)
+            %correct  Event NEW corrects event OLD in the fake, as lab.fn_supersede_event: each file of OLD gets a new row, NEW's, that supersedes it.
+            fake = tc.Fake;
+            fake.Superseded = [fake.Superseded; table(string(old), string(new), ...
+                'VariableNames', {'event_id', 'superseded_by'})];
+            A = fake.Artifacts(fake.Artifacts.produced_by_event_id == string(old), :);
+            for k = 1:height(A)
+                row = A(k, :);
+                row.artifact_id = string(labclient.Bundles.newId());
+                row.produced_by_event_id = string(new);
+                fake.Artifacts = [fake.Artifacts; row];
+                fake.SupersededArtifacts = [fake.SupersededArtifacts; table(A.artifact_id(k), row.artifact_id, ...
+                    'VariableNames', {'artifact_id', 'superseded_by'})];
+            end
+        end
+
         function editNote(tc, id, name, value) %#ok<INUSL>
             %editNote  Set member NAME of the note of pending record ID to VALUE (text): what time alone would do.
             f = fullfile(labclient.Outbox.root(LabClientTests.Tool), "pending", id + ".note.json");
@@ -2691,6 +2707,90 @@ classdef LabClientTests < matlab.unittest.TestCase
             labclient.Sync.flush(Budget=10);
             tc.verifyEqual(labclient.Outbox.stateOf(e2.bundle_id), "held");
             tc.verifySubstring(labclient.Outbox.note(e2.bundle_id, "held").reason, "which was retracted");
+        end
+
+        function aFileSentWhileItsEventIsCorrectedGoesToTheVersionInForce(tc)
+            % another computer corrects the event after the sender looked it up and before the file
+            % is registered: the database refuses the file, and the record steps aside and is sent to
+            % the version in force at its next try, never failed and never filed under the old version
+            ev = tc.record(tc.file("rig/mid-ev.mat", 1:37), Subject="SUBJ-1");
+            fixed = tc.record(tc.file("rig/mid-fixed.mat", 1:38), Subject="SUBJ-1");   % stands for its correction
+            labclient.Outbox.put(ev);
+            labclient.Outbox.put(fixed);
+            labclient.Sync.flush(Budget=10);
+            tc.assertEqual(numel(tc.Fake.Events), 2);
+            f = tc.file("rig/mid-summary.csv", 1:39);
+            id = labclient.Bundles.newId();
+            fb = labclient.Bundles.files(Tool=LabClientTests.Tool, EventId=ev.bundle_id, Outputs=labclient.Bundles.item(f, ...
+                Role="derived", Kind="summary", ArtifactId=id, Root="nas", Rel="rig/mid-summary.csv", ...
+                Sha256=labclient.fileSha256(f)));
+            labclient.Outbox.put(fb);
+            tc.Fake.Meanwhile = struct("Method", "addArtifact", "Do", @() tc.correct(ev.bundle_id, fixed.bundle_id));
+            be = labclient.DB.connect();
+            r = labclient.Sync.sendNext(be);
+            tc.verifyEmpty(tc.Fake.Meanwhile, "corrected as the file was being sent");
+            tc.verifyEqual([r.id, r.outcome], [fb.bundle_id, "waiting"], r.reason);
+            tc.verifySubstring(r.reason, "was corrected while its files were being sent");
+            tc.verifyFalse(any(tc.Fake.Artifacts.artifact_id == id), "nothing filed under the version replaced");
+            tc.verifyEqual(labclient.DB.status().State, "connected");
+
+            other = tc.record(tc.file("rig/mid-other.mat", 1:40), Subject="SUBJ-1");
+            labclient.Outbox.put(other);
+            labclient.Sync.flush(Budget=10);
+            st = labclient.Outbox.stateOf(fb.bundle_id);
+            tc.assertEqual(st, "done", labclient.Outbox.note(fb.bundle_id, st).reason);
+            A = tc.Fake.Artifacts;
+            tc.verifyEqual(A.produced_by_event_id(A.artifact_id == id), fixed.bundle_id, "a file of the version in force");
+
+            % a copy of a recording, whose event is corrected as the copy's file is registered
+            last = tc.record(tc.file("rig/mid-last.mat", 1:41), Subject="SUBJ-1");   % stands for the next correction
+            labclient.Outbox.put(last);
+            labclient.Sync.flush(Budget=10);
+            again = tc.record(tc.file("rig/mid-again.mat", 1:38), Subject="SUBJ-1");   % FIXED's bytes
+            labclient.Outbox.put(again);
+            tc.Fake.Meanwhile = struct("Method", "addArtifact", "Do", @() tc.correct(fixed.bundle_id, last.bundle_id));
+            r = labclient.Sync.sendNext(be);
+            tc.verifyEqual([r.id, r.outcome], [again.bundle_id, "waiting"], r.reason);
+            other = tc.record(tc.file("rig/mid-other2.mat", 1:42), Subject="SUBJ-1");
+            labclient.Outbox.put(other);
+            labclient.Sync.flush(Budget=10);
+            st = labclient.Outbox.stateOf(again.bundle_id);
+            tc.assertEqual(st, "done", labclient.Outbox.note(again.bundle_id, st).reason);
+            A = tc.Fake.Artifacts;
+            tc.verifyEqual(A.produced_by_event_id(A.artifact_id == again.record.outputs(1).artifact_id), last.bundle_id);
+
+            % a refusal with the event still in force is the record's failure
+            g = tc.file("rig/mid-refused.csv", 1:43);
+            fb2 = labclient.Bundles.files(Tool=LabClientTests.Tool, EventId=last.bundle_id, Outputs=labclient.Bundles.item(g, ...
+                Role="derived", Kind="summary", ArtifactId=labclient.Bundles.newId(), Root="nas", ...
+                Rel="rig/mid-refused.csv", Sha256=labclient.fileSha256(g)));
+            labclient.Outbox.put(fb2);
+            tc.Fake.Fail = struct("Method", "addArtifact", "Identifier", "labclient:Refused", ...
+                "Message", "permission denied for table artifact (fake)", "AfterWrite", false);
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(labclient.Outbox.stateOf(fb2.bundle_id), "failed");
+            tc.verifySubstring(labclient.Outbox.note(fb2.bundle_id, "failed").reason, "permission denied");
+        end
+
+        function aFileOfTheReplacedVersionsOwnBytesIsTaken(tc)
+            % the exception to the rule that a corrected event takes no new file (as
+            % trg_artifact_acyclic): the version replaced has an active file of the same bytes
+            ev = tc.record(tc.file("rig/own-ev.mat", 1:51), Subject="SUBJ-1");
+            fixed = tc.record(tc.file("rig/own-fixed.mat", 1:52), Subject="SUBJ-1");
+            labclient.Outbox.put(ev);
+            labclient.Outbox.put(fixed);
+            labclient.Sync.flush(Budget=10);
+            tc.Fake.Superseded = [tc.Fake.Superseded; table(ev.bundle_id, fixed.bundle_id, ...
+                'VariableNames', {'event_id', 'superseded_by'})];   % its file stayed with it
+            be = labclient.DB.connect();
+            a = struct("ArtifactId", "", "ProducedByEventId", ev.bundle_id, "StorageRootId", 1, ...
+                "RelativePath", "rig/own-copy.mat", "Checksum", ev.record.outputs(1).sha256, "SizeBytes", 51, ...
+                "Role", "raw", "Format", "mat", "AttributesJson", "{}");
+            id = be.addArtifact(a);
+            tc.verifyTrue(any(tc.Fake.Artifacts.artifact_id == id));
+            a.RelativePath = "rig/own-new.mat";
+            a.Checksum = labclient.fileSha256(tc.file("rig/own-new.mat", 1:53));
+            tc.verifyError(@() be.addArtifact(a), "labclient:Refused");
         end
 
         function aDeletionSentAgainIsRecordedOnce(tc)

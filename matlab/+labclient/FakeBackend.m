@@ -36,7 +36,9 @@ classdef FakeBackend < labclient.Backend
     %   as lab.event_active, or with ActiveOnly=false as lab.event_version
     %   (superseded_by, is_current, is_retracted); a withdrawn event's files
     %   stay in Artifacts, as lab.artifact_active keeps them, and
-    %   addEventInput refuses an edge to a corrected event. Of an artifact
+    %   addEventInput refuses an edge to a corrected event, and addArtifact a
+    %   file produced by one, unless that event has an active file of the same
+    %   bytes. Of an artifact
     %   row likewise: RetractedArtifacts lists the rows retracted,
     %   SupersededArtifacts the rows corrected (artifact_id, superseded_by,
     %   a row of Artifacts: a correction of an event re-points its files to
@@ -52,7 +54,10 @@ classdef FakeBackend < labclient.Backend
     %   "CarasLabDB:transactionInterrupted", "Message", "...", "AfterWrite",
     %   false); AfterWrite true writes first and then fails, as a commit
     %   whose answer was lost. An entry with a field EventId fails only the
-    %   call about that event (recordEvent, addEventInput).
+    %   call about that event (recordEvent, addEventInput). Meanwhile runs a
+    %   function once, as the next call of a method begins, for what another
+    %   computer does at that moment: struct("Method", "addArtifact", "Do",
+    %   @() ...).
     %
     %   Event types: analysis, recording, behavior and husbandry (Detail
     %   measure, weight_g, water_ml, health_status). Every type but analysis
@@ -102,6 +107,7 @@ classdef FakeBackend < labclient.Backend
         Tags table = table(strings(0, 1), strings(0, 1), strings(0, 1), NaT(0, 1, "TimeZone", "UTC"), ...
             'VariableNames', {'entity_kind', 'entity_id', 'tag', 'applied_at'})
         Fail struct = struct("Method", {}, "Identifier", {}, "Message", {}, "AfterWrite", {})   % (optional field EventId)
+        Meanwhile struct = struct("Method", {}, "Do", {})   % run once, as the next call of Method begins
         DispositionTimes (1,1) logical = true   % false: dispositions come back with no occurred_at, as a backend that gives none
         Verifications table = table(strings(0, 1), strings(0, 1), NaT(0, 1, "TimeZone", "UTC"), ...
             'VariableNames', {'artifact_id', 'status', 'verified_at'})
@@ -601,7 +607,7 @@ classdef FakeBackend < labclient.Backend
         end
 
         function id = addArtifact(obj, a)
-            %addArtifact  As CarasLabDB.addArtifact: the event must be there; one active row per file (root, path, checksum).
+            %addArtifact  As CarasLabDB.addArtifact: the event must be there and not corrected; one active row per file (root, path, checksum).
             %   a.ArtifactId "" is no id given: the file gets a new one, as
             %   the database gives it, and that id is returned.
             obj.requireOpen("addArtifact");
@@ -609,6 +615,18 @@ classdef FakeBackend < labclient.Backend
             k = find(string({obj.Events.event_id}) == a.ProducedByEventId, 1);
             if isempty(k)
                 error("labclient:Refused", "event %s does not exist (fake foreign key)", a.ProducedByEventId);
+            end
+            j = find(obj.Superseded.event_id == string(a.ProducedByEventId), 1);
+            if ~isempty(j)
+                % as the database: a new file belongs to the version in force. One of the
+                % same bytes as an active file of the replaced version is taken.
+                own = obj.Artifacts.produced_by_event_id == string(a.ProducedByEventId) ...
+                    & obj.Artifacts.checksum == lower(strtrim(string(a.Checksum))) ...
+                    & ~ismember(obj.Artifacts.artifact_id, [obj.SupersededArtifacts.artifact_id; obj.RetractedArtifacts]);
+                if ~any(own)
+                    error("labclient:Refused", "event %s was corrected by %s: a file cannot be registered as " + ...
+                        "produced by the version it replaced (fake)", a.ProducedByEventId, obj.Superseded.superseded_by(j));
+                end
             end
             if ismissing(string(a.ArtifactId)) || string(a.ArtifactId) == ""
                 a.ArtifactId = labclient.Bundles.newId();
@@ -798,6 +816,12 @@ classdef FakeBackend < labclient.Backend
 
         function requireOpen(obj, what)
             obj.Calls(end+1) = string(what);
+            k = find(string({obj.Meanwhile.Method}) == string(what), 1);
+            if ~isempty(k)
+                other = obj.Meanwhile(k).Do;
+                obj.Meanwhile(k) = [];   % once, also when it calls this method itself
+                other();
+            end
             if ~obj.isOpen()
                 error("labclient:Unreachable", "The database connection is not open (fake).");
             end

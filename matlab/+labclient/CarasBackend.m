@@ -225,7 +225,8 @@ classdef CarasBackend < labclient.Backend
             %addArtifact  One file produced by event a.ProducedByEventId, under that event's subject and session.
             %   a.ArtifactId "" is no id given: the database gives the file
             %   one, which is returned ("" itself is no uuid, and
-            %   CarasLabDB.addArtifact would refuse it).
+            %   CarasLabDB.addArtifact would refuse it). An event a correction
+            %   has replaced takes no new file: the database refuses it.
             obj.requireOpen();
             E = obj.Db.getEvents(EventId=a.ProducedByEventId, ActiveOnly=false);
             args = {"ArtifactId", labclient.CarasBackend.orMissing(a.ArtifactId), ...
