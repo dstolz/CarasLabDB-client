@@ -144,8 +144,8 @@ Key behaviors baked into the class:
   active artifact it produced with one pointing at the new event — moved to
   the new subject/session when the correction changes them — all in one
   transaction. **The edges and artifacts are read after the new event is
-  inserted**, in that transaction (`pCarryProvenance`; R
-  `carried_provenance`; in Python the server's `lab.fn_supersede_event`): the insert takes the lock
+  inserted**, in that transaction (`pCarryProvenance`; in Python and R
+  the server's `lab.fn_supersede_event`): the insert takes the lock
   after which the database refuses an edge on the old event, so an edge
   another computer committed before is carried, never lost. `Supersedes=` on
   an `add*Event` method carries provenance the same way. Any insert that sets
@@ -239,9 +239,8 @@ Key behaviors baked into the class:
   `markArtifactCopy(id, SourceArtifactId=, Note=, RecordedBy=)` (inline, one
   INSERT; the database's `trg_artifact_copy_policy` refuses what is not a
   copy), and last the source's tags and variables, carried as a move
-  carries them. R `carry_to_file` is the same step; Python calls
-  `lab.fn_record_artifact_move` / `fn_record_artifact_copy`, which write all of
-  it. `getArtifactCopies(ArtifactId=, SourceArtifactId=)` reads the
+  carries them. Python and R call `lab.fn_record_artifact_move` /
+  `fn_record_artifact_copy`, which write all of it. `getArtifactCopies(ArtifactId=, SourceArtifactId=)` reads the
   records. `addArtifactVerification` records a check through
   `lab.fn_record_verification` (one statement): a result the file's latest
   result already is, is counted as a repeat of that result's row, whose id
@@ -562,12 +561,11 @@ must keep:
   own; a name that comes from a caller (an override key, a `record_event`
   detail or output key, `clear=`) is checked against the row's columns or a
   fixed list first (`_only_keys` / `only_names`, `check_identifier`; an
-  override's name in Python by the server function it is sent to as data), and
+  override's name by the server function it is sent to as data), and
   its value is held to the column's kind (`column_value` in both: a column
   ending in `_at` takes a date-time, never text, which the session's zone
   would read; `WHOLE_NUMBER_COLUMNS` take a whole number, which PostgreSQL
-  would otherwise round). Text carried from the database (R `as_stored`)
-  passes as it is.
+  would otherwise round).
 - **Nothing loses digits on the way in.** A cell of a DataFrame is taken from
   its column (`frame_records`, `cells`), never through `to_dict`, `tolist` or
   iteration, which make a float32 a Python float. A float is sent as the shortest
@@ -594,18 +592,18 @@ must keep:
   is not a timestamp argument. JSON is encoded by the clients' own encoders
   (`json_encode`), which keep every digit; `JsonText` / `json_text` send
   text as written. A correction carries columns inside the database
-  (Python: `lab.fn_supersede_event` / `fn_supersede_artifact`, to which it
-  sends the overrides as JSON, each value as `bind` would send it,
-  `json_columns`) or as the text PostgreSQL prints (R: `rows_as_text`, values
-  wrapped as `as_stored`, exactly like `pRowsAsText`).
+  (`lab.fn_supersede_event` / `fn_supersede_artifact`, to which the client
+  sends the overrides as JSON, each value as `bind` / `bind_value` would send
+  it: `json_columns` in both).
 - **Corrections, moves and copies are server functions**
-  (`docs/architecture.md` §5): Python's `supersede_event`,
-  `supersede_artifact`, `supersedes=` of an `add_*` method,
-  `record_artifact_move` and `record_artifact_copy` check their arguments and
-  make one call (`_supersede_event`, `_supersede_artifact`, `_record_place`).
+  (`docs/architecture.md` §5): `supersede_event`, `supersede_artifact`,
+  `supersedes=` of an `add_*` method, `record_artifact_move` and
+  `record_artifact_copy` check their arguments and make one call (Python
+  `_supersede_event`, `_supersede_artifact`, `_record_place`; R
+  `supersede_event_row`, `supersede_artifact_row`, `record_place`).
   What is carried, and in which order, is the function's: never add a step to
-  a client. MATLAB and R still have statements of their own for them, which
-  write the same rows, and are to be moved to the functions.
+  a client. MATLAB still has statements of its own for them, which
+  write the same rows, and is to be moved to the functions.
 - **What a read returns.** Python: `Rows` (list of dicts with `columns`),
   uuid as `str`, `numeric` as `Decimal`, jsonb parsed with fractions as
   `Decimal` (loaders registered on the client's cursors only, never on a
@@ -650,8 +648,12 @@ must keep:
   `private$run`, never straight to DBI.
 - **Errors.** What a client refuses itself carries the MATLAB identifier
   without the `CarasLabDB:` prefix (`CarasLabDBError.identifier`; an R
-  condition of class `CarasLabDB_<identifier>`). A database error is never
-  wrapped or caught and continued.
+  condition of class `CarasLabDB_<identifier>`), as do the errors the server's
+  write functions raise themselves (SQLSTATE `CLB0x`): Python `own_error`, R
+  `record_event_failure`, which without a SQLSTATE goes by how the server's
+  message begins, after each driver's own words, never by words anywhere in
+  it. Any other database error is never wrapped, and none is caught and
+  continued.
 - **The R driver.** The client is written against DBI and supports RPostgres
   (CI). Its tests can also run through a connection opened by RPostgreSQL
   (`CARASLABDB_TEST_DRIVER=RPostgreSQL`), which is how they are run on a
