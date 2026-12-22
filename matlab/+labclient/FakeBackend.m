@@ -282,6 +282,9 @@ classdef FakeBackend < labclient.Backend
                 double(a.StorageRootId), labclient.FakeBackend.normalizedPath(a.RelativePath), t, ...
                 'VariableNames', obj.Sessions.Properties.VariableNames)];
             id = string(a.SessionId);
+            % after the write: the session is there and the caller is told it was refused
+            % (another writer made it first)
+            obj.maybeFail("addSession", true);
         end
 
         function out = recordEvent(obj, req)

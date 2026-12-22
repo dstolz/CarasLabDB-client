@@ -1573,6 +1573,36 @@ classdef LabClientTests < matlab.unittest.TestCase
             tc.verifyEqual(height(be.artifacts(struct("ArtifactId", id))), 1);
         end
 
+        function aSessionAnotherMatlabMadeFirstIsUsed(tc)
+            % Two MATLABs send records of one new dataset at once: both find no session of the
+            % folder and both make one. The second is refused as a duplicate, with the session
+            % there; its record is sent under that session, not failed.
+            tc.registerTool(LabClientTests.DatasetTool);
+            f = tc.file("sessions/race/beh.mat", 101:190);
+            b = tc.record(f, Dataset=tc.datasetBlock("race", "SUBJ-1"));
+            labclient.Outbox.put(b);
+            tc.Fake.Fail = struct("Method", "addSession", "Identifier", "labclient:Refused", ...
+                "Message", "ERROR: duplicate key value violates unique constraint (fake)", ...
+                "AfterWrite", true);
+            r = labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(r.sent, 1, r.message);
+            tc.verifyEqual(labclient.Outbox.stateOf(b.bundle_id), "done");
+            tc.verifyEmpty(tc.Fake.Fail, "the refusal was met");
+            tc.verifyEqual(height(tc.Fake.Sessions), 1, "one session, the one made first");
+            tc.verifyEqual(string(tc.Fake.Events(1).session_id), tc.Fake.Sessions.session_id(1), ...
+                "the record is under that session");
+
+            % A refusal with no session of the folder behind it is the record's failure, as before.
+            f2 = tc.file("sessions/race2/beh.mat", 201:290);
+            b2 = tc.record(f2, Dataset=tc.datasetBlock("race2", "SUBJ-1"));
+            labclient.Outbox.put(b2);
+            tc.Fake.Fail = struct("Method", "addSession", "Identifier", "labclient:Refused", ...
+                "Message", "ERROR: permission denied for table session (fake)", "AfterWrite", false);
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(labclient.Outbox.stateOf(b2.bundle_id), "failed");
+            tc.verifyEqual(height(tc.Fake.Sessions), 1, "no session was made for it");
+        end
+
         % ---- sending: copies of a file already in the database, from either toolbox --------------------
 
         function aNoDatasetRecordOfAFileAlreadyThereIsACopyOfItsEvent(tc)

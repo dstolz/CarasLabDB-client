@@ -313,7 +313,11 @@ Rules a change must keep:
   (never by the bundle file's time, which a rename keeps), deletes a stale
   heartbeat before it moves the bundle back (so a new owner's is never
   deleted) and keeps the note's flags. Double sends are harmless by id +
-  digest.
+  digest. Two records of one new dataset sent at once both find no session
+  of its folder and both make one: the one the database refuses as a
+  duplicate reads the folder's session again and uses it
+  (`Sync.resolveSession`), judged as one found at the first look; an error
+  with no session of the folder behind it is passed on as it is.
 - **`Outbox.put`** returns `added|unchanged|replaced`; a record not sent yet
   (pending, held, failed) is replaced through a take (never half old, half
   new; hash jobs dropped), and `labclient:Outbox:Claimed|Sent|Discarded`
