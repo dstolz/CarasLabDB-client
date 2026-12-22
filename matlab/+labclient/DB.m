@@ -207,6 +207,43 @@ classdef DB < handle
         end
     end
 
+    methods (Static, Hidden)
+        % What the package reads and writes its own files with. The tests
+        % stand something else in for it (a write that comes up short, a
+        % count of what is read); nothing else does.
+
+        function f = fileFcn(which, new)
+            %fileFcn  The function a test put in place for WHICH, "read" (text = f(file)) or "write" (n = f(fid, bytes)); [] when none.
+            persistent fcn
+            if isempty(fcn); fcn = struct("read", [], "write", []); end
+            if nargin > 1; fcn.(which) = new; end
+            f = fcn.(which);
+        end
+
+        function restore = useFiles(opts)
+            %useFiles  Read or write the package's files with these functions until RESTORE is cleared (tests).
+            arguments
+                opts.Read = []
+                opts.Write = []
+            end
+            readBefore = labclient.DB.fileFcn("read");
+            writeBefore = labclient.DB.fileFcn("write");
+            labclient.DB.fileFcn("read", opts.Read);
+            labclient.DB.fileFcn("write", opts.Write);
+            restore = onCleanup(@() labclient.DB.endFiles(readBefore, writeBefore));
+        end
+
+        function txt = readText(file)
+            %readText  The text of FILE (fileread, or what useFiles put in its place).
+            f = labclient.DB.fileFcn("read");
+            if isempty(f)
+                txt = fileread(file);
+            else
+                txt = f(file);
+            end
+        end
+    end
+
     methods (Access = private)
         function obj = DB()
             obj.settle();
@@ -349,6 +386,11 @@ classdef DB < handle
                 catch
                 end
             end
+        end
+
+        function endFiles(readBefore, writeBefore)
+            labclient.DB.fileFcn("read", readBefore);
+            labclient.DB.fileFcn("write", writeBefore);
         end
 
         function endBackend(previous)

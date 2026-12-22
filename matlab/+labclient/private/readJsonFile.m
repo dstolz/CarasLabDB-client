@@ -18,7 +18,7 @@ if ~isfile(file)
     return
 end
 try
-    s = jsondecode(fileread(file));
+    s = jsondecode(labclient.DB.readText(file));
 catch ME
     if opts.ErrorOnFail
         error('labclient:readJsonFile:BadJson', 'Cannot parse %s: %s', file, ME.message);

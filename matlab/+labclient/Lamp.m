@@ -87,7 +87,7 @@ classdef Lamp < handle
             catch
                 return
             end
-            n = c.held + c.failed;
+            n = c.held + c.failed + c.unreadable;
             if n > 0
                 t = " · " + n + " need you";
                 need = true;
