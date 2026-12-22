@@ -45,3 +45,22 @@ def warn(identifier: str, message: str) -> None:
         frame = frame.f_back
         level += 1
     warnings.warn(CarasLabDBWarning(identifier, message), stacklevel=level)
+
+
+# The errors the server's write functions raise themselves, by SQLSTATE.
+_SERVER_ERRORS = {"CLB01": "idConflict", "CLB02": "invalidValue", "CLB04": "fileWithdrawn",
+                  "CLB05": "eventNotFound", "CLB06": "artifactNotFound",
+                  "CLB07": "checksumMismatch", "CLB08": "fileRecordedGone",
+                  "CLB09": "detailNotFound"}
+
+
+def own_error(exc: Exception) -> Exception:
+    """A server function's own error as this client's; any other error as it is."""
+    identifier = _SERVER_ERRORS.get(getattr(exc, "sqlstate", None))
+    if identifier is None:
+        return exc
+    diag = exc.diag
+    message = diag.message_primary or str(exc)
+    if diag.message_detail:
+        message += " " + diag.message_detail
+    return CarasLabDBError(identifier, message)

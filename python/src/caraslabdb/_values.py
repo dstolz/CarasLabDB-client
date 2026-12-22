@@ -24,7 +24,7 @@ import re
 import sys
 import uuid
 import warnings
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from ._errors import CarasLabDBError
 
@@ -322,21 +322,6 @@ def json_text(text: str) -> JsonText:
 # Binding
 # ---------------------------------------------------------------------------
 
-class Text:
-    """A value read from the database as text, to be written back as that text.
-
-    Used by the corrections: a column carried forward is read as the text
-    PostgreSQL prints for it and bound as a parameter of unknown type, which
-    PostgreSQL casts into the column's type, so it never passes through a
-    Python float or datetime.
-    """
-
-    __slots__ = ("text",)
-
-    def __init__(self, text: str):
-        self.text = text
-
-
 def bind(value: Any, what: str = "value") -> tuple[str, list]:
     """The SQL placeholder and bound parameter(s) for one value.
 
@@ -347,8 +332,6 @@ def bind(value: Any, what: str = "value") -> tuple[str, list]:
     value = plain(value)
     if not is_provided(value):
         return "NULL", []
-    if isinstance(value, Text):
-        return "%s", [value.text]
     if isinstance(value, JsonText):
         return "%s::jsonb", [value.text]
     if isinstance(value, (dict, list, tuple)):
@@ -422,13 +405,28 @@ def column_value(name: str, value: Any, what: str) -> Any:
     datetime with its zone -- text would be read in whatever zone the
     session has -- and a whole-number column takes a whole number.
     """
-    if isinstance(value, Text) or not is_provided(plain(value)):
+    if not is_provided(plain(value)):
         return value
     if is_time_column(name):
         return zoned(value, f"{what}.{name}")
     if name in WHOLE_NUMBER_COLUMNS:
         return as_integer(value, f"{what}.{name}")
     return value
+
+
+def json_columns(values: Mapping[str, Any]) -> str:
+    """The JSON object {column: value} a server function reads a row's columns from.
+
+    Each value is what `bind` would send for it, so a number keeps the same
+    digits and what bind refuses is refused here; one that is not provided is
+    null.
+    """
+    members = {}
+    for name, value in values.items():
+        placeholder, bound = bind(value, name)
+        members[name] = (None if not bound else JsonText(bound[0]) if placeholder == "%s::jsonb"
+                         else bound[0])
+    return json_encode(members)
 
 
 def zoned(value: Any, what: str) -> datetime.datetime:

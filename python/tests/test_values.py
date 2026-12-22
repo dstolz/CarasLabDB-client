@@ -321,8 +321,6 @@ def test_a_column_named_by_the_caller_is_held_to_its_kind():
     assert V.column_value("notes", "2026-07-02 10:00", "overrides") == "2026-07-02 10:00"
     assert V.column_value("n_channels", 64.0, "detail") == 64
     assert V.column_value("occurred_at", None, "overrides") is None
-    carried = V.Text("2026-07-02 14:00:00+00")
-    assert V.column_value("occurred_at", carried, "overrides") is carried
     for name in ("occurred_at", "recorded_at", "started_at", "finished_at", "created_at"):
         with raises("invalidValue"):            # text would be read in the session's zone
             V.column_value(name, "2026-07-02 10:00", "overrides")

@@ -965,11 +965,11 @@ def test_a_correction_carries_what_was_added_as_it_began(world, monkeypatch, car
     db.add_event_input(event_id=old, artifact_id=raw, role="raw")
     first = world.artifact(old, "first.npy")
 
-    added, edges = [], []
-    insert_returning, insert = db._insert_returning, db._insert
+    added = []
+    answer = db._answer
 
-    def interleaved(table, values, returning):
-        if table == "event" and not added:
+    def interleaved(function, placeholders, params):
+        if function == "fn_supersede_event" and not added:
             other = connect()
             try:
                 other.add_event_input(event_id=old, artifact_id=late, role="late")
@@ -979,15 +979,9 @@ def test_a_correction_carries_what_was_added_as_it_began(world, monkeypatch, car
                     session_id=world.session))
             finally:
                 other.disconnect()
-        return insert_returning(table, values, returning)
+        return answer(function, placeholders, params)
 
-    def noted(table, values, *args, **kwargs):
-        if table == "event_input":
-            edges.append(set(values))
-        return insert(table, values, *args, **kwargs)
-
-    monkeypatch.setattr(db, "_insert_returning", interleaved)
-    monkeypatch.setattr(db, "_insert", noted)
+    monkeypatch.setattr(db, "_answer", interleaved)
     new = db.supersede_event(old, notes="corrected", carry_inputs=carry_inputs)
 
     inputs = db.get_event_inputs(event_id=new)
@@ -996,8 +990,65 @@ def test_a_correction_carries_what_was_added_as_it_began(world, monkeypatch, car
     files = db.get_artifacts(produced_by_event_id=new)
     assert set(files.column("supersedes")) == {first, added[0]}
     assert db.get_artifacts(produced_by_event_id=old) == []
-    # Who recorded an edge, and when, is the database's to say.
-    assert edges == [{"event_id", "artifact_id", "role"}] * (2 if carry_inputs else 0)
+    # Who recorded an edge, and when, is the database's to say: the
+    # correction's time, not that of the edge copied.
+    recorded = db.run_query(
+        "SELECT i.recorded_at = e.recorded_at AS now, i.recorded_login = session_user AS me "
+        "FROM lab.event_input i JOIN lab.event e USING (event_id) WHERE i.event_id = %s", [new])
+    assert recorded == [{"now": True, "me": True}] * (2 if carry_inputs else 0)
+
+
+def test_the_overrides_of_a_correction(world):
+    # What an override may be, and what it stores: the value as given, NULL
+    # for one that is not provided, the text of a JSON document for a jsonb
+    # column; an id the caller minted; nothing of what the database sets.
+    db = world.db
+    old = world.analysis(parameters={"fs": 30000}, environment={"host": "rig1"})
+    minted = new_id()
+    new = db.supersede_event(
+        old, event_overrides={"event_id": minted, "notes": 5, "recorded_at": when(12, micro=7),
+                              "attributes": '{"gain": 0.19500}'},
+        detail_overrides={"parameters": {"third": 1 / 3, "exact": decimal.Decimal("1.50")},
+                          "environment": float("nan"), "code_version": decimal.Decimal("2.10")})
+    assert new == minted
+    assert world.text("SELECT concat_ws('|', e.notes, e.attributes, d.parameters, "
+                      "d.environment IS NULL, d.code_version, d.pipeline_name, d.status) AS v "
+                      "FROM lab.event e JOIN lab.analysis_event d USING (event_id) "
+                      "WHERE event_id = %s", [new]) == (
+        '5|{"gain": 0.19500}|{"exact": 1.50, "third": 0.3333333333333333}|t|2.10|kilosort4'
+        '|succeeded')
+    assert db.get_events(event_id=new)[0]["recorded_at"] == when(12, micro=7)
+    before = db.run_query("SELECT count(*) AS n FROM lab.event")
+    for bad in (dict(event_overrides={"recorded_login": "someone"}),
+                dict(detail_overrides={"event_id": new_id()}),
+                dict(detail_overrides={"parameters": [1]}),
+                dict(detail_overrides={"parameters": "not JSON"}),
+                dict(detail_overrides={5: "x"})):
+        with raises("invalidValue"):
+            db.supersede_event(new, **bad)
+    with raises("nonFiniteValue"):
+        db.supersede_event(new, detail_overrides={"parameters": float("inf")})
+    with raises("invalidJson"):
+        db.supersede_event(new, detail_overrides={"parameters": {"x": float("inf")}})
+    # Everything wrong is named at once.
+    with raises("invalidValue") as info:
+        db.supersede_event(new, event_overrides={"note": "x"},
+                           detail_overrides={"probe": 1, "pipeline_id": "x"})
+    for name in ("event.note:", "detail.probe:", "detail.pipeline_id:"):
+        assert name in str(info.value)
+    assert db.run_query("SELECT count(*) AS n FROM lab.event") == before
+    with raises("eventNotFound"):
+        db.add_analysis_event(subject_id=world.subject, occurred_at=when(), supersedes=new_id())
+
+
+def test_a_file_is_not_registered_for_a_corrected_event(world):
+    # It would stay with the version nobody reads.
+    db = world.db
+    old = world.analysis()
+    new = db.supersede_event(old)
+    with pytest.raises(psycopg.errors.CheckViolation, match=f"event {old} was corrected by {new}"):
+        world.artifact(old, "late.npy")
+    assert world.artifact(new, "late.npy")
 
 
 def test_supersede_artifact(world):
