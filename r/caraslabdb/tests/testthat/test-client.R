@@ -2102,7 +2102,7 @@ test_that("the demo script runs", {
   skip_if(is.null(demo), "not inside a checkout of the repository")
   withr::local_envvar(PGDATABASE = test_db)
   output <- utils::capture.output(source(demo, local = new.env()))
-  expect_true(any(grepl("demo finished for subject G-", output, fixed = TRUE)))
+  expect_true(any(grepl("demo finished for subject SUBJ-ID-", output, fixed = TRUE)))
 })
 
 test_that("record_event sent again after a correction still knows the replaced file", {

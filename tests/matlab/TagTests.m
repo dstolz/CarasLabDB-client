@@ -1433,7 +1433,7 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagTests < matlab.unittest.TestCa
             tc.verifyEqual(string(H.tag)', ["stage:raw", "topic:tonotopy", "tag:pilot", ...
                 "stage:raw", "stage:preprocessed"]);
             tc.verifyEqual(string(H.note(2:3))', ["first penetration", "first penetration"]);
-            tc.verifyEqual(tc.currentTags("subject", "G-0421"), "cohort:a");
+            tc.verifyEqual(tc.currentTags("subject", "SUBJ-ID-0421"), "cohort:a");
 
             nPre = numel(tc.Fx.findByTagsSql("artifact", "stage:preprocessed", [], "qc:fail"));
             inSession = intersect(tc.Fx.findByTagsSql("artifact", "stage:preprocessed"), ...

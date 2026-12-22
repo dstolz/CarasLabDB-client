@@ -52,16 +52,16 @@
 #' \dontrun{
 #' db <- CarasLabDB$new(host = "nas-main.lab", dbname = "lab", user = "jdoe")
 #' pid <- db$add_project(name = "Gerbil AC plasticity")
-#' db$add_subject(subject_id = "G-0421", project_id = pid, sex = "M")
-#' sid <- db$add_session(subject_id = "G-0421", label = "2026-07-02_pen1",
-#'                       storage_root_id = 1, relative_path = "G-0421/2026-07-02_pen1")
-#' eid <- db$add_recording_event(subject_id = "G-0421", session_id = sid,
+#' db$add_subject(subject_id = "SUBJ-ID-0421", project_id = pid, sex = "M")
+#' sid <- db$add_session(subject_id = "SUBJ-ID-0421", label = "2026-07-02_pen1",
+#'                       storage_root_id = 1, relative_path = "SUBJ-ID-0421/2026-07-02_pen1")
+#' eid <- db$add_recording_event(subject_id = "SUBJ-ID-0421", session_id = sid,
 #'                               occurred_at = Sys.time(), sample_rate_hz = 30000,
 #'                               n_channels = 64)
-#' out <- db$add_artifact_from_file("/mnt/data/G-0421/2026-07-02_pen1/raw.dat",
+#' out <- db$add_artifact_from_file("/mnt/data/SUBJ-ID-0421/2026-07-02_pen1/raw.dat",
 #'                                  produced_by_event_id = eid, storage_root_id = 1,
 #'                                  root_path = "/mnt/data", role = "raw")
-#' files <- db$get_artifacts(subject_id = "G-0421")
+#' files <- db$get_artifacts(subject_id = "SUBJ-ID-0421")
 #' db$disconnect()
 #' }
 #' @export

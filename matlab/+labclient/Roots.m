@@ -1,7 +1,7 @@
 classdef Roots
     % labclient.Roots  Where the lab database's storage roots are on this computer.
     %   The database stores a file as (storage root, path below it), e.g.
-    %   ("nas-main", "G-0421/G-0421_260702_141210/G-0421_extract.mat"); which
+    %   ("nas-main", "SUBJ-ID-0421/SUBJ-ID-0421_260702_141210/SUBJ-ID-0421_extract.mat"); which
     %   folder a root is on each computer is said here, in the settings
     %   (labclient.Settings Roots: Name and Path). A workstation's own data disk
     %   is a root of its own (e.g. "ws-rig2-d"), so files written there are

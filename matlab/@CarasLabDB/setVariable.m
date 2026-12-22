@@ -4,7 +4,7 @@ function valueId = setVariable(obj, kind, entityId, name, value, opts)
 %   id = setVariable(db, "session", sid, "Probe Depth", 1200, Units="um", ...
 %            Description="Depth of the probe tip below the pia")
 %   id = setVariable(db, "session", sid, "probe depth", 1350)     % an update
-%   id = setVariable(db, "subject", "G-0421", "housing", "pair")  % a string
+%   id = setVariable(db, "subject", "SUBJ-ID-0421", "housing", "pair")  % a string
 %
 %   A variable is a user-defined, named value for what the schema has no
 %   column for. KIND is "event", "artifact", "subject", "session" or

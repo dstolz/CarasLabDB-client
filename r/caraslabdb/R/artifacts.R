@@ -79,7 +79,7 @@ CarasLabDB$set("public", "add_artifact", function(
 # Register a file as an artifact, computing its size, checksum and path.
 #
 #   out <- db$add_artifact_from_file(
-#     "/mnt/data/G-0421/2026-07-02_pen1/raw.dat", produced_by_event_id = eid,
+#     "/mnt/data/SUBJ-ID-0421/2026-07-02_pen1/raw.dat", produced_by_event_id = eid,
 #     storage_root_id = 1, root_path = "/mnt/data", role = "raw")
 #
 # Works out, from the file itself, the size in bytes, the SHA-256 of the
@@ -420,8 +420,8 @@ CarasLabDB$set("public", "record_artifact_move", function(
     old <- found[[1]]
     old_checksum <- stored_text(old$checksum)
     # The new path as the database writes it (lab.fn_normalized_path, the one
-    # definition): 'G-0421\archive\raw.dat' is 'G-0421/archive/raw.dat', and
-    # 'G-0421/s1/./raw.dat' is the path the file already has.
+    # definition): 'SUBJ-ID-0421\archive\raw.dat' is 'SUBJ-ID-0421/archive/raw.dat', and
+    # 'SUBJ-ID-0421/s1/./raw.dat' is the path the file already has.
     given <- relative_path
     relative_path <- private$fetch(
       paste0("SELECT ", private$t("fn_normalized_path"), "($1::text) AS relative_path"),

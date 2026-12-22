@@ -3,7 +3,7 @@ function [assignmentId, changed] = setTag(obj, kind, entityId, tag, opts)
 %
 %   setTag(db, "artifact", aid, "stage:raw")
 %   setTag(db, "artifact", aid, "stage:preprocessed")   % replaces stage:raw
-%   [id, changed] = setTag(db, "subject", "G-0421", "cohort:a")
+%   [id, changed] = setTag(db, "subject", "SUBJ-ID-0421", "cohort:a")
 %
 %   lab.fn_tag already replaces the current value when it adds a tag of a
 %   mutable single-valued namespace, so ADDTAG can do the replace too. What

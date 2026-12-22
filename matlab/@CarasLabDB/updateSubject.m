@@ -26,9 +26,9 @@ function updateSubject(obj, subjectId, opts)
 %                      that raises CarasLabDB:clearAndSet.
 %
 %   Example:
-%       db.updateSubject("G-0421", Strain="Long-Evans", Notes="re-typed");
-%       db.updateSubject("G-0421", Clear=["genotype", "notes"]);
-%       db.updateSubject("G-0421", ProjectId=newProjectId);
+%       db.updateSubject("SUBJ-ID-0421", Strain="wild-type", Notes="re-typed");
+%       db.updateSubject("SUBJ-ID-0421", Clear=["genotype", "notes"]);
+%       db.updateSubject("SUBJ-ID-0421", ProjectId=newProjectId);
 %
 %   See also CARASLABDB, ADDSUBJECT, UPDATESESSION.
 

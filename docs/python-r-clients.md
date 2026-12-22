@@ -109,8 +109,8 @@ database column:
 
 | MATLAB | Python | R |
 |---|---|---|
-| `db.addRecordingEvent(SubjectId="G-0421", SessionId=sid, OccurredAt=t, NChannels=64)` | `db.add_recording_event(subject_id="G-0421", session_id=sid, occurred_at=t, n_channels=64)` | `db$add_recording_event(subject_id = "G-0421", session_id = sid, occurred_at = t, n_channels = 64)` |
-| `db.getArtifacts(SubjectId="G-0421", Tags="stage:raw", NotTags="qc:fail")` | `db.get_artifacts(subject_id="G-0421", tags="stage:raw", not_tags="qc:fail")` | `db$get_artifacts(subject_id = "G-0421", tags = "stage:raw", not_tags = "qc:fail")` |
+| `db.addRecordingEvent(SubjectId="SUBJ-ID-0421", SessionId=sid, OccurredAt=t, NChannels=64)` | `db.add_recording_event(subject_id="SUBJ-ID-0421", session_id=sid, occurred_at=t, n_channels=64)` | `db$add_recording_event(subject_id = "SUBJ-ID-0421", session_id = sid, occurred_at = t, n_channels = 64)` |
+| `db.getArtifacts(SubjectId="SUBJ-ID-0421", Tags="stage:raw", NotTags="qc:fail")` | `db.get_artifacts(subject_id="SUBJ-ID-0421", tags="stage:raw", not_tags="qc:fail")` | `db$get_artifacts(subject_id = "SUBJ-ID-0421", tags = "stage:raw", not_tags = "qc:fail")` |
 | `db.setVariable("session", sid, "probe depth", 1200, Units="um")` | `db.set_variable("session", sid, "probe depth", 1200, units="um")` | `db$set_variable("session", sid, "probe depth", 1200, units = "um")` |
 | `db.supersedeEvent(eid, DetailOverrides=struct("weight_g", 71.9))` | `db.supersede_event(eid, detail_overrides={"weight_g": 71.9})` | `db$supersede_event(eid, detail_overrides = list(weight_g = 71.9))` |
 | `db.retractEvent(eid, "entered twice")` | `db.retract_event(eid, "entered twice")` | `db$retract_event(eid, "entered twice")` |
@@ -148,21 +148,21 @@ from caraslabdb import CarasLabDB
 
 db = CarasLabDB(host="nas-main.lab", dbname="lab", user="jdoe")    # password from ~/.pgpass
 project = db.add_project(name="Gerbil AC plasticity")
-db.add_subject(subject_id="G-0421", project_id=project,
+db.add_subject(subject_id="SUBJ-ID-0421", project_id=project,
                species_code="meriones_unguiculatus", sex="M")
-session = db.add_session(subject_id="G-0421", label="2026-07-02_pen1",
-                         storage_root_id=1, relative_path="G-0421/2026-07-02_pen1")
-recording = db.add_recording_event(subject_id="G-0421", session_id=session,
+session = db.add_session(subject_id="SUBJ-ID-0421", label="2026-07-02_pen1",
+                         storage_root_id=1, relative_path="SUBJ-ID-0421/2026-07-02_pen1")
+recording = db.add_recording_event(subject_id="SUBJ-ID-0421", session_id=session,
                                    occurred_at=datetime.now().astimezone(),
                                    acquisition_system_code="intan_rhx",
                                    sample_rate_hz=30000, n_channels=64, duration_s=1800)
-raw = db.add_artifact_from_file("/mnt/data/G-0421/2026-07-02_pen1/raw.dat",
+raw = db.add_artifact_from_file("/mnt/data/SUBJ-ID-0421/2026-07-02_pen1/raw.dat",
                                 produced_by_event_id=recording, storage_root_id=1,
                                 root_path="/mnt/data", role="raw", session_id=session)
 db.set_tag("artifact", raw["artifact_id"], "stage:raw")
 db.set_variable("session", session, "probe depth", 1200, units="um")
 
-files = db.get_artifacts(subject_id="G-0421", tags="stage:raw")   # Rows: a list of dicts
+files = db.get_artifacts(subject_id="SUBJ-ID-0421", tags="stage:raw")   # Rows: a list of dicts
 frame = files.to_frame()                                           # a pandas DataFrame
 ```
 
@@ -173,21 +173,21 @@ library(caraslabdb)
 
 db <- CarasLabDB$new(host = "nas-main.lab", dbname = "lab", user = "jdoe")
 project <- db$add_project(name = "Gerbil AC plasticity")
-db$add_subject(subject_id = "G-0421", project_id = project,
+db$add_subject(subject_id = "SUBJ-ID-0421", project_id = project,
                species_code = "meriones_unguiculatus", sex = "M")
-session <- db$add_session(subject_id = "G-0421", label = "2026-07-02_pen1",
-                          storage_root_id = 1, relative_path = "G-0421/2026-07-02_pen1")
-recording <- db$add_recording_event(subject_id = "G-0421", session_id = session,
+session <- db$add_session(subject_id = "SUBJ-ID-0421", label = "2026-07-02_pen1",
+                          storage_root_id = 1, relative_path = "SUBJ-ID-0421/2026-07-02_pen1")
+recording <- db$add_recording_event(subject_id = "SUBJ-ID-0421", session_id = session,
                                     occurred_at = Sys.time(),
                                     acquisition_system_code = "intan_rhx",
                                     sample_rate_hz = 30000, n_channels = 64, duration_s = 1800)
-raw <- db$add_artifact_from_file("/mnt/data/G-0421/2026-07-02_pen1/raw.dat",
+raw <- db$add_artifact_from_file("/mnt/data/SUBJ-ID-0421/2026-07-02_pen1/raw.dat",
                                  produced_by_event_id = recording, storage_root_id = 1,
                                  root_path = "/mnt/data", role = "raw", session_id = session)
 db$set_tag("artifact", raw$artifact_id, "stage:raw")
 db$set_variable("session", session, "probe depth", 1200, units = "um")
 
-files <- db$get_artifacts(subject_id = "G-0421", tags = "stage:raw")   # a data frame
+files <- db$get_artifacts(subject_id = "SUBJ-ID-0421", tags = "stage:raw")   # a data frame
 ```
 
 ## 5. What a read returns
