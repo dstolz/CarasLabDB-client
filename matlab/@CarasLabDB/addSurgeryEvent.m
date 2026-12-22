@@ -47,9 +47,9 @@ function eventId = addSurgeryEvent(obj, opts)
         opts.Anesthesia (1,1) string = string(missing)
         opts.TargetRegion (1,1) string = string(missing)
         opts.Hemisphere (1,1) string = string(missing)
-        opts.StereotaxApMm (1,1) double = NaN
-        opts.StereotaxMlMm (1,1) double = NaN
-        opts.StereotaxDvMm (1,1) double = NaN
+        opts.StereotaxApMm (1,1) {mustBeNumeric, mustBeReal} = NaN
+        opts.StereotaxMlMm (1,1) {mustBeNumeric, mustBeReal} = NaN
+        opts.StereotaxDvMm (1,1) {mustBeNumeric, mustBeReal} = NaN
         opts.ProbeId (1,1) string = string(missing)
         opts.Outcome (1,1) string = string(missing)
     end

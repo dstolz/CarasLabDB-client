@@ -49,9 +49,9 @@ function eventId = addRecordingEvent(obj, opts)
         opts.AcquisitionSystemCode (1,1) string = string(missing)
         opts.ProbeId (1,1) string = string(missing)
         opts.Modality (1,1) string = string(missing)
-        opts.SampleRateHz (1,1) double = NaN
+        opts.SampleRateHz (1,1) {mustBeNumeric, mustBeReal} = NaN
         opts.NChannels double {mustBeInteger, mustBeScalarOrEmpty} = []
-        opts.DurationS (1,1) double = NaN
+        opts.DurationS (1,1) {mustBeNumeric, mustBeReal} = NaN
         opts.StimulusProtocol (1,1) string = string(missing)
         opts.HardwareConfig = []
     end

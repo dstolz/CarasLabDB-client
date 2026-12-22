@@ -45,7 +45,7 @@ function eventId = addBirthEvent(obj, opts)
         opts.DamSubjectId (1,1) string = string(missing)
         opts.SireSubjectId (1,1) string = string(missing)
         opts.LitterId (1,1) string = string(missing)
-        opts.BirthWeightG (1,1) double = NaN
+        opts.BirthWeightG (1,1) {mustBeNumeric, mustBeReal} = NaN
     end
 
     base = obj.pEventBase("birth", opts);

@@ -280,6 +280,8 @@ def test_a_narrower_float_is_sent_as_the_number_of_its_own_class():
         == '{"w": 71.9, "a": [0.1, 2.5, 3], "m": [[0.1], [0.2]]}'
     with raises("invalidJson"):
         V.json_encode([np.float32("nan")])
+    pd = pytest.importorskip("pandas")
+    assert V.json_encode({"w": pd.Series([71.9, 0.1], dtype=np.float32)}) == '{"w": [71.9, 0.1]}'
     # Whatever the value, the decimal sent reads back as the same float32 and
     # no shorter one does.
     values = [np.float32(1) / np.float32(3), np.float32(16777216), np.float32(1e-38),
@@ -471,3 +473,44 @@ def test_active_only_not_given_follows_the_client_setting(use_active_views):
     assert client._active(float("nan")) is use_active_views
     assert client._active(True) is True
     assert client._active(False) is False
+
+
+def test_a_data_frames_cells_keep_their_own_class():
+    np = pytest.importorskip("numpy")
+    pd = pytest.importorskip("pandas")
+    zone = datetime.timezone.utc
+    frame = pd.DataFrame({
+        "f4": np.array([71.9, np.nan], dtype=np.float32),
+        "f2": np.array([68.2, 0.1], dtype=np.float16),
+        "f8": [71.9, 72.0],
+        "ext": pd.array([71.9, None], dtype="Float32"),
+        "count": pd.array([9007199254740993, None], dtype="Int64"),
+        "mixed": pd.Series([np.float32(71.9), "text"], dtype=object),
+        "at": pd.Series([datetime.datetime(2026, 7, 2, tzinfo=zone), pd.NaT]),
+        "bare": pd.Series([datetime.datetime(2026, 7, 2), pd.NaT]),
+    })
+    frame.index = [5, 5]                                  # rows are taken by place
+    first, second = V.frame_records(frame, ("f4",))
+    sent = {k: V.bind(v) for k, v in first.items() if k != "bare"}
+    text = {k: [str(p) for p in params] for k, (_, params) in sent.items()}
+    assert text["f4"] == text["f8"] == text["ext"] == text["mixed"] == ["71.9"]
+    assert text["f2"] == ["68.2"] and text["count"] == ["9007199254740993"]
+    assert sent["at"][1] == [datetime.datetime(2026, 7, 2, tzinfo=zone)]
+    with raises("unzonedTime"):
+        V.zoned(first["bare"], "at")
+    for key in ("f4", "ext", "count", "at", "bare"):
+        assert not V.is_provided(V.plain(second[key])), key
+    # A name the caller reads is there once; another may repeat.
+    twice = pd.DataFrame([[1, 2, 3]], columns=["a", "a", "b"])
+    assert V.frame_records(twice, ("b",))[0]["b"] == 3
+    with raises("invalidValue"):
+        V.frame_records(twice, ("a",))
+
+
+def test_an_arrow_column_keeps_its_own_class():
+    pd = pytest.importorskip("pandas")
+    pa = pytest.importorskip("pyarrow")
+    column = pd.Series([71.9, None], dtype=pd.ArrowDtype(pa.float32()))
+    value, missing = V.cells(column)
+    assert V.bind(value)[1] == [decimal.Decimal("71.9")]
+    assert not V.is_provided(V.plain(missing))
