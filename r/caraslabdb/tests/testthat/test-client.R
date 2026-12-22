@@ -833,24 +833,19 @@ test_that("a correction carries what was added to the event as it began", {
   raw <- w$artifact(recording, "raw.dat")
   late <- w$artifact(recording, "late.dat")
 
-  # DB's own insert_returning, with HOOK run once before the next new event.
+  # DB's own call of a server function, with HOOK run once before the next
+  # correction's.
   hook <- NULL
-  edges <- list()
   private <- db$.__enclos_env__$private
-  insert_returning <- private$insert_returning
-  insert <- private$insert
-  for (name in c("insert_returning", "insert")) unlockBinding(name, private)
-  private$insert_returning <- function(table, values, returning) {
-    if (identical(table, "event") && !is.null(hook)) {
+  answer <- private$answer
+  unlockBinding("answer", private)
+  private$answer <- function(name, arguments, bound) {
+    if (identical(name, "fn_supersede_event") && !is.null(hook)) {
       run <- hook
       hook <<- NULL
       run()
     }
-    insert_returning(table, values, returning)
-  }
-  private$insert <- function(table, values, ...) {
-    if (identical(table, "event_input")) edges[[length(edges) + 1L]] <<- sort(names(values))
-    insert(table, values, ...)
+    answer(name, arguments, bound)
   }
 
   for (carry in c(TRUE, FALSE)) {
@@ -858,7 +853,6 @@ test_that("a correction carries what was added to the event as it began", {
     db$add_event_input(event_id = old, artifact_id = raw, role = "raw")
     first <- w$artifact(old, paste0("first-", carry, ".npy"))
     second <- NULL
-    edges <- list()
     hook <- function() {
       other$add_event_input(event_id = old, artifact_id = late, role = "late")
       second <<- other$add_artifact(
@@ -871,9 +865,83 @@ test_that("a correction carries what was added to the event as it began", {
                     if (carry) c(raw, late) else character())
     expect_setequal(db$get_artifacts(produced_by_event_id = new)$supersedes, c(first, second))
     expect_equal(nrow(db$get_artifacts(produced_by_event_id = old)), 0)
-    # Who recorded an edge, and when, is the database's to say.
-    expect_equal(edges, rep(list(c("artifact_id", "event_id", "role")), if (carry) 2 else 0))
+    # Who recorded an edge, and when, is the database's to say: the
+    # correction's time, not that of the edge copied.
+    recorded <- db$run_query(paste(
+      "SELECT i.recorded_at = e.recorded_at AS now, i.recorded_login = session_user AS me",
+      "FROM lab.event_input i JOIN lab.event e USING (event_id) WHERE i.event_id = $1"), list(new))
+    expect_equal(nrow(recorded), if (carry) 2 else 0)
+    expect_true(all(recorded$now, recorded$me))
   }
+})
+
+test_that("the overrides of a correction store what is given", {
+  # The value as given, NULL for one that is not provided, the text of a JSON
+  # document for a jsonb column; an id the caller minted; nothing of what the
+  # database sets.
+  skip_without_db()
+  w <- new_world()
+  db <- w$db
+  old <- w$analysis(parameters = list(fs = 30000), environment = list(host = "rig1"))
+  minted <- new_id()
+  new <- db$supersede_event(
+    old, event_overrides = list(event_id = minted, notes = 5, recorded_at = when(12, micro = 7),
+                                attributes = '{"gain": 0.19500}'),
+    detail_overrides = list(parameters = list(third = 1 / 3, exact = json_text("1.50")),
+                            environment = NULL, code_version = NA))
+  expect_equal(new, minted)
+  expect_equal(
+    w$text(paste("SELECT concat_ws('|', e.notes, e.attributes, d.parameters,",
+                 "d.environment IS NULL, d.code_version IS NULL, d.pipeline_name, d.status) AS v",
+                 "FROM lab.event e JOIN lab.analysis_event d USING (event_id)",
+                 "WHERE event_id = $1"), new),
+    paste0('5|{"gain": 0.19500}|{"exact": 1.50, "third": 0.3333333333333333}',
+           "|t|t|kilosort4|succeeded"))
+  expect_equal(w$text(paste("SELECT (recorded_at = '2026-07-02 16:00:00.000007+00')::text AS v",
+                            "FROM lab.event WHERE event_id = $1"), new), "true")
+  before <- w$count("event")
+  for (bad in list(list(event_overrides = list(recorded_login = "someone")),
+                   list(detail_overrides = list(event_id = new_id())),
+                   list(detail_overrides = list(parameters = list(1))),
+                   list(detail_overrides = list(parameters = "not JSON")),
+                   list(detail_overrides = list("x")),
+                   list(detail_overrides = list(status = "failed", status = "running")),
+                   list(detail_overrides = list("code version" = "x")))) {
+    expect_caras(do.call(db$supersede_event, c(list(new), bad)), "invalidValue")
+  }
+  expect_caras(db$supersede_event(new, detail_overrides = list(parameters = Inf)),
+               "nonFiniteValue")
+  expect_caras(db$supersede_event(new, detail_overrides = list(parameters = list(x = Inf))),
+               "invalidJson")
+  # Everything wrong is named at once.
+  caught <- expect_caras(
+    db$supersede_event(new, event_overrides = list(note = "x"),
+                       detail_overrides = list(probe = 1, pipeline_id = "x")), "invalidValue")
+  for (name in c("event.note:", "detail.probe:", "detail.pipeline_id:")) {
+    expect_match(conditionMessage(caught), name, fixed = TRUE)
+  }
+  # An empty list() is the empty object.
+  emptied <- db$supersede_event(new, detail_overrides = list(parameters = list()))
+  expect_equal(w$text("SELECT parameters::text AS v FROM lab.analysis_event WHERE event_id = $1",
+                      emptied), "{}")
+  expect_equal(w$count("event"), before + 1)
+  # A refused correction leaves nothing open: the next statement is silent.
+  expect_silent(db$get_events(event_id = emptied))
+  # The id to correct is looked for, also by an add method.
+  expect_caras(w$analysis(supersedes = new_id()), "eventNotFound")
+  recording <- w$recording()
+  expect_caras(w$artifact(recording, "x.dat", supersedes = new_id()), "artifactNotFound")
+  expect_equal(w$count("event"), before + 2)
+})
+
+test_that("a file is not registered for a corrected event", {
+  # It would stay with the version nobody reads.
+  skip_without_db()
+  w <- new_world()
+  old <- w$analysis()
+  new <- w$db$supersede_event(old)
+  expect_db_error(w$artifact(old, "late.npy"), paste("event", old, "was corrected by", new))
+  expect_type(w$artifact(new, "late.npy"), "character")
 })
 
 test_that("an artifact is corrected by a superseding row", {

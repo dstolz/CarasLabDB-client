@@ -25,6 +25,23 @@ as_records <- function(x, what) {
 
 is_digest <- function(text) grepl("^[0-9a-f]{32,128}$", text)
 
+# The overrides of a correction: a list of column names and values, each value
+# held to the column's kind. Whether a name is a column of the table is the
+# database's to say. NULL and NA stay: they set the column to NULL.
+overrides_of <- function(values, what) {
+  if ("supersedes" %in% names(values) && what != "detail_overrides") {   # there it is no column
+    caras_stop("supersedesNotOverridable",
+               "supersedes is set by this method and cannot be overridden.")
+  }
+  each_named(values, what)
+  out <- list()
+  for (name in names(values)) {
+    check_identifier(name, paste("A name in", what))
+    out <- put(out, name, column_value(name, values[[name]], what))
+  }
+  out
+}
+
 # ---------------------------------------------------------------------------
 # Private: the one write path of every event
 # ---------------------------------------------------------------------------
@@ -50,116 +67,58 @@ CarasLabDB$set("private", "event_base", function(
 # Insert the base event and its detail row in one transaction.
 #
 # When BASE sets supersedes the new event is a correction, and it takes over
-# the superseded event's provenance in the same transaction: its event_input
-# edges are copied (unless carry_inputs is FALSE), every active artifact it
-# produced is superseded by a row produced by the new event and filed under
-# the new event's subject and session, and its current tags, and each
-# re-pointed artifact's, are copied onto the new rows. A correction can
-# therefore never commit an event whose edges, files or tags are only half
-# carried.
+# the superseded event's input edges (unless carry_inputs is FALSE), files and
+# tags in the same transaction (supersede_event_row).
 CarasLabDB$set("private", "insert_event", function(base, table, detail, carry_inputs = TRUE) {
-  # Judged here, not where it is first used: arguments are evaluated lazily.
-  if (is_provided(stored_text(base$supersedes))) {
-    carry_inputs <- flag_or(carry_inputs, "carry_inputs", TRUE)
+  old <- base$supersedes
+  if (is_provided(old)) {
+    base <- base[names(base) != "supersedes"]
+    return(private$supersede_event_row(old, base, detail, carry_columns = FALSE,
+                                       carry_inputs = carry_inputs))
   }
-  private$transact(function() private$insert_event_rows(base, table, detail, carry_inputs))
+  private$transact(function() private$insert_event_rows(base, table, detail))
 })
 
-# What a correction of event OLD takes over: a list of inputs (edges) and
-# artifacts (the successors of its active files), as insert lists of exact
-# text whose event_id / produced_by_event_id the caller sets. recorded_at and
-# recorded_login of an edge are the database's, and not carried.
-#
-# Run only after the successor is inserted, in the same transaction: from that
-# insert on the database accepts no further edge on OLD, so an edge committed
-# by another computer up to then is in this read. (A file registered as OLD's
-# is not refused: one committed after this read stays with OLD, and
-# lab.fn_check_integrity() reports artifact_producer_superseded.)
-CarasLabDB$set("private", "carried_provenance", function(old, carry_inputs) {
-  inputs <- list()
-  if (carry_inputs) {
-    inputs <- lapply(
-      private$rows_as_text("event_input", "r.event_id = $1::uuid", old, "artifact_id"),
-      function(edge) edge[!(names(edge) %in% c("event_id", "recorded_at", "recorded_login"))])
-  }
-  artifacts <- lapply(
-    private$rows_as_text("artifact_active", "r.produced_by_event_id = $1::uuid", old,
-                         "artifact_id"),
-    function(row) private$artifact_successor(row))
-  list(inputs = inputs, artifacts = artifacts)
-})
-
-# The statements of insert_event. Run only inside a transaction.
-CarasLabDB$set("private", "insert_event_rows", function(base, table, detail,
-                                                        carry_inputs = TRUE) {
+# A new event and its detail row. Run only inside a transaction.
+CarasLabDB$set("private", "insert_event_rows", function(base, table, detail) {
   event_id <- private$insert_returning("event", base, "event_id")
   detail <- put(detail, "event_id", event_id)
-  if (!("event_type" %in% names(detail))) detail <- put(detail, "event_type", base$event_type)
+  detail <- put(detail, "event_type", base$event_type)
   private$insert(table, detail)
-  old <- stored_text(base$supersedes)
-  if (!is_provided(old)) return(event_id)
-  carried <- private$carried_provenance(old, carry_inputs)
-  for (edge in carried$inputs) {
-    private$insert("event_input", put(edge, "event_id", event_id))
-  }
-  private$carry_tags("event", old, event_id)
-  if (!length(carried$artifacts)) return(event_id)
-  # The files follow the corrected event. The new event's subject and
-  # session are read back as stored, i.e. after the database has derived the
-  # subject from the session, and each re-pointed file is filed under them;
-  # where the event names none the file keeps its own. A correction that
-  # moves an event to another animal or session thus moves its files too.
-  stored <- private$rows_as_text("event", "r.event_id = $1::uuid", event_id, "event_id")
-  for (artifact in carried$artifacts) {
-    artifact <- put(artifact, "produced_by_event_id", event_id)
-    if (length(stored)) {
-      for (column in c("subject_id", "session_id")) {
-        if (!is.null(stored[[1]][[column]])) {
-          artifact <- put(artifact, column, stored[[1]][[column]])
-        }
-      }
-    }
-    private$insert_artifact(artifact)
-  }
   event_id
 })
 
-# Copy the current tags of a superseded event / artifact to its successor.
-#
-# A correction is a new row, so without this it would start with no tags and
-# drop out of every tag filter the original matched. One INSERT ... SELECT
-# writes an 'add' row per current tag of OLD_ID, noted "carried forward from
-# <OLD_ID>". Retired tags cannot be assigned and are skipped with a
-# CarasLabDB_retiredTagsNotCarried warning; lab.fn_check_integrity() keeps
-# reporting tag_not_carried_forward until someone re-tags the successor.
-# Runs inside the transaction of the successor's insert.
-CarasLabDB$set("private", "carry_tags", function(kind, old_id, new_id) {
-  pk <- ENTITY_PK[[kind]]
-  source <- function(kind_at, old_at) {
-    paste0(" FROM ", private$t("tag_current"), " c JOIN ", private$t("tag"),
-           " t ON t.tag = c.tag WHERE c.entity_kind = ", kind_at, " AND c.", pk, " = ",
-           old_at, "::uuid")
-  }
-  retired <- private$fetch(
-    paste0("SELECT c.tag", source("$1", "$2"), " AND t.retired_at IS NOT NULL ORDER BY c.tag"),
-    list(kind, old_id))
-  if (nrow(retired)) {
-    caras_warn("retiredTagsNotCarried", kind, " ", new_id, " supersedes ", old_id,
-               ", whose retired tag(s) ", paste(retired$tag, collapse = ", "),
-               " were not carried forward (a retired tag cannot be assigned); ",
-               "lab.fn_check_integrity() reports this as tag_not_carried_forward.")
-  }
+# lab.fn_supersede_event: the one write path of an event's correction. With
+# carry_columns EVENT and DETAIL are changes to the old event's columns, else
+# the whole new record. What the correction takes over is the function's to
+# know. Returns the new event_id.
+CarasLabDB$set("private", "supersede_event_row", function(old_id, event, detail, carry_columns,
+                                                          carry_inputs) {
   bound <- binder()
-  select <- paste0("SELECT ", bound$text(kind, "::text"), ", ", bound$text(new_id, "::uuid"),
-                   ", c.tag, 'add', ",
-                   bound$text(paste0("carried forward from ", old_id), "::text"), ", ",
-                   bound$text(private$by(NULL), "::uuid"))
-  from <- source(bound$text(kind), bound$text(old_id))
-  private$run(paste0("INSERT INTO ", private$t("tag_assignment"), " (entity_kind, ", pk,
-                     ", tag, op, note, applied_by) ", select, from,
-                     " AND t.retired_at IS NULL ORDER BY c.tag"), bound$values())
-  invisible(NULL)
+  arguments <- paste0(
+    bound$text(old_id, "::uuid"), ", ", bound$text(json_columns(event), "::jsonb"), ", ",
+    bound$text(json_columns(detail), "::jsonb"), ", ", bound$add(carry_columns), ", ",
+    bound$add(flag_or(carry_inputs, "carry_inputs", TRUE)), ", ",
+    bound$text(private$by(NULL), "::uuid"))
+  private$transact(function() {
+    answer <- private$answer("fn_supersede_event", arguments, bound)
+    warn_retired("event", old_id, answer$event_id, answer$retired_tags)
+    for (file in answer$artifacts) {
+      warn_retired("artifact", file$old_artifact_id, file$artifact_id, file$retired_tags)
+    }
+    answer$event_id
+  })
 })
+
+# Say which current tags of a corrected row are not on its successor: the
+# retired ones, which cannot be assigned.
+warn_retired <- function(kind, old_id, new_id, retired) {
+  if (!length(retired)) return(invisible(NULL))
+  caras_warn("retiredTagsNotCarried", kind, " ", new_id, " supersedes ", old_id,
+             ", whose retired tag(s) ", paste(unlist(retired), collapse = ", "),
+             " were not carried forward (a retired tag cannot be assigned); ",
+             "lab.fn_check_integrity() reports this as tag_not_carried_forward.")
+}
 
 # ---------------------------------------------------------------------------
 # Event inserts, one per event type
@@ -516,11 +475,11 @@ CarasLabDB$set("private", "record_sheet", function(sheet, given, occurred_at, by
 # event_active view then hides the old row. The names of event_overrides /
 # detail_overrides are column names of lab.event / the detail table; a value
 # of NULL or NA sets the column to NULL. Every column not overridden is
-# carried forward exactly as stored -- read as the text PostgreSQL prints
-# for it and written back as that text, so numbers keep their digits and
-# timestamps their instant and microseconds. recorded_by is the current
-# person; recorded_at is regenerated and recorded_login is stamped by the
-# database.
+# carried forward exactly as stored: the database copies it
+# (lab.fn_supersede_event), so numbers keep their digits and timestamps their
+# instant and microseconds. recorded_by is the current person; recorded_at is
+# regenerated and recorded_login is stamped by the database. A name that is
+# not a column of the table is CarasLabDB_invalidValue.
 #
 # In the same transaction the correction takes over the event's provenance:
 # its event_input edges are copied (carry_inputs = FALSE copies none: declare
@@ -532,68 +491,51 @@ CarasLabDB$set("private", "record_sheet", function(sheet, given, occurred_at, by
 CarasLabDB$set("public", "supersede_event", function(
     old_event_id, occurred_at = NULL, notes = NULL, event_overrides = list(),
     detail_overrides = list(), carry_inputs = TRUE) {
-  if ("supersedes" %in% names(event_overrides)) {
-    caras_stop("supersedesNotOverridable",
-               "supersedes is set by this method and cannot be overridden.")
-  }
+  event_overrides <- overrides_of(event_overrides, "event_overrides")
+  detail_overrides <- overrides_of(detail_overrides, "detail_overrides")
   old_id <- required(check_uuid(old_event_id, "old_event_id"), "old_event_id")
-  found <- private$rows_as_text("event", "r.event_id = $1::uuid", old_id, "event_id")
-  if (!length(found)) caras_stop("eventNotFound", "No event with id ", old_event_id, ".")
-  old_event <- found[[1]]
-  event_type <- stored_text(old_event$event_type)
-  table <- detail_table(event_type)
-  found <- private$rows_as_text(table, "r.event_id = $1::uuid", old_id, "event_id")
-  if (!length(found)) {
-    caras_stop("detailNotFound", "No ", event_type, " detail row for event ", old_event_id, ".")
-  }
-  old_detail <- found[[1]]
-  # Override names become column names, so they must be columns the row has.
-  only_names(event_overrides, names(old_event), "event_overrides")
-  only_names(detail_overrides, names(old_detail), "detail_overrides")
-
-  # The new base event: every column carried forward except the ones
-  # regenerated for the new row, then the overrides.
-  base <- old_event[!(names(old_event) %in% c("event_id", "recorded_at", "recorded_by",
-                                              "recorded_login", "supersedes"))]
-  if (is_provided(occurred_at)) base <- put(base, "occurred_at", as_time(occurred_at, "occurred_at"))
-  if (is_provided(notes)) base <- put(base, "notes", as_text(notes, "notes"))
-  base <- set_if(base, "recorded_by", private$by(NULL))
-  for (name in names(event_overrides)) {
-    base <- put(base, name, column_value(name, event_overrides[[name]], "event_overrides"))
-  }
-  base <- put(base, "supersedes", old_id)        # always the row being replaced
-
-  detail <- old_detail[!(names(old_detail) %in% c("event_id", "event_type"))]
-  for (name in names(detail_overrides)) {
-    detail <- put(detail, name, column_value(name, detail_overrides[[name]],
-                                             "detail_overrides"))
-  }
-  private$insert_event(base, table, detail, carry_inputs)
+  event <- set_if(list(), "occurred_at", as_time(occurred_at, "occurred_at"))
+  event <- set_if(event, "notes", as_text(notes, "notes"))
+  for (name in names(event_overrides)) event <- put(event, name, event_overrides[[name]])
+  private$supersede_event_row(old_id, event, detail_overrides, carry_columns = TRUE,
+                              carry_inputs = carry_inputs)
 })
 
 # ---------------------------------------------------------------------------
 # A record that is safe to send twice
 # ---------------------------------------------------------------------------
 
-# The errors lab.fn_record_event raises itself (SQLSTATE CLB01, CLB02, CLB04)
-# as this client's idConflict, invalidValue and fileWithdrawn, with the
-# database's reason and detail in the message; any other error is passed on as
-# it is. A recent RPostgres gives the SQLSTATE in the condition's class
-# (RPostgres_error_CLB01) and one fact per line in the message ("SQLSTATE: ",
-# "Detail: "). An older one gives only the server's text ("ERROR:  <reason>",
-# "DETAIL:  "): there the three are told apart by how the reason begins, which
-# the function writes for these three errors only (docs/architecture.md
-# section 5).
+# The errors the server's write functions (lab.fn_record_event,
+# fn_supersede_event, fn_supersede_artifact, fn_record_artifact_move and
+# fn_record_artifact_copy) raise themselves, SQLSTATE CLB01 and following, as
+# this client's, with the database's reason and detail in the message; any
+# other error is passed on as it is. A recent RPostgres gives the SQLSTATE in
+# the condition's class (RPostgres_error_CLB01) and one fact per line in the
+# message ("SQLSTATE: ", "Detail: "). An older one, and RPostgreSQL, give only
+# the server's text ("ERROR:  <reason>", "DETAIL:  ") after words of their own
+# ("Failed to fetch row : ", "RPosgreSQL error: could not Retrieve the
+# result : "): there the errors are told apart by how the reason begins, which
+# the functions write for these errors only (docs/architecture.md section 5).
+# Only the driver's own words are taken off, so that a reason begins where
+# the server's does: one that quotes such words from a value is not taken for
+# another.
 record_event_failure <- function(error) {
   lines <- strsplit(conditionMessage(error), "\n", fixed = TRUE)[[1]]
-  reason <- sub("^Failed to [a-z ]+ : ", "", lines[1])
+  reason <- sub("^(Failed to [a-z ]+|RPost?greSQL error: could not [A-Za-z ]+): +", "", lines[1])
   reason <- sub("^ERROR: +", "", reason)
   starts <- c(CLB01 = "^event [0-9a-f-]{36} is in the database already as a different record",
               CLB02 = "^the record cannot be stored: ",
-              CLB04 = "^outputs\\[[0-9]+\\]: no active row describes the file ")
+              CLB04 = "^outputs\\[[0-9]+\\]: no active row describes the file ",
+              CLB05 = "^no event with id ",
+              CLB06 = "^no (active )?artifact with id ",
+              CLB07 = "^the file at ",
+              CLB08 = "^the file is recorded as gone: ",
+              CLB09 = "^no detail row for event ")
   state <- sub("^RPostgres_error_", "", grep("^RPostgres_error_[0-9A-Z]{5}$", class(error), value = TRUE))
   if (!length(state)) state <- names(starts)[vapply(starts, grepl, logical(1), x = reason)]
-  identifier <- c(CLB01 = "idConflict", CLB02 = "invalidValue", CLB04 = "fileWithdrawn")[state[1]]
+  identifier <- c(CLB01 = "idConflict", CLB02 = "invalidValue", CLB04 = "fileWithdrawn",
+                  CLB05 = "eventNotFound", CLB06 = "artifactNotFound", CLB07 = "checksumMismatch",
+                  CLB08 = "fileRecordedGone", CLB09 = "detailNotFound")[state[1]]
   if (is.na(identifier)) stop(error)
   detail <- grep("^(\\S )?(DETAIL|Detail): ", lines, value = TRUE)
   if (length(detail)) reason <- paste(reason, sub("^(\\S )?(DETAIL|Detail): +", "", detail[1]))
@@ -733,11 +675,9 @@ CarasLabDB$set("public", "record_event", function(
   text <- json_encode(record)
 
   bound <- binder()
-  sql <- paste0("SELECT ", private$t("fn_record_event"), "(", bound$text(text, "::jsonb"), ", ",
-                bound$text(cleaned), ", ", bound$add(missing_inputs == "skip"), ") AS answer")
-  answer <- tryCatch(private$fetch(sql, bound$values()),
-                     error = function(e) record_event_failure(e))
-  answer <- json_parse(answer$answer[1])
+  arguments <- paste0(bound$text(text, "::jsonb"), ", ", bound$text(cleaned), ", ",
+                      bound$add(missing_inputs == "skip"))
+  answer <- private$answer("fn_record_event", arguments, bound)
   list(event_id = answer$event_id, outcome = answer$outcome,
        output_ids = vapply(answer$outputs, function(o) o$artifact_id %||% NA_character_,
                            character(1)),

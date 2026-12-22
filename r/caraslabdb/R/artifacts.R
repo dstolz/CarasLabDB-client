@@ -7,26 +7,64 @@ DISPOSITIONS <- c("replaced", "moved", "deleted", "restored")
 # Private
 # ---------------------------------------------------------------------------
 
-# Insert one lab.artifact row; carry tags if it supersedes. When VALUES sets
-# supersedes, the predecessor's current tags are copied onto the new row, so
-# the caller runs this inside a transaction: the artifact and its carried
-# tags commit together.
-CarasLabDB$set("private", "insert_artifact", function(values) {
-  artifact_id <- private$insert_returning("artifact", values, "artifact_id")
-  old <- stored_text(values$supersedes)
-  if (is_provided(old)) private$carry_tags("artifact", old, artifact_id)
-  artifact_id
+# lab.fn_supersede_artifact: the one write path of an artifact's correction.
+# With carry_columns COLUMNS are changes to the old row, else the whole new
+# one. Returns the new artifact_id.
+CarasLabDB$set("private", "supersede_artifact_row", function(old_id, columns, carry_columns) {
+  bound <- binder()
+  arguments <- paste0(
+    bound$text(old_id, "::uuid"), ", ", bound$text(json_columns(columns), "::jsonb"), ", ",
+    bound$add(carry_columns), ", ", bound$text(private$by(NULL), "::uuid"))
+  private$transact(function() {
+    answer <- private$answer("fn_supersede_artifact", arguments, bound)
+    warn_retired("artifact", old_id, answer$artifact_id, answer$retired_tags)
+    answer$artifact_id
+  })
 })
 
-# The insert list of the row that supersedes artifact ROW (read as text).
-# Every column is carried forward except the regenerated ones (created_login
-# is stamped by the database); supersedes points at ROW and created_by is
-# the current person.
-CarasLabDB$set("private", "artifact_successor", function(row) {
-  successor <- row[!(names(row) %in% c("artifact_id", "created_at", "created_by",
-                                       "created_login", "supersedes"))]
-  successor <- put(successor, "supersedes", stored_text(row$artifact_id))
-  set_if(successor, "created_by", private$by(NULL))
+# lab.fn_record_artifact_move / _copy (FUNCTION_NAME): a file of the same bytes
+# at another place. ID_NAME, NEW_NAME and LOG_NAME are what the function calls
+# the artifact given, the row at the new place and the log row; MORE holds
+# what only a move has.
+CarasLabDB$set("private", "record_place", function(
+    function_name, id_name, new_name, log_name, artifact_id, storage_root_id, relative_path,
+    observed_checksum, verified_at, note, more = list()) {
+  record <- put(list(), id_name, required(check_uuid(artifact_id, id_name), id_name))
+  record$storage_root_id <- required(as_integer(storage_root_id, "storage_root_id"),
+                                     "storage_root_id")
+  record$relative_path <- required(as_text(relative_path, "relative_path"), "relative_path")
+  if (!nzchar(trimws(record$relative_path))) invalid("relative_path is required.")
+  record <- c(record, more)
+  observed_checksum <- as_text(observed_checksum, "observed_checksum")
+  verified_at <- as_time(verified_at, "verified_at")
+  if (!is.null(observed_checksum) && is.null(verified_at)) {
+    invalid("verified_at is required with observed_checksum: when the checksum was computed.")
+  }
+  if (is.null(observed_checksum) && !is.null(verified_at)) {
+    invalid("verified_at is only recorded with observed_checksum: give the checksum computed.")
+  }
+  record <- set_if(record, "observed_checksum", observed_checksum)
+  record <- set_if(record, "verified_at", verified_at)
+  record <- set_if(record, "note", as_text(note, "note"))
+  record <- set_if(record, "recorded_by", private$by(NULL))
+
+  bound <- binder()
+  arguments <- bound$text(json_columns(record), "::jsonb")
+  private$transact(function() {
+    answer <- private$answer(function_name, arguments, bound)
+    not_carried <- as.character(unlist(answer$not_carried))
+    if (length(not_carried)) {
+      caras_warn("notCarried", "Artifact ", record[[id_name]], ": not carried onto artifact ",
+                 answer[[new_name]], ": ", paste(not_carried, collapse = "; "))
+    }
+    out <- list(answer[[new_name]], isTRUE(answer$registered),
+                as.numeric(answer$verification_id %||% NA), as.numeric(answer[[log_name]]),
+                as.character(unlist(answer$tags_carried)), as.numeric(answer$variables_carried),
+                not_carried)
+    names(out) <- c(new_name, "registered", "verification_id", log_name, "tags_carried",
+                    "variables_carried", "not_carried")
+    out
+  })
 })
 
 # ---------------------------------------------------------------------------
@@ -69,11 +107,12 @@ CarasLabDB$set("public", "add_artifact", function(
   values <- set_if(values, "supersedes", check_uuid(supersedes, "supersedes"))
   values <- set_if(values, "attributes", attributes)
   values <- set_if(values, "created_by", private$by(created_by, "created_by"))
-  if ("supersedes" %in% names(values)) {
-    # A correction: the row and its carried-forward tags in one transaction.
-    return(private$transact(function() private$insert_artifact(values)))
+  old <- values$supersedes
+  if (is_provided(old)) {
+    values <- values[names(values) != "supersedes"]
+    return(private$supersede_artifact_row(old, values, carry_columns = FALSE))
   }
-  private$insert_artifact(values)
+  private$insert_returning("artifact", values, "artifact_id")
 })
 
 # Register a file as an artifact, computing its size, checksum and path.
@@ -124,30 +163,19 @@ CarasLabDB$set("public", "add_artifact_from_file", function(
 #
 #   new <- db$supersede_artifact(old, overrides = list(role = "derived"))
 #
-# Reads the old row, carries every column forward exactly as stored except
-# artifact_id and created_at (regenerated) and created_login (stamped by the
-# database), applies the overrides (names are column names of lab.artifact;
-# NULL or NA sets NULL), sets supersedes to the old id and created_by to the
-# current person, and inserts the new row. A correction may keep the same
-# file -- to fix role, format or session -- but the database still rejects a
-# second active row for one file. The artifact's current tags are copied
-# onto the new row in the same transaction (retired tags are skipped with a
-# warning); its current variables are copied by the database.
+# Every column is carried forward exactly as stored (lab.fn_supersede_artifact)
+# except artifact_id and created_at (regenerated), created_login (stamped by
+# the database), created_by (the current person) and the overrides: names are
+# column names of lab.artifact, NULL or NA sets NULL, and a name that is not a
+# column is CarasLabDB_invalidValue. supersedes is the old id. A correction
+# may keep the same file -- to fix role, format or session -- but the database
+# still rejects a second active row for one file. The artifact's current tags
+# are copied onto the new row in the same transaction (retired tags are
+# skipped with a warning); its current variables are copied by the database.
 CarasLabDB$set("public", "supersede_artifact", function(old_artifact_id, overrides = list()) {
-  if ("supersedes" %in% names(overrides)) {
-    caras_stop("supersedesNotOverridable",
-               "supersedes is set by this method and cannot be overridden.")
-  }
+  overrides <- overrides_of(overrides, "overrides")
   old_id <- required(check_uuid(old_artifact_id, "old_artifact_id"), "old_artifact_id")
-  found <- private$rows_as_text("artifact", "r.artifact_id = $1::uuid", old_id, "artifact_id")
-  if (!length(found)) caras_stop("artifactNotFound", "No artifact with id ", old_artifact_id, ".")
-  only_names(overrides, names(found[[1]]), "overrides")
-  values <- private$artifact_successor(found[[1]])
-  for (name in names(overrides)) {
-    values <- put(values, name, column_value(name, overrides[[name]], "overrides"))
-  }
-  # The new row and its carried-forward tags commit together or not at all.
-  private$transact(function() private$insert_artifact(values))
+  private$supersede_artifact_row(old_id, overrides, carry_columns = TRUE)
 })
 
 # ---------------------------------------------------------------------------
@@ -394,100 +422,11 @@ CarasLabDB$set("public", "get_artifact_dispositions", function(
 CarasLabDB$set("public", "record_artifact_move", function(
     artifact_id, storage_root_id, relative_path, occurred_at, observed_checksum = NULL,
     verified_at = NULL, note = NULL) {
-  artifact_id <- required(check_uuid(artifact_id, "artifact_id"), "artifact_id")
-  storage_root_id <- required(as_integer(storage_root_id, "storage_root_id"),
-                              "storage_root_id")
-  relative_path <- required(as_text(relative_path, "relative_path"), "relative_path")
-  if (!nzchar(trimws(relative_path))) invalid("relative_path is required.")
   occurred_at <- as_time(occurred_at, "occurred_at")
   if (is.null(occurred_at)) invalid("occurred_at is required: when the file moved.")
-  checked <- is_provided(observed_checksum)
-  verified_at <- as_time(verified_at, "verified_at")
-  if (checked && is.null(verified_at)) {
-    invalid("verified_at is required with observed_checksum: when the checksum was computed.")
-  }
-  if (!checked && !is.null(verified_at)) {
-    invalid("verified_at is only recorded with observed_checksum: give the checksum computed.")
-  }
-
-  private$transact(function() {
-    found <- private$rows_as_text("artifact_active", "r.artifact_id = $1::uuid", artifact_id,
-                                  "artifact_id")
-    if (!length(found)) {
-      caras_stop("artifactNotFound", "No active artifact with id ", artifact_id,
-                 ": a move is recorded against the current row.")
-    }
-    old <- found[[1]]
-    old_checksum <- stored_text(old$checksum)
-    # The new path as the database writes it (lab.fn_normalized_path, the one
-    # definition): 'SUBJ-ID-0421\archive\raw.dat' is 'SUBJ-ID-0421/archive/raw.dat', and
-    # 'SUBJ-ID-0421/s1/./raw.dat' is the path the file already has.
-    given <- relative_path
-    relative_path <- private$fetch(
-      paste0("SELECT ", private$t("fn_normalized_path"), "($1::text) AS relative_path"),
-      list(given))$relative_path[1]
-    if (as.numeric(stored_text(old$storage_root_id)) == storage_root_id &&
-          same_text(stored_text(old$relative_path), relative_path)) {
-      invalid(given, " is the path artifact ", artifact_id,
-              " already has: a move is to another path.")
-    }
-    observed <- NULL
-    if (checked) {
-      observed <- tolower(trimws(as_text(observed_checksum, "observed_checksum")))
-      if (!same_text(observed, old_checksum)) {
-        caras_stop("checksumMismatch", "The file at ", given, " has checksum ",
-                   observed, ", not the ", old_checksum, " of artifact ", artifact_id,
-                   ": it is not the same bytes, so it is not where that file moved.")
-      }
-    }
-
-    # 1. The row of the bytes at the new path: an active one, or a new one.
-    out <- list(successor_artifact_id = NA_character_, registered = FALSE,
-                verification_id = NA_real_, disposition_id = NA_real_,
-                tags_carried = character(0), variables_carried = 0,
-                not_carried = character(0))
-    there <- self$get_artifacts(storage_root_id = storage_root_id,
-                                relative_path = relative_path, checksum = old_checksum,
-                                active_only = TRUE)
-    if (nrow(there)) {
-      present <- self$get_artifacts(storage_root_id = storage_root_id,
-                                    relative_path = relative_path, checksum = old_checksum,
-                                    present_only = TRUE, active_only = TRUE)
-      if (!nrow(present)) {
-        caras_stop("fileRecordedGone", "Artifact ", there$artifact_id[1],
-                   " describes these bytes at ", relative_path, ", but its file is recorded ",
-                   "as replaced, moved or deleted. Record it 'restored' first, then the move.")
-      }
-      out$successor_artifact_id <- present$artifact_id[1]
-    } else {
-      values <- list(produced_by_event_id = old$produced_by_event_id,
-                     storage_root_id = storage_root_id, relative_path = relative_path,
-                     checksum = old$checksum, checksum_algo = old$checksum_algo)
-      for (column in c("size_bytes", "role", "format", "subject_id", "session_id",
-                       "attributes")) {
-        values <- set_if(values, column, old[[column]])   # exact text; NULL left out
-      }
-      values <- set_if(values, "created_by", private$by(NULL))
-      out$successor_artifact_id <- private$insert_returning("artifact", values, "artifact_id")
-      out$registered <- TRUE
-    }
-
-    # 2. The check of the bytes at the new path, as the caller made it.
-    if (checked) {
-      out$verification_id <- self$add_artifact_verification(
-        artifact_id = out$successor_artifact_id, status = "ok",
-        observed_checksum = observed, verified_at = verified_at)
-    }
-
-    # 3. The old file: moved, to that row.
-    out$disposition_id <- self$add_artifact_disposition(
-      artifact_id = artifact_id, disposition = "moved", occurred_at = occurred_at,
-      successor_artifact_id = out$successor_artifact_id, note = note)
-
-    # 4. The old row's tags and variables, onto that row (last, so that a move
-    #    the database refuses warns about nothing).
-    utils::modifyList(out, private$carry_to_file(artifact_id, out$successor_artifact_id))
-  })
+  private$record_place("fn_record_artifact_move", "artifact_id", "successor_artifact_id",
+                       "disposition_id", artifact_id, storage_root_id, relative_path,
+                       observed_checksum, verified_at, note, list(occurred_at = occurred_at))
 })
 
 # Record a copy of an artifact's file at another path: its row, its check and
@@ -530,156 +469,9 @@ CarasLabDB$set("public", "record_artifact_move", function(
 CarasLabDB$set("public", "record_artifact_copy", function(
     source_artifact_id, storage_root_id, relative_path, observed_checksum = NULL,
     verified_at = NULL, note = NULL) {
-  source_artifact_id <- required(check_uuid(source_artifact_id, "source_artifact_id"),
-                                 "source_artifact_id")
-  storage_root_id <- required(as_integer(storage_root_id, "storage_root_id"),
-                              "storage_root_id")
-  relative_path <- required(as_text(relative_path, "relative_path"), "relative_path")
-  if (!nzchar(trimws(relative_path))) invalid("relative_path is required.")
-  checked <- is_provided(observed_checksum)
-  verified_at <- as_time(verified_at, "verified_at")
-  if (checked && is.null(verified_at)) {
-    invalid("verified_at is required with observed_checksum: when the checksum was computed.")
-  }
-  if (!checked && !is.null(verified_at)) {
-    invalid("verified_at is only recorded with observed_checksum: give the checksum computed.")
-  }
-
-  private$transact(function() {
-    found <- private$rows_as_text("artifact_active", "r.artifact_id = $1::uuid",
-                                  source_artifact_id, "artifact_id")
-    if (!length(found)) {
-      caras_stop("artifactNotFound", "No active artifact with id ", source_artifact_id,
-                 ": a copy is recorded against the current row.")
-    }
-    src <- found[[1]]
-    src_checksum <- stored_text(src$checksum)
-    given <- relative_path
-    relative_path <- private$fetch(
-      paste0("SELECT ", private$t("fn_normalized_path"), "($1::text) AS relative_path"),
-      list(given))$relative_path[1]
-    if (as.numeric(stored_text(src$storage_root_id)) == storage_root_id &&
-          same_text(stored_text(src$relative_path), relative_path)) {
-      invalid(given, " is the place of artifact ", source_artifact_id,
-              " itself: a copy is at another path.")
-    }
-    observed <- NULL
-    if (checked) {
-      observed <- tolower(trimws(as_text(observed_checksum, "observed_checksum")))
-      if (!same_text(observed, src_checksum)) {
-        caras_stop("checksumMismatch", "The file at ", given, " has checksum ",
-                   observed, ", not the ", src_checksum, " of artifact ", source_artifact_id,
-                   ": it is not the same bytes, so it is not a copy of that file.")
-      }
-    }
-
-    # 1. The row of the copy: an active one, or a new one.
-    out <- list(copy_artifact_id = NA_character_, registered = FALSE,
-                verification_id = NA_real_, copy_id = NA_real_,
-                tags_carried = character(0), variables_carried = 0,
-                not_carried = character(0))
-    there <- self$get_artifacts(storage_root_id = storage_root_id,
-                                relative_path = relative_path, checksum = src_checksum,
-                                active_only = TRUE)
-    if (nrow(there)) {
-      present <- self$get_artifacts(storage_root_id = storage_root_id,
-                                    relative_path = relative_path, checksum = src_checksum,
-                                    present_only = TRUE, active_only = TRUE)
-      if (!nrow(present)) {
-        caras_stop("fileRecordedGone", "Artifact ", there$artifact_id[1],
-                   " describes these bytes at ", relative_path, ", but its file is recorded ",
-                   "as replaced, moved or deleted. Record it 'restored' first, then the copy.")
-      }
-      out$copy_artifact_id <- present$artifact_id[1]
-    } else {
-      values <- list(produced_by_event_id = src$produced_by_event_id,
-                     storage_root_id = storage_root_id, relative_path = relative_path,
-                     checksum = src$checksum, checksum_algo = src$checksum_algo)
-      for (column in c("size_bytes", "role", "format", "subject_id", "session_id",
-                       "attributes")) {
-        values <- set_if(values, column, src[[column]])   # exact text; NULL left out
-      }
-      values <- set_if(values, "created_by", private$by(NULL))
-      out$copy_artifact_id <- private$insert_returning("artifact", values, "artifact_id")
-      out$registered <- TRUE
-    }
-
-    # 2. The check of the copy, as the caller made it.
-    if (checked) {
-      out$verification_id <- self$add_artifact_verification(
-        artifact_id = out$copy_artifact_id, status = "ok",
-        observed_checksum = observed, verified_at = verified_at)
-    }
-
-    # 3. The copy record.
-    out$copy_id <- self$mark_artifact_copy(
-      out$copy_artifact_id, source_artifact_id = source_artifact_id, note = note)
-
-    # 4. The source's tags and variables, onto the copy's row (last, so that a
-    #    copy the database refuses warns about nothing).
-    utils::modifyList(out, private$carry_to_file(source_artifact_id, out$copy_artifact_id))
-  })
-})
-
-# Carry an artifact's current tags and variables onto the row of its file at a
-# new place, for record_artifact_move and record_artifact_copy, inside their
-# transaction. Nothing of NEW_ID's own is changed: a tag it has is not added
-# again; a retired tag, or one of a single-valued namespace in which NEW_ID
-# has another tag, is left out; a variable it has keeps its value
-# (lab.fn_carry_variables with p_skip_existing). Returns tags_carried,
-# variables_carried and not_carried; warns CarasLabDB_notCarried when
-# something was left out.
-CarasLabDB$set("private", "carry_to_file", function(old_id, new_id) {
-  out <- list(tags_carried = character(0), variables_carried = 0, not_carried = character(0))
-  if (same_text(old_id, new_id)) return(out)
-  tc <- private$t("tag_current")
-  rows <- private$fetch(paste0(
-    "SELECT c.tag, (t.retired_at IS NOT NULL) AS retired, ",
-    "EXISTS (SELECT 1 FROM ", tc, " n WHERE n.entity_kind = 'artifact' ",
-    "AND n.artifact_id = $1::uuid AND n.tag = c.tag) AS present, ",
-    "(SELECT string_agg(n.tag, ', ' ORDER BY n.tag) FROM ", tc, " n ",
-    "WHERE ns.cardinality = 'single' AND n.entity_kind = 'artifact' ",
-    "AND n.artifact_id = $1::uuid AND n.namespace = c.namespace AND n.tag <> c.tag) AS other ",
-    "FROM ", tc, " c JOIN ", private$t("tag"), " t ON t.tag = c.tag ",
-    "JOIN ", private$t("tag_namespace"), " ns ON ns.namespace = t.namespace ",
-    "WHERE c.entity_kind = 'artifact' AND c.artifact_id = $2::uuid ORDER BY c.tag"),
-    list(new_id, old_id))
-  for (k in seq_len(nrow(rows))) {
-    tag <- rows$tag[k]
-    if (isTRUE(as.logical(rows$present[k]))) next
-    if (isTRUE(as.logical(rows$retired[k]))) {
-      out$not_carried <- c(out$not_carried, paste0(
-        "tag ", tag, ": it is retired, and a retired tag cannot be assigned"))
-    } else if (!is.na(rows$other[k]) && nzchar(rows$other[k])) {
-      out$not_carried <- c(out$not_carried, paste0(
-        "tag ", tag, ": the row at the new place has ", rows$other[k],
-        " in that single-valued namespace"))
-    } else {
-      private$fn_tag("artifact", new_id, tag, "add", paste0("carried forward from ", old_id),
-                     private$by(NULL))
-      out$tags_carried <- c(out$tags_carried, tag)
-    }
-  }
-  vc <- private$t("variable_current")
-  differ <- private$fetch(paste0(
-    "SELECT s.variable, s.value AS was, n.value AS here FROM ", vc, " s JOIN ", vc, " n ",
-    "ON n.entity_kind = s.entity_kind AND n.variable = s.variable ",
-    "AND n.entity_id = $1::uuid::text WHERE s.entity_kind = 'artifact' ",
-    "AND s.entity_id = $2::uuid::text AND n.value IS DISTINCT FROM s.value ",
-    "ORDER BY s.variable"), list(new_id, old_id))
-  for (k in seq_len(nrow(differ))) {
-    out$not_carried <- c(out$not_carried, paste0(
-      "variable ", differ$variable[k], ": the row at the new place has ", differ$here[k],
-      " (kept), not ", differ$was[k]))
-  }
-  out$variables_carried <- as.numeric(private$fetch(paste0(
-    "SELECT ", private$t("fn_carry_variables"), "('artifact', $1::uuid, $2::uuid, true) AS n"),
-    list(old_id, new_id))$n[1])
-  if (length(out$not_carried)) {
-    caras_warn("notCarried", "Artifact ", old_id, ": not carried onto artifact ", new_id, ": ",
-               paste(out$not_carried, collapse = "; "))
-  }
-  out
+  private$record_place("fn_record_artifact_copy", "source_artifact_id", "copy_artifact_id",
+                       "copy_id", source_artifact_id, storage_root_id, relative_path,
+                       observed_checksum, verified_at, note)
 })
 
 # Record that an artifact's file is a copy of another's; returns copy_id.

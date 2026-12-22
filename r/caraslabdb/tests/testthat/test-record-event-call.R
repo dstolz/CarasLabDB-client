@@ -1,4 +1,6 @@
-# record_event without a database: what it sends to lab.fn_record_event.
+# What the writes that are one call of a server function send, without a
+# database: record_event (lab.fn_record_event), the corrections, a move and a
+# copy.
 #
 # The client checks its arguments and makes one call of the server function
 # (docs/architecture.md section 5). A subclass whose statements are kept
@@ -12,7 +14,7 @@ ANSWER <- paste0('{"event_id": "', EVENT, '", "outcome": "inserted", "outputs": 
                  '[{"artifact_id": "', ARTIFACT, '", "unchanged": true}], ',
                  '"skipped_inputs": [], "skipped_replaces": ["', ARTIFACT, '"]}')
 
-stub_client <- function() {
+stub_client <- function(reply = ANSWER) {
   Stub <- R6::R6Class(
     "Stub", inherit = CarasLabDB, cloneable = FALSE,
     public = list(
@@ -21,8 +23,9 @@ stub_client <- function() {
     private = list(
       fetch = function(sql, params = NULL) {
         self$sent[[length(self$sent) + 1L]] <- list(sql = sql, params = params)
-        data.frame(answer = ANSWER, stringsAsFactors = FALSE)
-      }))
+        data.frame(answer = reply, stringsAsFactors = FALSE)
+      },
+      run = function(sql, params = NULL) 0L))                 # BEGIN, COMMIT
   Stub$new()
 }
 
@@ -172,6 +175,11 @@ test_that("a driver that gives the SQLSTATE is believed, whatever the words", {
   expect_no_match(conditionMessage(caught), "SQLSTATE|Context")
   expect_caras(record_event_failure(coded("CLB01", "worded otherwise")), "idConflict")
   expect_caras(record_event_failure(coded("CLB04", "worded otherwise")), "fileWithdrawn")
+  expect_caras(record_event_failure(coded("CLB05", "worded otherwise")), "eventNotFound")
+  expect_caras(record_event_failure(coded("CLB06", "worded otherwise")), "artifactNotFound")
+  expect_caras(record_event_failure(coded("CLB07", "worded otherwise")), "checksumMismatch")
+  expect_caras(record_event_failure(coded("CLB08", "worded otherwise")), "fileRecordedGone")
+  expect_caras(record_event_failure(coded("CLB09", "worded otherwise")), "detailNotFound")
   other <- coded("23503", "the record cannot be stored: not the function's")
   expect_identical(tryCatch(record_event_failure(other), error = function(e) e), other)
 })
@@ -185,4 +193,161 @@ test_that("every other database error is left as it is", {
     expect_identical(caught, error)
     expect_false(inherits(caught, "CarasLabDBError"))
   }
+})
+
+# The words the drivers put before the server's text.
+DRIVERS <- c("Failed to fetch row : ", "Failed to fetch row: ", "Failed to prepare query : ",
+             "RPosgreSQL error: could not Retrieve the result : ",
+             "RPosgreSQL error: could not run statement: ")
+
+test_that("each function's error is recognised by how the server's message begins", {
+  messages <- list(
+    idConflict = paste("event", EVENT, "is in the database already as a different record (x)"),
+    invalidValue = "the record cannot be stored: event.note: is not a column of lab.event",
+    fileWithdrawn = "outputs[0]: no active row describes the file a.dat",
+    eventNotFound = paste("no event with id", EVENT),
+    artifactNotFound = paste("no artifact with id", ARTIFACT),
+    artifactNotFound = paste("no active artifact with id", ARTIFACT, ": a move is recorded"),
+    checksumMismatch = "the file at a/b.dat has checksum c, not the d of artifact x",
+    fileRecordedGone = "the file is recorded as gone: artifact x describes these bytes",
+    detailNotFound = paste("no detail row for event", EVENT, "(type birth)"))
+  for (driver in DRIVERS) {
+    for (i in seq_along(messages)) {
+      error <- simpleError(paste0(driver, "ERROR:  ", messages[[i]], "\nDETAIL:  why\n",
+                                  "CONTEXT:  PL/pgSQL function\n"))
+      caught <- expect_caras(record_event_failure(error), names(messages)[i])
+      # The server's reason and detail, without the driver's words.
+      expect_equal(conditionMessage(caught),
+                   paste0("CarasLabDB:", names(messages)[i], ": ", messages[[i]], " why"))
+      # The same words quoted from a value, not at the beginning of the reason.
+      for (text in c(paste0("value ERROR:  ", messages[[i]]),
+                     paste0("value too long\nDETAIL:  ERROR:  ", messages[[i]]),
+                     paste0("value too long\n", messages[[i]]),
+                     paste0("could not take: ERROR:  ", messages[[i]]))) {
+        other <- simpleError(paste0(driver, "ERROR:  ", text, "\n"))
+        expect_identical(tryCatch(record_event_failure(other), error = function(e) e), other)
+      }
+    }
+  }
+})
+
+# ---------------------------------------------------------------------------
+# Corrections, moves and copies: argument checks and one call each
+# ---------------------------------------------------------------------------
+
+test_that("a correction of an event is one call", {
+  db <- stub_client(paste0('{"event_id": "', ARTIFACT, '", "inputs_carried": 0, ',
+                           '"tags_carried": [], "retired_tags": [], "artifacts": []}'))
+  expect_identical(db$supersede_event(EVENT, notes = "x",
+                                      detail_overrides = list(weight_g = 71.9, water_ml = NULL,
+                                                              health_status = NA)), ARTIFACT)
+  expect_identical(db$add_husbandry_event(occurred_at = ny("10:00:00"), measure = "weight",
+                                          weight_g = 72, supersedes = EVENT,
+                                          carry_inputs = FALSE), ARTIFACT)
+  expect_length(db$sent, 2L)
+  expect_match(db$sent[[1]]$sql, paste0("lab.fn_supersede_event($1::uuid, $2::jsonb, $3::jsonb, ",
+                                        "$4::boolean, $5::boolean, $6::uuid)"), fixed = TRUE)
+  expect_equal(as.character(db$sent[[1]]$params),
+               c(EVENT, '{"notes": "x"}',
+                 '{"weight_g": 71.9, "water_ml": null, "health_status": null}',
+                 "true", "true", PERSON))
+  expect_equal(as.character(db$sent[[2]]$params),
+               c(EVENT, paste0('{"event_type": "husbandry", ',
+                               '"occurred_at": "2026-07-02T14:00:00.000000+00:00", ',
+                               '"recorded_by": "', PERSON, '"}'),
+                 '{"measure": "weight", "weight_g": 72}', "false", "false", PERSON))
+})
+
+test_that("a correction of an artifact is one call, and says which tags are not carried", {
+  db <- stub_client(paste0('{"artifact_id": "', EVENT, '", "tags_carried": [], ',
+                           '"retired_tags": ["topic:x", "topic:y"]}'))
+  expect_warning(new <- db$supersede_artifact(ARTIFACT, overrides = list(format = NA)),
+                 paste0("artifact ", EVENT, " supersedes ", ARTIFACT, ", whose retired tag(s) ",
+                        "topic:x, topic:y were not carried forward"), fixed = TRUE,
+                 class = "CarasLabDB_retiredTagsNotCarried")
+  expect_identical(new, EVENT)
+  expect_match(db$sent[[1]]$sql,
+               "lab.fn_supersede_artifact($1::uuid, $2::jsonb, $3::boolean, $4::uuid)",
+               fixed = TRUE)
+  expect_equal(as.character(db$sent[[1]]$params),
+               c(ARTIFACT, '{"format": null}', "true", PERSON))
+})
+
+test_that("a move and a copy are one call, and answer with the documented list", {
+  # The members of a jsonb value come in an order of the database's.
+  reply <- function(new, log, check, tags, left) {
+    paste0('{"', log, '": 3, "', new, '": "', EVENT, '", "registered": true, "not_carried": ', left,
+           ', "tags_carried": ', tags, ', "verification_id": ', check, ', "variables_carried": 0}')
+  }
+  stamp <- "2026-07-02T14:00:00.000000+00:00"
+  db <- stub_client(reply("successor_artifact_id", "disposition_id", "7", '["tag:pilot"]', "[]"))
+  out <- db$record_artifact_move(ARTIFACT, storage_root_id = 3, relative_path = "a\\b.dat",
+                                 occurred_at = ny("10:00:00"), observed_checksum = sha("c"),
+                                 verified_at = ny("10:00:00"))
+  expect_identical(out, list(successor_artifact_id = EVENT, registered = TRUE,
+                             verification_id = 7, disposition_id = 3, tags_carried = "tag:pilot",
+                             variables_carried = 0, not_carried = character()))
+  expect_length(db$sent, 1L)
+  expect_match(db$sent[[1]]$sql, "lab.fn_record_artifact_move($1::jsonb)", fixed = TRUE)
+  expect_equal(jsonlite::fromJSON(db$sent[[1]]$params[[1]]), list(
+    artifact_id = ARTIFACT, storage_root_id = 3L, relative_path = "a\\b.dat", occurred_at = stamp,
+    observed_checksum = sha("c"), verified_at = stamp, recorded_by = PERSON))
+
+  db <- stub_client(reply("copy_artifact_id", "copy_id", "null", "[]", '["tag a:b: x", "y"]'))
+  expect_warning(out <- db$record_artifact_copy(ARTIFACT, storage_root_id = 3,
+                                                relative_path = "b.dat", note = "n"),
+                 paste0("Artifact ", ARTIFACT, ": not carried onto artifact ", EVENT,
+                        ": tag a:b: x; y"), fixed = TRUE, class = "CarasLabDB_notCarried")
+  expect_identical(out, list(copy_artifact_id = EVENT, registered = TRUE,
+                             verification_id = NA_real_, copy_id = 3, tags_carried = character(),
+                             variables_carried = 0, not_carried = c("tag a:b: x", "y")))
+  expect_match(db$sent[[1]]$sql, "lab.fn_record_artifact_copy($1::jsonb)", fixed = TRUE)
+  expect_equal(jsonlite::fromJSON(db$sent[[1]]$params[[1]]), list(
+    source_artifact_id = ARTIFACT, storage_root_id = 3L, relative_path = "b.dat", note = "n",
+    recorded_by = PERSON))
+})
+
+test_that("what a client can judge is refused before any call", {
+  db <- stub_client()
+  move <- function(...) {
+    args <- utils::modifyList(list(artifact_id = ARTIFACT, storage_root_id = 1,
+                                   relative_path = "x", occurred_at = ny("10:00:00")), list(...))
+    do.call(db$record_artifact_move, args)
+  }
+  for (bad in list(list(artifact_id = "x"), list(artifact_id = NA), list(relative_path = " "),
+                   list(storage_root_id = 1.5), list(occurred_at = "2026-07-02 10:00"),
+                   list(occurred_at = NA), list(observed_checksum = sha("c")),
+                   list(verified_at = ny("10:00:00")))) {
+    expect_caras(do.call(move, bad), "invalidValue")
+  }
+  expect_caras(db$supersede_event("x"), "invalidValue")
+  expect_caras(db$supersede_event(NA), "invalidValue")
+  expect_caras(db$supersede_event(EVENT, event_overrides = list(occurred_at = "2026-07-02 10:00")),
+               "invalidValue")
+  expect_caras(db$supersede_event(EVENT, event_overrides = list(supersedes = EVENT)),
+               "supersedesNotOverridable")
+  expect_caras(db$supersede_artifact(ARTIFACT, overrides = list(supersedes = NULL)),
+               "supersedesNotOverridable")
+  expect_caras(db$supersede_artifact(ARTIFACT, overrides = list(size_bytes = 1.5)), "invalidValue")
+  expect_length(db$sent, 0L)
+})
+
+test_that("a column's value goes into the JSON as it would be bound", {
+  skip_if_not_installed("bit64")
+  big <- bit64::as.integer64("9223372036854775807")
+  text <- json_columns(list(
+    size_bytes = big, weight_g = 0.1 + 0.2, whole = 2^60, flag = TRUE, notes = c(a = "a\"b\\c"),
+    code = factor("v1"), day = as.Date("2026-07-02"), attributes = list(), parameters = list(a = 1),
+    environment = json_text('{"x": 1.50}'), at = as.POSIXlt(ny("10:00:00")), a = NULL, b = NA,
+    c = NaN, d = character(), e = bit64::as.integer64(NA)))
+  expect_identical(text, paste0(
+    '{"size_bytes": 9223372036854775807, "weight_g": 0.30000000000000004, ',
+    '"whole": ', number_text(2^60), ', "flag": true, "notes": "a\\"b\\\\c", "code": "v1", ',
+    '"day": "2026-07-02", "attributes": {}, "parameters": {"a": 1}, "environment": {"x": 1.50}, ',
+    '"at": "2026-07-02T14:00:00.000000+00:00", "a": null, "b": null, "c": null, "d": null, ',
+    '"e": null}'))
+  expect_identical(json_columns(NULL), "{}")
+  expect_identical(json_columns(list()), "{}")
+  expect_caras(json_columns(list(weight_g = Inf)), "nonFiniteValue")
+  expect_caras(json_columns(list(notes = c("a", "b"))), "scalarExpected")
 })

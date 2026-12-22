@@ -465,30 +465,15 @@ CarasLabDB <- R6::R6Class(
       private$fetch(sql, bound$values())
     },
 
-    # Rows as lists of exact text values (NULL = SQL NULL), ordered by
-    # ID_COLUMN. Each column comes back as the text PostgreSQL itself prints
-    # for it (jsonb_each_text(to_jsonb(row))): numeric with its stored digits
-    # and scale, timestamptz as ISO 8601 with an explicit offset, jsonb as
-    # its JSON text, '' distinct from NULL. Bound again as parameters those
-    # strings are cast into the same column types, so a value carried
-    # forward by a correction is stored exactly as it was. WHERE refers to
-    # the row as alias r and to the id as $1.
-    rows_as_text = function(table, where, id, id_column) {
-      found <- private$fetch(
-        paste0("SELECT r.", id_column, "::text AS row_id, j.key, j.value FROM ",
-               private$t(table), " r CROSS JOIN LATERAL jsonb_each_text(to_jsonb(r)) j WHERE ",
-               where, " ORDER BY r.", id_column, ", j.key"), list(id))
-      rows <- list()
-      for (row_id in unique(found$row_id)) {
-        part <- found[found$row_id == row_id, , drop = FALSE]
-        row <- list()
-        for (i in seq_len(nrow(part))) {
-          value <- part$value[i]
-          row[part$key[i]] <- list(if (is.na(value)) NULL else as_stored(value))
-        }
-        rows[[length(rows) + 1L]] <- row
-      }
-      rows
+    # One call of a server function that returns its answer as one jsonb
+    # value, as a list. ARGUMENTS is the text of its arguments, whose values
+    # are in BOUND. The errors the function raises itself are this client's
+    # (record_event_failure); any other database error is passed on.
+    answer = function(name, arguments, bound) {
+      sql <- paste0("SELECT ", private$t(name), "(", arguments, ") AS answer")
+      rows <- tryCatch(private$fetch(sql, bound$values()),
+                       error = function(e) record_event_failure(e))
+      json_parse(rows$answer[1])
     },
 
     # ------------------------------------------------------------------

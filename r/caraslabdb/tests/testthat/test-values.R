@@ -296,7 +296,6 @@ test_that("a value that carries a name is the same value", {
   expect_identical(check_uuid(c(first = toupper(id)), "id"), id)
   expect_identical(as_flag(c(a = TRUE), "flag"), TRUE)
   expect_true(same_text(c(run1 = "abc"), "abc"))
-  expect_true(same_text(as_stored("abc"), "abc"))
   for (other in list("abd", NA_character_, character(), NULL, c("abc", "abc"))) {
     expect_false(same_text(other, "abc"))
   }
@@ -340,8 +339,6 @@ test_that("a column named by the caller is held to its kind", {
   # and a value that means "set to NULL".
   expect_equal(column_value("weight_g", 64.5, "detail"), 64.5)
   expect_equal(column_value("notes", "2026-07-02 10:00", "detail"), "2026-07-02 10:00")
-  stored <- as_stored("2026-07-02 14:00:00.25+00")
-  expect_identical(column_value("occurred_at", stored, "detail"), stored)
   expect_null(column_value("finished_at", NULL, "detail"))
   expect_true(is.na(column_value("n_channels", NA, "detail")))
 })
