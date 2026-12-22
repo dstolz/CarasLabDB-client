@@ -90,7 +90,7 @@ classdef CarasLabDB < handle
 %   in the "methods" signature blocks below:
 %       addBirthEvent, addSurgeryEvent, addRecordingEvent, addBehaviorEvent,
 %       addHusbandryEvent, addEndpointEvent, addHistologyEvent,
-%       addAnalysisEvent, addHusbandryBatch, addArtifact,
+%       addAnalysisEvent, addHusbandryBatch, addLitterPups, addArtifact,
 %       addArtifactFromFile, fileChecksum (static), supersedeEvent,
 %       supersedeArtifact, artifactLineage, runReadOnlyQuery, updateSubject,
 %       updateSession, updateProject, updateProjectArtifact,
@@ -258,6 +258,7 @@ classdef CarasLabDB < handle
         T           = getVariables(obj, kind, entityId, opts)
         name        = defineVariable(obj, name, opts)
         eventIds    = addHusbandryBatch(obj, T, opts)
+        eventIds    = addLitterPups(obj, litterId, pups, opts)
         [artifactId, info] = addArtifactFromFile(obj, filePath, opts)
         out         = recordEvent(obj, eventType, opts)
         out         = recordArtifactMove(obj, artifactId, opts)
@@ -1991,7 +1992,20 @@ classdef CarasLabDB < handle
             %   one pair with the same number. A litter is changed with
             %   UPDATELITTER.
             %
-            %   See also UPDATELITTER, GETLITTERS, ADDBIRTHEVENT.
+            %   With its pups, in one step (all of it or nothing):
+            %
+            %   db.addLitter(LitterId="LITTER-ID-31", PairCode="GG", LitterNumber=1, ...
+            %       BornOn=datetime(2026, 11, 2), NPups=6, ProjectId=pid, ...
+            %       Pups=["SUBJ-ID-0501" "SUBJ-ID-0502"])
+            %
+            %   Pups is the pups' new subject ids, or a table with their sex
+            %   and birth weight; each becomes a subject with its birth event,
+            %   of the pair's dam and sire, as ADDLITTERPUPS says (which also
+            %   adds them later). ProjectId and SpeciesCode are the pups' and
+            %   are given only with Pups. NPups is still the record's count:
+            %   it is not worked out from Pups.
+            %
+            %   See also ADDLITTERPUPS, UPDATELITTER, GETLITTERS, ADDBIRTHEVENT.
             arguments
                 obj (1,1) CarasLabDB
                 opts.LitterId (1,1) string
@@ -2002,7 +2016,15 @@ classdef CarasLabDB < handle
                 opts.ScheduledWeanOn (1,1) datetime = NaT
                 opts.ClaimedBy (1,1) string = string(missing)
                 opts.Notes (1,1) string = string(missing)
+                opts.Pups = []
+                opts.ProjectId (1,1) string = string(missing)
+                opts.SpeciesCode (1,1) string = string(missing)
                 opts.CreatedBy (1,1) string = string(missing)
+            end
+            withPups = ~isempty(opts.Pups);
+            if ~withPups && (obj.pIsProvided(opts.ProjectId) || obj.pIsProvided(opts.SpeciesCode))
+                error("CarasLabDB:invalidValue", ...
+                    "ProjectId and SpeciesCode are the pups': give them with Pups.");
             end
             s = struct("litter_id", opts.LitterId);
             s = obj.pSet(s, "pair_code", opts.PairCode);
@@ -2013,7 +2035,11 @@ classdef CarasLabDB < handle
             s = obj.pSet(s, "claimed_by", opts.ClaimedBy);
             s = obj.pSet(s, "notes", opts.Notes);
             s = obj.pSet(s, "created_by", obj.pCreatedBy(opts.CreatedBy));
-            litterId = obj.pInsertReturning(obj.pT("litter"), s, "litter_id");
+            if withPups
+                litterId = obj.pInsertLitterWithPups(s, opts);
+            else
+                litterId = obj.pInsertReturning(obj.pT("litter"), s, "litter_id");
+            end
         end
 
         function code = addProtocol(obj, opts)
@@ -2260,6 +2286,8 @@ classdef CarasLabDB < handle
     % Private helpers used by both inline and external methods
     % ==================================================================
     methods (Access = private)
+        sql         = pLitterPupsCall(obj, litterSql, pups, opts)
+
         function w = pProjectMemberWhere(obj, projectId, personId)
             %PPROJECTMEMBERWHERE The WHERE clause naming one lab.project_member row.
             w = "project_id = " + obj.sqlLiteral(projectId) + ...
@@ -2315,6 +2343,23 @@ classdef CarasLabDB < handle
             end
             v = T.(char(returningCol));
             idOut = string(v(1));
+        end
+
+        function litterId = pInsertLitterWithPups(obj, s, opts)
+            %PINSERTLITTERWITHPUPS A litter and its pups in one statement (ADDLITTER).
+            %   One statement and not two in a transaction: the driver rolls
+            %   back and sends a failed FETCH again, so a refused pup would
+            %   be reported as "there is no litter ..." (the litter was just
+            %   rolled back) and not with the database's reason.
+            call = obj.pLitterPupsCall("l.litter_id", opts.Pups, opts);
+            T = obj.pWrite("WITH new_litter AS (" + CarasLabDB.pInsertSql(obj.pT("litter"), s) + ...
+                " RETURNING litter_id) SELECT l.litter_id FROM new_litter l CROSS JOIN LATERAL " + ...
+                call + ";");
+            if height(T) == 0
+                error("CarasLabDB:insertFailed", "Insert into %s returned no rows.", obj.pT("litter"));
+            end
+            ids = CarasLabDB.pColText(T.litter_id);
+            litterId = ids(1);
         end
 
         function n = pUpdate(obj, tableRef, s, whereClause, keyCol)

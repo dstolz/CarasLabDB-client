@@ -1849,6 +1849,42 @@ test_that("breeder pairs, litters and protocols are written", {
   expect_db_error(db$add_litter(uniq("L-"), pair_code = pair, litter_number = 1),
                   "uq_litter_pair_number")
 
+  # a litter with its pups; a refused pup takes the litter with it
+  second <- uniq("L-")
+  ids <- c(uniq("SUBJ-ID-"), uniq("SUBJ-ID-"), uniq("SUBJ-ID-"))
+  add <- function(pups) {
+    db$add_litter(second, pair_code = pair, litter_number = 2, born_on = "2026-01-15",
+                  n_pups = 6, pups = pups, project_id = w$project,
+                  species_code = "meriones_unguiculatus")
+  }
+  expect_db_error(add(c(ids[1], other)), "in the database already")
+  expect_equal(nrow(db$get_litters(litter_id = second)), 0L)
+  expect_equal(add(data.frame(subject_id = ids[1:2], sex = c("F", NA),
+                              birth_weight_g = c(2.9, NA))), second)
+  events <- db$add_litter_pups(second, ids[3], project_id = w$project,
+                               species_code = "meriones_unguiculatus")
+  expect_length(events, 1L)
+  born <- db$run_query(paste0(
+    "SELECT s.sex, s.date_of_birth::text AS dob, b.sire_subject_id, ",
+    "coalesce(b.birth_weight_g::text, '-') AS weight, ",
+    "(e.occurred_at = '2026-01-15 17:00Z')::text AS noon ",
+    "FROM lab.birth_event b JOIN lab.event e USING (event_id) ",
+    "JOIN lab.subject s USING (subject_id) WHERE b.litter_id = $1 ORDER BY s.sex, weight DESC"),
+    params = list(second))
+  expect_equal(trimws(born$sex), c("F", "U", "U"))
+  expect_equal(born$dob, rep("2026-01-15", 3))
+  expect_equal(born$sire_subject_id, rep(sire, 3))
+  expect_equal(born$weight, c("2.9", "-", "-"))
+  expect_equal(born$noon, rep("true", 3))
+  for (bad in list(character(), "", 5, data.frame(sex = "F"),
+                   data.frame(subject_id = "x", strain = "y"),
+                   data.frame(subject_id = "x", sex = "f"),
+                   data.frame(subject_id = "x", birth_weight_g = 0))) {
+    expect_caras(db$add_litter_pups(second, bad, project_id = w$project), "invalidValue")
+  }
+  expect_caras(db$add_litter_pups(second, "x"), "invalidValue")
+  expect_caras(db$add_litter(uniq("L-"), project_id = w$project), "invalidValue")
+
   expect_equal(db$add_protocol(code, title = "Test", approved_on = "2019-06-26",
                                expires_on = "2022-06-25"), code)
   expect_true(db$get_protocols(code = code)$is_expired)

@@ -1865,6 +1865,50 @@ def test_breeder_pairs_litters_and_protocols_are_read(world):
         db.add_birth_event(subject_id=world.subject, occurred_at=when(), litter_id=unique("NO-"))
 
 
+def test_a_litter_is_added_with_its_pups(world):
+    db = world.db
+    dam, sire, pair, litter = (unique(p) for p in ("BF-", "BM-", "P-", "L-"))
+    for subject, sex in ((dam, "F"), (sire, "M")):
+        db.add_subject(subject_id=subject, project_id=world.project,
+                       species_code="meriones_unguiculatus", sex=sex)
+    db.add_breeder_pair(pair_code=pair, dam_subject_id=dam, sire_subject_id=sire)
+    ids = [unique("SUBJ-ID-") for _ in range(3)]
+    new = dict(litter_id=litter, pair_code=pair, litter_number=1, born_on="2026-01-15", n_pups=6,
+               project_id=world.project)
+
+    # a refused pup takes the litter with it
+    with pytest.raises(psycopg.Error, match="in the database already: " + dam):
+        db.add_litter(**new, pups=[ids[0], dam])
+    assert not db.get_litters(litter_id=litter)
+    assert world.text("SELECT count(*)::text AS v FROM lab.subject WHERE subject_id = %s",
+                      [ids[0]]) == "0"
+
+    assert db.add_litter(**new, pups=[
+        {"subject_id": ids[0], "sex": "F", "birth_weight_g": 2 / 3},
+        {"subject_id": ids[1], "birth_weight_g": float("nan")}]) == litter
+    events = db.add_litter_pups(litter, [ids[2]], project_id=world.project)
+    assert db.get_litters(litter_id=litter)[0]["n_pups"] == 6
+    stored = world.text(
+        "SELECT string_agg(concat_ws('|', s.subject_id, s.sex, s.date_of_birth, s.species_code, "
+        "b.dam_subject_id, b.sire_subject_id, coalesce(b.birth_weight_g::text, '-'), "
+        "e.occurred_at = '2026-01-15 17:00Z'), ';' ORDER BY e.event_id = %s::uuid, s.sex) AS v "
+        "FROM lab.birth_event b JOIN lab.event e USING (event_id) "
+        "JOIN lab.subject s USING (subject_id) WHERE b.litter_id = %s", [events[0], litter])
+    rest = f"2026-01-15|meriones_unguiculatus|{dam}|{sire}"
+    assert stored == (f"{ids[0]}|F|{rest}|0.6666666666666666|t;{ids[1]}|U|{rest}|-|t;"
+                      f"{ids[2]}|U|{rest}|-|t")
+
+    for pups in ([], [""], [{"subject_id": "x", "strain": "y"}], [{"sex": "F"}],
+                 [{"subject_id": "x", "sex": "f"}], [{"subject_id": "x", "birth_weight_g": 0}],
+                 [{"subject_id": "x", "birth_weight_g": "2.9"}]):
+        with raises("invalidValue"):
+            db.add_litter_pups(litter, pups, project_id=world.project)
+    with raises("invalidValue"):
+        db.add_litter_pups(litter, ["x"])
+    with raises("invalidValue"):
+        db.add_litter(litter_id=unique("L-"), project_id=world.project)
+
+
 def test_breeder_pairs_litters_and_protocols_are_written(world):
     db = world.db
     dam, sire, other = unique("BF-"), unique("BM-"), unique("BF-")
