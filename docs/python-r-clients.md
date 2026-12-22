@@ -252,7 +252,9 @@ formats a value into SQL text, and the names that do go into the text
   that reads back as the same double, as the MATLAB class does: `71.9` is
   stored as `71.9`, not `71.900000000000006`, and a whole number as a whole
   number of any size (`72.0` as `72`, `2.0**53` as `9007199254740992`, not
-  `9007199254740992.0`), in a column as inside a JSON value. A Python `Decimal` is stored digit for digit
+  `9007199254740992.0`), in a column as inside a JSON value. A numpy or
+  pandas `float32`, also in a DataFrame column, is stored as the shortest
+  decimal that reads back as that `float32` (`71.9`). A Python `Decimal` is stored digit for digit
   (`Decimal("71.900")` as `71.900`). NaN means "not given"; an infinite
   number is refused (`nonFiniteValue`). R works out the digits itself from
   the double's exact expansion and decides which text reads back by exact
@@ -332,7 +334,9 @@ These are the MATLAB class's workflows, unchanged:
   `add_artifact_disposition`,
   `add_artifact_verification`, `add_husbandry_batch` (a list of dicts or a
   DataFrame in Python, a data frame in R) and the scan-directory methods
-  work as in MATLAB.
+  work as in MATLAB. With `event_ids`, one uuid per row, a husbandry sheet
+  whose answer was lost can be sent again: it is stored once, and another
+  sheet under those ids is refused (`idConflict`).
 
 Every write of more than one statement is one transaction: it commits whole
 or not at all.

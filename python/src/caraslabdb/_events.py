@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import datetime
 import decimal
+import hashlib
 import math
 import numbers
+import uuid
 from typing import Any, Iterable, Mapping, Sequence
 
 import psycopg
@@ -400,7 +402,8 @@ class Events:
 
     def add_husbandry_batch(self, rows: Any, *, occurred_at: Any = None,
                             measure: str = "weight", notes: str | None = None,
-                            recorded_by: str | None = None) -> list:
+                            recorded_by: str | None = None,
+                            event_ids: Sequence[str | None] | None = None) -> list:
         """Record one sheet of husbandry readings, one event per row, all or none.
 
             sheet = [{"subject_id": "SUBJ-ID-0421", "weight_g": 71.9},
@@ -423,11 +426,24 @@ class Events:
         now); measure is stored on every event; notes is the note for rows
         that have none of their own. Returns the new event ids as a list
         with one element per row, None for a skipped row.
+
+        event_ids makes the sheet safe to send again when the answer to it
+        was lost: one uuid per row, in row order, minted by the caller and
+        kept with the sheet. A row with a value needs its id; that of a
+        skipped row may be None and is not used. Each event is then written
+        through lab.fn_record_event under its id and a digest of all that is
+        recorded. The same sheet sent again (the same event_ids, values,
+        occurred_at, measure, notes and recorded_by: give occurred_at, whose
+        default is another time at each call) writes nothing and returns the
+        same ids. Another sheet under those ids -- a value changed, a row
+        more or a row less -- is refused with nothing written
+        (CarasLabDBError "idConflict"): correct a stored reading with
+        supersede_event, and send new readings under ids of their own.
         """
         value_keys = ("weight_g", "water_ml", "health_status", "notes")
-        if hasattr(rows, "to_dict") and hasattr(rows, "columns"):       # a DataFrame
+        if V.is_frame(rows):
             names = [str(c) for c in rows.columns]
-            records = rows.to_dict("records")
+            records = V.frame_records(rows, ("subject_id",) + value_keys)
         else:
             records = [dict(r) for r in rows]
             names = V.unique_in_order(k for r in records for k in r)
@@ -490,10 +506,38 @@ class Events:
 
         ids: list = [None] * len(records)
         to_write = [i for i, row in enumerate(parsed) if row[0]]
-        if not to_write:
+        given = None
+        if event_ids is not None:
+            if isinstance(event_ids, (str, uuid.UUID)):
+                event_ids = [event_ids]
+            given = [V.check_uuid(i, "event_ids") for i in event_ids]
+            if len(given) != len(records):
+                raise V.invalid(f"event_ids has {len(given)} ids for {len(records)} rows: "
+                                "give one per row, in row order. Nothing was written.")
+            refuse([i for i in to_write if given[i] is None],
+                   "have a value but no id in event_ids")
+            named = [i for i in given if i is not None]
+            if len(set(named)) < len(named):
+                raise V.invalid("event_ids names an id more than once. Nothing was written.")
+        if not to_write and not any(given or ()):
             return ids
         by = self._by(recorded_by, "recorded_by")
         default_note = V.as_text(notes, "notes")
+        if given is not None:
+            sheet = []
+            for index in to_write:
+                _, subject, weight, water, health, note = parsed[index]
+                detail = {"measure": measure}
+                _set(detail, "weight_g", weight)
+                _set(detail, "water_ml", water)
+                _set(detail, "health_status", health)
+                sheet.append((index, {"subject_id": subject, "recorded_by": by, "detail": detail,
+                                      "notes": note if note is not None else default_note}))
+            with self._transaction():
+                self._record_sheet(sheet, given, occurred_at)
+            for index in to_write:
+                ids[index] = given[index]
+            return ids
         with self._transaction():
             for index in to_write:
                 _, subject, weight, water, health, note = parsed[index]
@@ -507,6 +551,42 @@ class Events:
                 _set(detail, "health_status", health)
                 ids[index] = self._insert_event_rows(base, "husbandry_event", detail, [], [])
         return ids
+
+    def _record_sheet(self, sheet: list, given: list, occurred_at: datetime.datetime) -> None:
+        """The events of add_husbandry_batch(event_ids=). Run only inside _transaction.
+
+        SHEET has (row index, record_event's arguments) for every row to
+        write, GIVEN the id of every row of the sheet. A sheet is stored whole or
+        not at all, so when some of its ids are events already and others are
+        not (or the id of a row that has no value is one) it is not the sheet
+        that was sent before.
+        """
+        stored = []
+        # The digest is of everything recorded, the time as its instant.
+        at = occurred_at.astimezone(datetime.timezone.utc)
+        for index, record in sheet:
+            digest = hashlib.sha256(V.json_encode(
+                {"event_id": given[index], "occurred_at": at, **record}).encode()).hexdigest()
+            answer = self.record_event("husbandry", event_id=given[index], digest=digest,
+                                       occurred_at=at, **record)
+            if answer["outcome"] == "existing":
+                stored.append(index)
+        fresh = [index for index, _ in sheet if index not in stored]
+        # After the rows are sent: each waited for another sender of its id.
+        blank = {given[i]: i for i in set(range(len(given))) - {index for index, _ in sheet}
+                 if given[i] is not None}
+        emptied = [blank[r["event_id"]] for r in self._fetch(
+            f"SELECT event_id FROM {self._t('event')} WHERE event_id = ANY(%s::uuid[])",
+            [list(blank)])] if blank else []
+        if emptied or (stored and fresh):
+            def listed(rows: list[int]) -> str:
+                return ", ".join(str(i + 1) for i in sorted(rows))
+            what = (f"row(s) {listed(emptied)} have no value, but their ids are events" if emptied
+                    else f"row(s) {listed(stored)} are recorded and row(s) {listed(fresh)} are not")
+            raise CarasLabDBError(
+                "idConflict",
+                f"Another sheet is in the database under these event_ids: {what}. "
+                "Nothing was written. Send new readings under ids of their own.")
 
     # ------------------------------------------------------------------
     # Corrections
