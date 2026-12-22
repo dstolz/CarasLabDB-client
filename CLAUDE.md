@@ -34,8 +34,7 @@ Rules for every change:
   Ctrl and Cmd alike and show "Cmd" for "Ctrl" on macOS (`keyText` in
   `+labclient/private`); no shortcut is one macOS takes first (Cmd+H, Cmd+M,
   Cmd+Q). CI runs the MATLAB
-  tests on Linux and on macOS, and a pull request says what was not run on a
-  platform.
+  tests on Linux and on macOS, and a pull request says what was not run on a platform.
 - **No program is named or served specially**: no option, branch, method or
   comment for one. A need of one program is met by something any could use.
 - **A change programs can see** raises `labclient.Api.Version` and keeps
@@ -650,6 +649,8 @@ variable yourself.
   same methods), `python tools/check_integration.py --self-test`, `python
   tests/check_matlab_syntax.py` (needs Octave).
 
-CI (`.github/workflows/tests.yml`) runs all of these on Linux, with the
-server's default branch checked out for its schema, and the MATLAB tests that
-need no database on macOS too (job `matlab-macos`).
+CI (`.github/workflows/tests.yml`) runs all of these on Linux, and the MATLAB
+tests that need no database on macOS too (job `matlab-macos`). For the schema, a client branch is tested against the server
+branch of the same name when there is one (else, and on `main`, the server's
+default branch), so the two halves of a change are tested together; the
+server's pull request is still merged first.

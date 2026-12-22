@@ -12,6 +12,25 @@ permissions:
 
 env:
   CARASLABDB_SERVER_DIR: ${{ github.workspace }}/_server
+  RUN_BRANCH: ${{ github.head_ref || github.ref_name }}
+  CLIENT_DEFAULT: ${{ github.event.repository.default_branch }}
+  # Which ref of the server to check out: its branch named like this run's
+  # branch when it has one, else (and always for the client's default branch)
+  # its default branch, written as an empty ref. Each job that needs the
+  # server evaluates this itself, so a re-run asks again.
+  FIND_SERVER_REF: |
+    ref=""
+    if [ "$RUN_BRANCH" != "$CLIENT_DEFAULT" ]; then
+      if git ls-remote --exit-code --heads https://github.com/dstolz/CarasLabDB.git "refs/heads/$RUN_BRANCH" >/dev/null; then
+        ref="refs/heads/$RUN_BRANCH"
+      else
+        status=$?
+        # 2 is "no such branch"; anything else is a failure, not an answer
+        [ "$status" -eq 2 ] || exit "$status"
+      fi
+    fi
+    echo "Server ref: ${ref:-the default branch}"
+    echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
 jobs:
   text:
@@ -34,9 +53,13 @@ jobs:
       PGPASSWORD: postgres
     steps:
       - uses: actions/checkout@v4
+      - name: Choose the server ref
+        id: server
+        run: eval "$FIND_SERVER_REF"
       - uses: actions/checkout@v4
         with:
           repository: dstolz/CarasLabDB
+          ref: ${{ steps.server.outputs.ref }}
           path: _server
       - uses: actions/setup-python@v5
         with:
@@ -89,9 +112,13 @@ jobs:
       PGPASSWORD: postgres
     steps:
       - uses: actions/checkout@v4
+      - name: Choose the server ref
+        id: server
+        run: eval "$FIND_SERVER_REF"
       - uses: actions/checkout@v4
         with:
           repository: dstolz/CarasLabDB
+          ref: ${{ steps.server.outputs.ref }}
           path: _server
       - name: Install the psql client
         run: |
@@ -141,9 +168,13 @@ jobs:
       CARASLABDB_MTEST_PORT: "5432"
     steps:
       - uses: actions/checkout@v4
+      - name: Choose the server ref
+        id: server
+        run: eval "$FIND_SERVER_REF"
       - uses: actions/checkout@v4
         with:
           repository: dstolz/CarasLabDB
+          ref: ${{ steps.server.outputs.ref }}
           path: _server
       - name: Install the psql client and a virtual display
         run: |
