@@ -217,3 +217,27 @@ jobs:
         timeout-minutes: 20
         with:
           command: addpath("tests"); run_matlab_tests
+
+  # The tests that need no database on Windows, the lab's main workstation:
+  # its branches of the outbox, the folders and the file cache. The database
+  # tests, and so CarasLabDB and CarasBackend against PostgreSQL, are not run
+  # here (the "matlab" job runs them, on Linux). tests/Run-MatlabTests.ps1 is
+  # for a developer's computer (a hidden desktop, preferences of its own); a
+  # runner is thrown away after the job, so it is not needed here.
+  matlab-windows:
+    name: MATLAB client (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up MATLAB
+        uses: matlab-actions/setup-matlab@v3
+        with:
+          release: latest
+          products: Database_Toolbox
+          cache: true
+      - name: Run the MATLAB tests
+        uses: matlab-actions/run-command@v3
+        timeout-minutes: 20
+        with:
+          command: addpath("tests"); run_matlab_tests
