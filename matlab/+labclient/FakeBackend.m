@@ -35,7 +35,8 @@ classdef FakeBackend < labclient.Backend
     %   (event_id, and superseded_by, an event of Events). eventRows answers
     %   as lab.event_active, or with ActiveOnly=false as lab.event_version
     %   (superseded_by, is_current, is_retracted); a withdrawn event's files
-    %   stay in Artifacts, as lab.artifact_active keeps them. Of an artifact
+    %   stay in Artifacts, as lab.artifact_active keeps them, and
+    %   addEventInput refuses an edge to a corrected event. Of an artifact
     %   row likewise: RetractedArtifacts lists the rows retracted,
     %   SupersededArtifacts the rows corrected (artifact_id, superseded_by,
     %   a row of Artifacts: a correction of an event re-points its files to
@@ -411,6 +412,11 @@ classdef FakeBackend < labclient.Backend
             if strlength(req.SessionId) > 0 && ~any(obj.Sessions.session_id == req.SessionId)
                 error("labclient:Refused", "session %s does not exist (fake foreign key)", req.SessionId);
             end
+            if string(req.EventType) == "recording" && strlength(req.SessionId) == 0
+                % as the database's lab.fn_require_session_for_recording
+                error("labclient:Refused", ...
+                    "recording event %s must reference a session (event.session_id is null) (fake)", req.EventId);
+            end
             subject = req.SubjectId;
             if strlength(req.SessionId) > 0
                 subject = obj.Sessions.subject_id(obj.Sessions.session_id == req.SessionId);
@@ -752,6 +758,12 @@ classdef FakeBackend < labclient.Backend
         function tf = addEventInput(obj, eventId, artifactId, role)
             obj.requireOpen("addEventInput");
             obj.maybeFail("addEventInput", false, eventId);
+            j = find(obj.Superseded.event_id == string(eventId), 1);
+            if ~isempty(j)
+                % as the database: an edge added to a version that a correction replaced is never read
+                error("labclient:Refused", "event %s was corrected by %s: record the input with that version (fake)", ...
+                    eventId, obj.Superseded.superseded_by(j));
+            end
             if ~any(string({obj.Events.event_id}) == eventId) || ~any(obj.Artifacts.artifact_id == artifactId)
                 error("labclient:Refused", "event_input violates a foreign key (fake): %s, %s", eventId, artifactId);
             end

@@ -493,6 +493,58 @@ test_that("a sheet of husbandry readings is one transaction", {
                NA_character_)
 })
 
+test_that("a sheet of husbandry readings sent twice under its ids is stored once", {
+  skip_without_db()
+  w <- new_world()
+  db <- w$db
+  second <- uniq("G-")
+  db$add_subject(subject_id = second, project_id = w$project)
+  sheet <- data.frame(subject_id = c(w$subject, second, second), weight_g = c(71.9, NA, 68.2),
+                      water_ml = c(NA, NA, 2.5), health_status = c("bright", NA, NA))
+  ids <- c(toupper(new_id()), NA, new_id())
+  expected <- tolower(ids)
+  send <- function(rows = sheet, event_ids = ids, occurred_at = when(8), notes = "week 3", ...) {
+    db$add_husbandry_batch(rows, occurred_at = occurred_at, notes = notes,
+                           event_ids = event_ids, ...)
+  }
+  before <- w$count("event")
+
+  # Refused before anything is sent.
+  for (bad in list(character(), ids[1], c(ids, new_id()), c(ids[1], NA, tolower(ids[1])),
+                   c(ids[1], NA, NA), c(ids[1], NA, "not a uuid"), c(ids[1], NA, ""))) {
+    expect_caras(send(event_ids = bad), "invalidValue")
+  }
+  expect_equal(w$count("event"), before)
+
+  expect_equal(send(), expected)
+  expect_equal(w$count("event"), before + 2)
+  first <- db$get_event_detail(event_id = expected[1])
+  expect_equal(c(first$weight_g, first$notes, first$measure, first$recorded_by),
+               c("71.9", "week 3", "weight", w$person))
+  expect_true(same_instant(first$occurred_at, when(8)))
+  expect_equal(send(), expected)
+  expect_equal(w$count("event"), before + 2)
+
+  # Another sheet under the same ids: refused, nothing written.
+  changed <- emptied <- filled <- sheet
+  changed$weight_g[3] <- 68.3
+  emptied$weight_g[3] <- emptied$water_ml[3] <- NA
+  filled$weight_g[2] <- 70
+  expect_caras(send(changed), "idConflict")
+  expect_caras(send(emptied), "idConflict")
+  expect_caras(send(filled, event_ids = c(ids[1], new_id(), ids[3])), "idConflict")
+  expect_caras(send(occurred_at = when(9)), "idConflict")
+  expect_caras(send(measure = "health_check"), "idConflict")
+  expect_caras(send(notes = "week 4"), "idConflict")
+  expect_equal(w$count("event"), before + 2)
+
+  # All or none on the first send too.
+  fresh <- c(new_id(), new_id())
+  expect_db_error(send(data.frame(subject_id = c(second, "no-such-animal"), weight_g = c(70, 70)),
+                       event_ids = fresh))
+  expect_equal(w$count("event"), before + 2)
+})
+
 # ---------------------------------------------------------------------------
 # Artifacts, verification, lineage
 # ---------------------------------------------------------------------------
@@ -768,6 +820,62 @@ test_that("a correction takes over the event's provenance", {
   expect_equal(nrow(db$get_artifacts(produced_by_event_id = newer)), 1)
 })
 
+test_that("a correction carries what was added to the event as it began", {
+  # Another computer adds an input edge and a file to the old event after the
+  # correction's transaction has begun and just before its new event is
+  # inserted: what is taken over is read after that insert, so neither is
+  # lost.
+  skip_without_db()
+  w <- new_world()
+  db <- w$db
+  other <- connect()
+  recording <- w$recording()
+  raw <- w$artifact(recording, "raw.dat")
+  late <- w$artifact(recording, "late.dat")
+
+  # DB's own insert_returning, with HOOK run once before the next new event.
+  hook <- NULL
+  edges <- list()
+  private <- db$.__enclos_env__$private
+  insert_returning <- private$insert_returning
+  insert <- private$insert
+  for (name in c("insert_returning", "insert")) unlockBinding(name, private)
+  private$insert_returning <- function(table, values, returning) {
+    if (identical(table, "event") && !is.null(hook)) {
+      run <- hook
+      hook <<- NULL
+      run()
+    }
+    insert_returning(table, values, returning)
+  }
+  private$insert <- function(table, values, ...) {
+    if (identical(table, "event_input")) edges[[length(edges) + 1L]] <<- sort(names(values))
+    insert(table, values, ...)
+  }
+
+  for (carry in c(TRUE, FALSE)) {
+    old <- w$analysis()
+    db$add_event_input(event_id = old, artifact_id = raw, role = "raw")
+    first <- w$artifact(old, paste0("first-", carry, ".npy"))
+    second <- NULL
+    edges <- list()
+    hook <- function() {
+      other$add_event_input(event_id = old, artifact_id = late, role = "late")
+      second <<- other$add_artifact(
+        produced_by_event_id = old, storage_root_id = w$root,
+        relative_path = paste0(w$subject, "/s1/second-", carry, ".npy"),
+        checksum = sha(old), session_id = w$session)
+    }
+    new <- db$supersede_event(old, notes = "corrected", carry_inputs = carry)
+    expect_setequal(as.character(db$get_event_inputs(event_id = new)$artifact_id),
+                    if (carry) c(raw, late) else character())
+    expect_setequal(db$get_artifacts(produced_by_event_id = new)$supersedes, c(first, second))
+    expect_equal(nrow(db$get_artifacts(produced_by_event_id = old)), 0)
+    # Who recorded an edge, and when, is the database's to say.
+    expect_equal(edges, rep(list(c("artifact_id", "event_id", "role")), if (carry) 2 else 0))
+  }
+})
+
 test_that("an artifact is corrected by a superseding row", {
   skip_without_db()
   w <- new_world()
@@ -908,6 +1016,9 @@ test_that("tag filters mean what lab.fn_tag_match means", {
   expect_setequal(db$find_by_tags("artifact", tags = topic), c(b, newer))
   expect_setequal(db$find_by_tags("artifact", tags = topic, active_only = FALSE),
                   c(b, c3, newer))
+  # The getters filter the relation they read: the active rows, or every version.
+  expect_setequal(ids(tags = topic), c(b, newer))
+  expect_setequal(ids(tags = topic, active_only = FALSE), c(b, c3, newer))
 })
 
 test_that("the tag vocabulary is managed", {

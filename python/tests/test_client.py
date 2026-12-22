@@ -526,6 +526,109 @@ def test_husbandry_batch_from_a_data_frame(world):
     assert {r["measure"] for r in rows} == {"health_check"}
 
 
+def test_a_float32_data_frame_is_stored_as_the_numbers_given(world):
+    np = pytest.importorskip("numpy")
+    pd = pytest.importorskip("pandas")
+    frame = pd.DataFrame({"subject_id": [world.subject] * 3,
+                          "weight_g": np.array([68.2, np.nan, 72], dtype=np.float32),
+                          "water_ml": np.array([np.nan, 2.6, np.nan], dtype=np.float16),
+                          "notes": [None, pd.NA, "thin"]})
+    ids = world.db.add_husbandry_batch(frame, occurred_at=when(8))
+    stored = [tuple(world.db.run_query(
+        "SELECT weight_g::text AS w, water_ml::text AS m FROM lab.husbandry_event "
+        "WHERE event_id = %s", [i])[0].values()) for i in ids]
+    assert stored == [("68.2", None), (None, "2.6"), ("72", None)]
+
+    litter = unique("L-")
+    first, second = unique("G-"), unique("G-")
+    world.db.add_litter(litter_id=litter, born_on="2026-07-01")
+    pups = pd.DataFrame({"subject_id": [first, second], "sex": ["F", None],
+                         "birth_weight_g": np.array([2.9, np.nan], dtype=np.float32)})
+    ids = world.db.add_litter_pups(litter, pups, project_id=world.project,
+                                   species_code="meriones_unguiculatus")
+    assert [world.text("SELECT birth_weight_g::text AS v FROM lab.birth_event "
+                       "WHERE event_id = %s", [i]) for i in ids] == ["2.9", None]
+
+
+def test_a_husbandry_sheet_sent_twice_is_stored_once(world):
+    db = world.db
+    second = unique("G-")
+    db.add_subject(subject_id=second, project_id=world.project)
+    sheet = [{"subject_id": world.subject, "weight_g": 71.9, "health_status": "caf\u00e9"},
+             {"subject_id": second},                                    # not weighed
+             {"subject_id": second, "weight_g": 68.2, "water_ml": 2.5, "notes": "thin"}]
+    ids = [new_id().upper(), None, new_id()]
+    expected = [ids[0].lower(), None, ids[2]]
+
+    def events():
+        return db.run_query("SELECT count(*) AS n FROM lab.event WHERE subject_id = ANY(%s)",
+                            [[world.subject, second]])[0]["n"]
+
+    def send(rows=sheet, event_ids=ids, **more):
+        args = dict(occurred_at=when(8), notes="week 3", event_ids=event_ids)
+        args.update(more)
+        return db.add_husbandry_batch(rows, **args)
+
+    assert send() == expected
+    assert events() == 2
+    stored = db.get_event_detail(event_id=ids[0])[0]
+    assert (stored["weight_g"], stored["notes"], stored["measure"], stored["recorded_by"]) == (
+        decimal.Decimal("71.9"), "week 3", "weight", world.person)
+    assert stored["occurred_at"] == when(8)
+    # Again, also from another connection and with the instant told in another zone.
+    assert send() == expected
+    assert send(occurred_at=when(8).astimezone(datetime.timezone.utc)) == expected
+    other = connect(person_id=world.person)
+    assert other.add_husbandry_batch(sheet, occurred_at=when(8), notes="week 3",
+                                     event_ids=ids) == expected
+    other.disconnect()
+    assert events() == 2
+
+    # Another sheet under the same ids: refused, nothing written, whichever part differs.
+    changed = [dict(sheet[0]), dict(sheet[1]), dict(sheet[2], weight_g=68.3)]
+    blank = {"subject_id": second, "weight_g": None}
+    emptied = [sheet[0], sheet[1], blank]
+    third = new_id()
+    filled = [sheet[0], {"subject_id": second, "weight_g": 70}, sheet[2]]
+    for rows, event_ids, more in (
+            (changed, ids, {}), (emptied, ids, {}), (filled, [ids[0], third, ids[2]], {}),
+            ([blank] * 3, ids, {}),
+            (sheet, [ids[2], None, ids[0]], {}), (sheet, ids, {"occurred_at": when(9)}),
+            (sheet, ids, {"measure": "health_check"}), (sheet, ids, {"notes": "week 4"}),
+            ([sheet[0], sheet[2], {"subject_id": second, "weight_g": 1}],
+             [ids[0], ids[2], third], {})):
+        with raises("idConflict"):
+            send(rows, event_ids, **more)
+    assert events() == 2
+    assert db.connection.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+
+    # All or none on the first send too.
+    fresh = [new_id(), new_id()]
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        send([{"subject_id": second, "weight_g": 70},
+              {"subject_id": "no-such-animal", "weight_g": 70}], fresh)
+    assert events() == 2
+    assert db.run_query("SELECT count(*) AS n FROM lab.event WHERE event_id = ANY(%s::uuid[])",
+                        [fresh])[0]["n"] == 0
+    assert send([], []) == []
+    assert send([blank], [new_id()]) == [None]
+
+
+def test_husbandry_sheet_ids_are_checked_before_anything_is_sent(world, monkeypatch):
+    sheet = [{"subject_id": world.subject, "weight_g": 71.9},
+             {"subject_id": world.subject, "weight_g": 72}]
+    one = new_id()
+
+    def sent(*_):
+        raise AssertionError("a statement was sent")
+    monkeypatch.setattr(world.db, "_fetch", sent)
+    monkeypatch.setattr(world.db, "_exec", sent)
+    for ids in ([], [one], [one, new_id(), new_id()], [one, one], [one, one.upper()],
+                [one, None], [one, float("nan")], [one, "not a uuid"], [one, ""], one):
+        with raises("invalidValue"):
+            world.db.add_husbandry_batch(sheet, occurred_at=when(), event_ids=ids)
+
+
 # ---------------------------------------------------------------------------
 # Artifacts, verification, lineage
 # ---------------------------------------------------------------------------
@@ -848,6 +951,55 @@ def test_supersedes_on_an_add_method_is_a_correction(world):
     assert db.get_event_inputs(event_id=fresh) == []
 
 
+@pytest.mark.parametrize("carry_inputs", [True, False])
+def test_a_correction_carries_what_was_added_as_it_began(world, monkeypatch, carry_inputs):
+    # Another computer adds an input edge and a file to the old event after
+    # the correction's transaction has begun and just before its new event is
+    # inserted: what is taken over is read after that insert, so neither is
+    # lost.
+    db = world.db
+    recording = world.recording()
+    raw = world.artifact(recording, "raw.dat")
+    late = world.artifact(recording, "late.dat")
+    old = world.analysis()
+    db.add_event_input(event_id=old, artifact_id=raw, role="raw")
+    first = world.artifact(old, "first.npy")
+
+    added, edges = [], []
+    insert_returning, insert = db._insert_returning, db._insert
+
+    def interleaved(table, values, returning):
+        if table == "event" and not added:
+            other = connect()
+            try:
+                other.add_event_input(event_id=old, artifact_id=late, role="late")
+                added.append(other.add_artifact(
+                    produced_by_event_id=old, storage_root_id=world.root,
+                    relative_path=f"{world.subject}/s1/second.npy", checksum=sha(old),
+                    session_id=world.session))
+            finally:
+                other.disconnect()
+        return insert_returning(table, values, returning)
+
+    def noted(table, values, *args, **kwargs):
+        if table == "event_input":
+            edges.append(set(values))
+        return insert(table, values, *args, **kwargs)
+
+    monkeypatch.setattr(db, "_insert_returning", interleaved)
+    monkeypatch.setattr(db, "_insert", noted)
+    new = db.supersede_event(old, notes="corrected", carry_inputs=carry_inputs)
+
+    inputs = db.get_event_inputs(event_id=new)
+    assert dict(zip(inputs.column("artifact_id"), inputs.column("role"))) == (
+        {raw: "raw", late: "late"} if carry_inputs else {})
+    files = db.get_artifacts(produced_by_event_id=new)
+    assert set(files.column("supersedes")) == {first, added[0]}
+    assert db.get_artifacts(produced_by_event_id=old) == []
+    # Who recorded an edge, and when, is the database's to say.
+    assert edges == [{"event_id", "artifact_id", "role"}] * (2 if carry_inputs else 0)
+
+
 def test_supersede_artifact(world):
     db = world.db
     recording = world.recording()
@@ -992,6 +1144,14 @@ def test_tag_filters(world):
     newer = db.supersede_artifact(c)
     assert set(db.find_by_tags("artifact", tags=topic)) == {b, newer}
     assert set(db.find_by_tags("artifact", tags=topic, active_only=False)) == {b, c, newer}
+    # The getters filter the relation they read: the active rows, or every version.
+    assert ids(tags=topic) == {b, newer}
+    assert ids(tags=topic, active_only=False) == {b, c, newer}
+    assert ids(not_tags="stage:raw", active_only=False) == {c, newer}
+    corrected = db.supersede_event(recording)
+    assert db.get_events(subject_id=world.subject, tags="qc:pass").column("event_id") == [corrected]
+    assert set(db.get_events(subject_id=world.subject, tags="qc:pass",
+                             active_only=False).column("event_id")) == {recording, corrected}
 
 
 def test_a_flag_or_choice_given_as_none_takes_the_column_default(world):

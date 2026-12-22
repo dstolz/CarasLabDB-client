@@ -58,45 +58,59 @@ CarasLabDB$set("private", "event_base", function(
 # therefore never commit an event whose edges, files or tags are only half
 # carried.
 CarasLabDB$set("private", "insert_event", function(base, table, detail, carry_inputs = TRUE) {
-  private$transact(function() {
-    inputs <- list()
-    artifacts <- list()
-    old <- stored_text(base$supersedes)
-    if (is_provided(old)) {
-      if (flag_or(carry_inputs, "carry_inputs", TRUE)) {
-        inputs <- private$rows_as_text("event_input", "r.event_id = $1::uuid", old,
-                                       "artifact_id")
-        inputs <- lapply(inputs, function(edge) edge[names(edge) != "event_id"])
-      }
-      artifacts <- lapply(
-        private$rows_as_text("artifact_active", "r.produced_by_event_id = $1::uuid", old,
-                             "artifact_id"),
-        function(row) private$artifact_successor(row))
-    }
-    private$insert_event_rows(base, table, detail, inputs, artifacts)
-  })
+  # Judged here, not where it is first used: arguments are evaluated lazily.
+  if (is_provided(stored_text(base$supersedes))) {
+    carry_inputs <- flag_or(carry_inputs, "carry_inputs", TRUE)
+  }
+  private$transact(function() private$insert_event_rows(base, table, detail, carry_inputs))
 })
 
-# The writes of insert_event. Run only inside a transaction.
-CarasLabDB$set("private", "insert_event_rows", function(base, table, detail, inputs,
-                                                        artifacts) {
+# What a correction of event OLD takes over: a list of inputs (edges) and
+# artifacts (the successors of its active files), as insert lists of exact
+# text whose event_id / produced_by_event_id the caller sets. recorded_at and
+# recorded_login of an edge are the database's, and not carried.
+#
+# Run only after the successor is inserted, in the same transaction: from that
+# insert on the database accepts no further edge on OLD, so an edge committed
+# by another computer up to then is in this read. (A file registered as OLD's
+# is not refused: one committed after this read stays with OLD, and
+# lab.fn_check_integrity() reports artifact_producer_superseded.)
+CarasLabDB$set("private", "carried_provenance", function(old, carry_inputs) {
+  inputs <- list()
+  if (carry_inputs) {
+    inputs <- lapply(
+      private$rows_as_text("event_input", "r.event_id = $1::uuid", old, "artifact_id"),
+      function(edge) edge[!(names(edge) %in% c("event_id", "recorded_at", "recorded_login"))])
+  }
+  artifacts <- lapply(
+    private$rows_as_text("artifact_active", "r.produced_by_event_id = $1::uuid", old,
+                         "artifact_id"),
+    function(row) private$artifact_successor(row))
+  list(inputs = inputs, artifacts = artifacts)
+})
+
+# The statements of insert_event. Run only inside a transaction.
+CarasLabDB$set("private", "insert_event_rows", function(base, table, detail,
+                                                        carry_inputs = TRUE) {
   event_id <- private$insert_returning("event", base, "event_id")
   detail <- put(detail, "event_id", event_id)
   if (!("event_type" %in% names(detail))) detail <- put(detail, "event_type", base$event_type)
   private$insert(table, detail)
-  for (edge in inputs) {
+  old <- stored_text(base$supersedes)
+  if (!is_provided(old)) return(event_id)
+  carried <- private$carried_provenance(old, carry_inputs)
+  for (edge in carried$inputs) {
     private$insert("event_input", put(edge, "event_id", event_id))
   }
-  old <- stored_text(base$supersedes)
-  if (is_provided(old)) private$carry_tags("event", old, event_id)
-  if (!length(artifacts)) return(event_id)
+  private$carry_tags("event", old, event_id)
+  if (!length(carried$artifacts)) return(event_id)
   # The files follow the corrected event. The new event's subject and
   # session are read back as stored, i.e. after the database has derived the
   # subject from the session, and each re-pointed file is filed under them;
   # where the event names none the file keeps its own. A correction that
   # moves an event to another animal or session thus moves its files too.
   stored <- private$rows_as_text("event", "r.event_id = $1::uuid", event_id, "event_id")
-  for (artifact in artifacts) {
+  for (artifact in carried$artifacts) {
     artifact <- put(artifact, "produced_by_event_id", event_id)
     if (length(stored)) {
       for (column in c("subject_id", "session_id")) {
@@ -331,8 +345,21 @@ CarasLabDB$set("public", "add_analysis_event", function(
 # inserted in one transaction, so a failure on any row -- a subject_id that
 # does not exist, say -- leaves none of them behind. Returns the new event
 # ids, one per row, NA for a skipped row.
+#
+# event_ids makes the sheet safe to send again when the answer to it was
+# lost: one uuid per row, in row order, minted by the caller and kept with
+# the sheet. A row with a value needs its id; that of a skipped row may be NA
+# and is not used. Each event is then written through lab.fn_record_event
+# under its id and a digest of all that is recorded. The same sheet sent
+# again (the same event_ids, values, occurred_at, measure, notes and
+# recorded_by: give occurred_at, whose default is another time at each call)
+# writes nothing and returns the same ids. Another sheet under those ids -- a
+# value changed, a row more or a row less -- is refused with nothing written
+# (CarasLabDB_idConflict): correct a stored reading with supersede_event, and
+# send new readings under ids of their own.
 CarasLabDB$set("public", "add_husbandry_batch", function(
-    rows, occurred_at = NULL, measure = "weight", notes = NULL, recorded_by = NULL) {
+    rows, occurred_at = NULL, measure = "weight", notes = NULL, recorded_by = NULL,
+    event_ids = NULL) {
   if (!is.data.frame(rows)) invalid("rows must be a data frame.")
   value_columns <- c("weight_g", "water_ml", "health_status", "notes")
   if (!("subject_id" %in% names(rows))) invalid("rows need a subject_id column.")
@@ -383,9 +410,36 @@ CarasLabDB$set("public", "add_husbandry_batch", function(
 
   ids <- rep(NA_character_, count)
   to_write <- which(has_value)
-  if (!length(to_write)) return(ids)
+  given <- NULL
+  if (!is.null(event_ids)) {
+    given <- vapply(seq_along(event_ids), function(i) {
+      check_uuid(event_ids[[i]], "event_ids") %||% NA_character_
+    }, character(1))
+    if (length(given) != count) {
+      invalid("event_ids has ", length(given), " ids for ", count, " rows: ",
+              "give one per row, in row order. Nothing was written.")
+    }
+    refuse(has_value & is.na(given), "have a value but no id in event_ids")
+    if (anyDuplicated(given[!is.na(given)])) {
+      invalid("event_ids names an id more than once. Nothing was written.")
+    }
+  }
+  if (!length(to_write) && all(is.na(given))) return(ids)
   by <- private$by(recorded_by, "recorded_by")
   default_note <- as_text(notes, "notes")
+  if (!is.null(given)) {
+    sheet <- lapply(to_write, function(i) {
+      detail <- list(measure = measure)
+      detail <- set_if(detail, "weight_g", weight[i])
+      detail <- set_if(detail, "water_ml", water[i])
+      detail <- set_if(detail, "health_status", health[i])
+      list(row = i, subject_id = subject[i],
+           notes = if (is.na(note[i])) default_note else note[i], detail = detail)
+    })
+    private$transact(function() private$record_sheet(sheet, given, occurred_at, by))
+    ids[to_write] <- given[to_write]
+    return(ids)
+  }
   private$transact(function() {
     for (i in to_write) {
       base <- list(event_type = "husbandry", occurred_at = occurred_at,
@@ -396,10 +450,53 @@ CarasLabDB$set("public", "add_husbandry_batch", function(
       detail <- set_if(detail, "weight_g", weight[i])
       detail <- set_if(detail, "water_ml", water[i])
       detail <- set_if(detail, "health_status", health[i])
-      ids[i] <<- private$insert_event_rows(base, "husbandry_event", detail, list(), list())
+      ids[i] <<- private$insert_event_rows(base, "husbandry_event", detail)
     }
   })
   ids
+})
+
+# The events of add_husbandry_batch(event_ids = ). Run only inside transact.
+# SHEET has a list(row, subject_id, notes, detail) for every row to write,
+# GIVEN the id of every row of the sheet (NA: none). A sheet is stored whole
+# or not at all, so when some of its ids are events already and others are not
+# (or the id of a row that has no value is one) it is not the sheet that was
+# sent before.
+CarasLabDB$set("private", "record_sheet", function(sheet, given, occurred_at, by) {
+  rows <- vapply(sheet, function(item) item$row, integer(1))
+  existing <- vapply(sheet, function(item) {
+    id <- given[item$row]
+    # The digest is of everything recorded, the time as its instant.
+    text <- json_encode(list(event_id = id, occurred_at = occurred_at,
+                             subject_id = item$subject_id, recorded_by = by,
+                             notes = item$notes, detail = item$detail))
+    digest <- digest::digest(enc2utf8(text), algo = "sha256", serialize = FALSE)
+    answer <- self$record_event("husbandry", event_id = id, digest = digest,
+                                occurred_at = occurred_at, subject_id = item$subject_id,
+                                notes = item$notes, recorded_by = by, detail = item$detail)
+    answer$outcome == "existing"
+  }, logical(1))
+  # After the rows are sent: each waited for another sender of its id.
+  blank <- setdiff(which(!is.na(given)), rows)
+  emptied <- integer()
+  if (length(blank)) {
+    bound <- binder()
+    sql <- paste0("SELECT event_id::text AS event_id FROM ", private$t("event"),
+                  " WHERE event_id = ANY(", bound$text(array_literal(given[blank]), "::uuid[]"), ")")
+    emptied <- blank[given[blank] %in% private$fetch(sql, bound$values())$event_id]
+  }
+  if (length(emptied) || (any(existing) && !all(existing))) {
+    listed <- function(which_rows) paste(sort(which_rows), collapse = ", ")
+    what <- if (length(emptied)) {
+      paste0("row(s) ", listed(emptied), " have no value, but their ids are events")
+    } else {
+      paste0("row(s) ", listed(rows[existing]), " are recorded and row(s) ",
+             listed(rows[!existing]), " are not")
+    }
+    caras_stop("idConflict", "Another sheet is in the database under these event_ids: ", what,
+               ". Nothing was written. Send new readings under ids of their own.")
+  }
+  invisible(NULL)
 })
 
 # ---------------------------------------------------------------------------

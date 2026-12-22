@@ -14,7 +14,7 @@ Source = "https://github.com/dstolz/CarasLabDB-client/tree/main/python"
 
 [project.optional-dependencies]
 pandas = ["pandas>=1.5"]
-test = ["pytest>=7", "pandas>=1.5"]
+test = ["pytest>=7", "pandas>=1.5", "pyarrow>=14"]
 
 [build-system]
 requires = ["setuptools>=68"]

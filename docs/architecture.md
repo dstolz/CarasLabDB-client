@@ -108,7 +108,9 @@ env)` is that rule, pure, for any platform):
   the heartbeat and `recoverStale` stay.
 - The record format is `caraslabdb-bundle/2`. A record of a format the loaded
   client does not know is left where it is, counted as waiting, never
-  changed, failed or deleted.
+  changed, failed or deleted. A file that is no record of any format (cut
+  short, damaged) is not sent either, and needs a person: it is counted and
+  shown as unreadable.
 
 ## 5. Recording an event is one server function
 

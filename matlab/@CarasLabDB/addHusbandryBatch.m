@@ -30,11 +30,25 @@ function eventIds = addHusbandryBatch(obj, T, opts)
 %                    "weight"; e.g. "health_check", "water_restriction")
 %       Notes      - note for the rows that have none of their own
 %       RecordedBy - person_id (default: the current person)
+%       EventIds   - one uuid per row of T, in row order (below)
+%
+%   EventIds makes the sheet safe to send again when the answer to it was
+%   lost: the caller mints the ids and keeps them with the sheet. A row with
+%   a value needs its id; that of a skipped row may be missing and is not
+%   used. Each event is then written through lab.fn_record_event under its
+%   id and a digest of all that is recorded. The same sheet sent again (the
+%   same EventIds, values, OccurredAt, Measure, Notes and RecordedBy: give
+%   OccurredAt, whose default is another time at each call) writes nothing
+%   and returns the same ids. Another sheet under those ids -- a value
+%   changed, a row more or a row less -- is refused with nothing written
+%   (CarasLabDB:idConflict): correct a stored reading with SUPERSEDEEVENT,
+%   and send new readings under ids of their own. As in RECORDEVENT,
+%   OccurredAt must then carry a time zone (CarasLabDB:unzonedTime).
 %
 %   Returns the new event ids as a string column with one element per row of
 %   T, in row order; the element of a skipped row is missing.
 %
-%   See also CARASLABDB, ADDHUSBANDRYEVENT, GETSUBJECTCURRENT, SUPERSEDEEVENT.
+%   See also CARASLABDB, ADDHUSBANDRYEVENT, GETSUBJECTCURRENT, SUPERSEDEEVENT, RECORDEVENT.
 
     arguments
         obj (1,1) CarasLabDB
@@ -43,6 +57,7 @@ function eventIds = addHusbandryBatch(obj, T, opts)
         opts.Measure (1,1) string = "weight"
         opts.Notes (1,1) string = string(missing)
         opts.RecordedBy (1,1) string = string(missing)
+        opts.EventIds = []
     end
 
     % ---- validate: nothing is sent to the database before this passes ----
@@ -64,6 +79,32 @@ function eventIds = addHusbandryBatch(obj, T, opts)
 
     nRows = height(T);
     eventIds = repmat(string(missing), nRows, 1);
+    withIds = ~(isnumeric(opts.EventIds) && isempty(opts.EventIds));    % [] is "not given"
+    given = eventIds;
+    if withIds
+        if ~(isstring(opts.EventIds) || ischar(opts.EventIds) || iscellstr(opts.EventIds))
+            error("CarasLabDB:invalidValue", "EventIds must be uuids, as text.");
+        end
+        ids = reshape(string(opts.EventIds), [], 1);
+        if numel(ids) ~= nRows
+            error("CarasLabDB:invalidValue", ...
+                "EventIds has %d ids for the %d rows of T: give one per row, in row order. " + ...
+                "Nothing was written.", numel(ids), nRows);
+        end
+        for r = 1:nRows
+            given(r) = CarasLabDB.pCheckUuid(ids(r), "EventIds");
+        end
+        named = given(~ismissing(given));
+        if numel(unique(named)) < numel(named)
+            error("CarasLabDB:invalidValue", ...
+                "EventIds names an id more than once. Nothing was written.");
+        end
+        if isempty(opts.OccurredAt.TimeZone)
+            error("CarasLabDB:unzonedTime", ...
+                "OccurredAt has no time zone. Give the zone it was read in, e.g. " + ...
+                "datetime(..., ""TimeZone"", ""America/New_York"").");
+        end
+    end
     if nRows == 0
         return
     end
@@ -80,9 +121,12 @@ function eventIds = addHusbandryBatch(obj, T, opts)
         "have a weight_g that is not a positive number");
     local_refuse(~isnan(water) & ~(isfinite(water) & water >= 0), ...
         "have a water_ml that is not zero or a positive number");
+    if withIds
+        local_refuse(hasValue & ismissing(given), "have a value but no id in EventIds");
+    end
 
     rows = find(hasValue);
-    if isempty(rows)
+    if isempty(rows) && all(ismissing(given))
         return      % no row has a value: nothing to record
     end
 
@@ -112,11 +156,78 @@ function eventIds = addHusbandryBatch(obj, T, opts)
     end
 
     % ---- write: every event of the sheet, or none ----
+    if withIds
+        calls = strings(1, numel(rows));
+        for k = 1:numel(rows)
+            record = bases{k};
+            record.event_id = given(rows(k));
+            record.occurred_at.TimeZone = "UTC";    % the digest is of the instant, however it is told
+            record.detail = details{k};
+            text = CarasLabDB.pJson(record);
+            calls(k) = "SELECT " + obj.pT("fn_record_event") + "(" + ...
+                obj.sqlLiteral(CarasLabDB.jsonText(text)) + ", " + ...
+                obj.sqlLiteral(CarasLabDB.pTextSha256(text)) + ", false)::text AS answer;";
+        end
+        try
+            obj.pTransact(@() local_recordSheet(obj, calls, rows, given));
+        catch ME
+            throw(CarasLabDB.pRecordError(ME));
+        end
+        eventIds(rows) = given(rows);
+        return
+    end
     detailTable = obj.pT("husbandry_event");
     eventIds(rows) = obj.pTransact(@() obj.pInsertEventBatch(bases, detailTable, details));
 end
 
 % -------------------------------------------------------------------------
+function done = local_recordSheet(obj, calls, rows, given)
+%LOCAL_RECORDSHEET Send CALLS, the lab.fn_record_event of each of ROWS. Run only inside PTRANSACT.
+%   A sheet is stored whole or not at all, so when some of the ids GIVEN are
+%   events already and others are not (or the id of a row that has no value
+%   is one) it is not the sheet that was sent before: CarasLabDB:idConflict.
+    existing = false(numel(rows), 1);
+    for k = 1:numel(rows)
+        R = obj.pWrite(calls(k));
+        answer = jsondecode(char(CarasLabDB.pColText(R.answer(1))));
+        existing(k) = string(answer.outcome) == "existing";
+    end
+    % After the rows are sent: each waited for another sender of its id.
+    isBlank = ~ismissing(given);
+    isBlank(rows) = false;
+    blank = find(isBlank);
+    emptied = [];
+    if ~isempty(blank)
+        lits = strings(1, numel(blank));
+        for k = 1:numel(blank)
+            lits(k) = obj.sqlLiteral(given(blank(k)));
+        end
+        R = obj.pSelect("SELECT event_id::text AS event_id FROM " + obj.pT("event") + ...
+            " WHERE event_id = ANY(ARRAY[" + strjoin(lits, ", ") + "]::uuid[])");
+        if height(R) > 0
+            emptied = blank(ismember(given(blank), CarasLabDB.pColText(R.event_id)));
+        end
+    end
+    what = "";
+    if ~isempty(emptied)
+        what = "row(s) " + local_list(emptied) + " have no value, but their ids are events";
+    elseif any(existing) && ~all(existing)
+        what = "row(s) " + local_list(rows(existing)) + " are recorded and row(s) " + ...
+            local_list(rows(~existing)) + " are not";
+    end
+    if what ~= ""
+        error("CarasLabDB:idConflict", ...
+            "Another sheet is in the database under these EventIds: %s. Nothing was " + ...
+            "written. Send new readings under ids of their own.", what);
+    end
+    done = true;
+end
+
+function t = local_list(rows)
+%LOCAL_LIST Row numbers as text: "2, 3".
+    t = strjoin(string(reshape(rows, 1, [])), ", ");
+end
+
 function col = local_textColumn(T, name)
 %LOCAL_TEXTCOLUMN Variable NAME of T as a string column; missing where blank or absent.
     nRows = height(T);
@@ -139,7 +250,7 @@ function col = local_textColumn(T, name)
 end
 
 function col = local_numberColumn(T, name)
-%LOCAL_NUMBERCOLUMN Variable NAME of T as a double column; NaN where absent.
+%LOCAL_NUMBERCOLUMN Variable NAME of T as a numeric column of its own class; NaN where absent.
     nRows = height(T);
     col = NaN(nRows, 1);
     if ~ismember(name, string(T.Properties.VariableNames))
@@ -150,7 +261,7 @@ function col = local_numberColumn(T, name)
         error("CarasLabDB:invalidValue", ...
             "T.%s must be a single numeric column (NaN where there is no value).", name);
     end
-    col = double(v);
+    col = v;        % not double(v): a single(68.2) is 68.1999969482422 as a double
 end
 
 function local_refuse(bad, problem)

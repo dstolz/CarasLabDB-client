@@ -80,8 +80,9 @@ function out = recordEvent(obj, eventType, opts)
 %                needs SubjectId (or a SessionId, which gives it), and its
 %                id and digest make it as safe to send twice as any other.
 %   A jsonb value (parameters, environment, hardware_config, Attributes, an
-%   output's attributes) is a struct (sent through jsonencode; a NaN or Inf
-%   in it is refused, CarasLabDB:invalidJson, never stored as null) or
+%   output's attributes) is a struct (written as JSON with every number's
+%   digits; a NaN or Inf in it is refused, CarasLabDB:invalidJson, never
+%   stored as null) or
 %   CarasLabDB.jsonText(text) (sent as written). Every datetime must carry
 %   a time zone (CarasLabDB:unzonedTime): a record sent later, or from
 %   another computer, must not depend on the zone of the computer that
@@ -238,47 +239,42 @@ function out = recordEvent(obj, eventType, opts)
 
     % Everything is checked above; what is sent is one statement, the
     % server's lab.fn_record_event, which holds the rules about tables.
-    % The record is written here as JSON text: a number keeps every digit
-    % it has (jsonencode would round a double to 15 digits), an integer class
-    % is written from its own class, and CarasLabDB.jsonText values go in as
-    % written.
-    members = ["""event_id"":" + local_text(eventId), """event_type"":" + local_text(eventType), ...
-        """occurred_at"":" + local_text(local_time(opts.OccurredAt))];
+    % The record is written here as JSON text (PJSON: a number keeps every
+    % digit it has).
+    members = ["""event_id"":" + CarasLabDB.pJson(eventId), ...
+        """event_type"":" + CarasLabDB.pJson(eventType), ...
+        """occurred_at"":" + CarasLabDB.pJson(opts.OccurredAt)];
     if ~isnat(opts.RecordedAt)
-        members(end + 1) = """recorded_at"":" + local_text(local_time(opts.RecordedAt));
+        members(end + 1) = """recorded_at"":" + CarasLabDB.pJson(opts.RecordedAt);
     end
     for pair = {"subject_id", opts.SubjectId; "session_id", opts.SessionId}.'
         if obj.pIsProvided(pair{2})
-            members(end + 1) = """" + pair{1} + """:" + local_text(pair{2}); %#ok<AGROW>
+            members(end + 1) = """" + pair{1} + """:" + CarasLabDB.pJson(pair{2}); %#ok<AGROW>
         end
     end
     recordedBy = opts.RecordedBy;
     if ~obj.pIsProvided(recordedBy); recordedBy = obj.CurrentPersonId; end
     if obj.pIsProvided(recordedBy)
-        members(end + 1) = """recorded_by"":" + local_text(obj.pCheckUuid(recordedBy, "RecordedBy"));
+        members(end + 1) = """recorded_by"":" + CarasLabDB.pJson(obj.pCheckUuid(recordedBy, "RecordedBy"));
     end
     if obj.pIsProvided(opts.Notes)
-        members(end + 1) = """notes"":" + local_text(opts.Notes);
+        members(end + 1) = """notes"":" + CarasLabDB.pJson(opts.Notes);
     end
     if ~isempty(opts.Attributes)
         local_checkAttributes(opts.Attributes);
-        members(end + 1) = """attributes"":" + local_json(opts.Attributes);
+        members(end + 1) = """attributes"":" + CarasLabDB.pJson(opts.Attributes);
     end
-    dm = strings(1, 0);
-    for f = reshape(string(fieldnames(detail)), 1, [])
-        dm(end + 1) = local_text(f) + ":" + local_json(detail.(char(f))); %#ok<AGROW>
-    end
-    members(end + 1) = """detail"":{" + strjoin(dm, ",") + "}";
+    members(end + 1) = """detail"":" + CarasLabDB.pJson(detail);
     im = strings(1, 0);
     for k = 1:numel(inputs)
-        im(end + 1) = local_object(inputs{k}); %#ok<AGROW>
+        im(end + 1) = CarasLabDB.pJson(inputs{k}); %#ok<AGROW>
     end
     members(end + 1) = """inputs"":[" + strjoin(im, ",") + "]";
     om = strings(1, 0);
     for k = 1:numel(outputs)
         a = outputs{k};
         if replaces(k) ~= ""; a.replaces = replaces(k); end
-        om(end + 1) = local_object(a); %#ok<AGROW>
+        om(end + 1) = CarasLabDB.pJson(a); %#ok<AGROW>
     end
     members(end + 1) = """outputs"":[" + strjoin(om, ",") + "]";
     recordText = "{" + strjoin(members, ",") + "}";
@@ -288,7 +284,7 @@ function out = recordEvent(obj, eventType, opts)
     try
         R = obj.pTransact(@() obj.pWrite(sql));
     catch ME
-        throw(local_translate(ME));
+        throw(CarasLabDB.pRecordError(ME));
     end
     answer = jsondecode(char(CarasLabDB.pColText(R.answer(1))));
     nOut = numel(outputs);
@@ -362,116 +358,4 @@ function local_checkAttributes(attrs)
         error("CarasLabDB:invalidValue", ...
             "Attributes must be a struct or CarasLabDB.jsonText(...), not a %s.", class(attrs));
     end
-end
-
-function t = local_text(s)
-%LOCAL_TEXT A text as a JSON string.
-    t = string(jsonencode(char(string(s))));
-end
-
-function t = local_time(dt)
-%LOCAL_TIME A zoned datetime as text with its offset and microseconds.
-    dt.Format = "yyyy-MM-dd'T'HH:mm:ss.SSSSSSxxx";
-    t = string(dt);
-end
-
-function t = local_object(s)
-%LOCAL_OBJECT A scalar struct of column values as a JSON object.
-    m = strings(1, 0);
-    for f = reshape(string(fieldnames(s)), 1, [])
-        m(end + 1) = local_text(f) + ":" + local_json(s.(char(f))); %#ok<AGROW>
-    end
-    t = "{" + strjoin(m, ",") + "}";
-end
-
-function t = local_json(v)
-%LOCAL_JSON A MATLAB value as JSON text, every number with all its digits.
-%   Numbers are written as CarasLabDB.sqlLiteral writes them (the shortest
-%   decimal that reads back, an integer class from its own class); NaN and
-%   Inf are refused (CarasLabDB:invalidJson), never written as null.
-    if isa(v, "CarasLabDBJson")
-        t = v.Text;
-    elseif isstruct(v)
-        if isscalar(v)
-            m = strings(1, 0);
-            for f = reshape(string(fieldnames(v)), 1, [])
-                m(end + 1) = local_text(f) + ":" + local_json(v.(char(f))); %#ok<AGROW>
-            end
-            t = "{" + strjoin(m, ",") + "}";
-        else
-            items = strings(1, numel(v));
-            for k = 1:numel(v); items(k) = local_json(v(k)); end
-            t = local_list(items);
-        end
-    elseif iscell(v)
-        items = strings(1, numel(v));
-        for k = 1:numel(v); items(k) = local_json(v{k}); end
-        t = local_list(items);
-    elseif isdatetime(v) && isscalar(v)
-        if isempty(v.TimeZone)
-            error("CarasLabDB:unzonedTime", "A time in a JSON value must carry its time zone.");
-        end
-        t = local_text(local_time(v));
-    elseif islogical(v) && isscalar(v)
-        t = string(lower(string(v)));
-    elseif isnumeric(v) && isscalar(v)
-        if isfloat(v) && ~isfinite(v)
-            error("CarasLabDB:invalidJson", ...
-                "NaN and infinite numbers cannot be written as JSON (they would be " + ...
-                "stored as null). Leave the member out, or give it as text.");
-        end
-        t = CarasLabDB.sqlLiteral(v);
-    elseif isnumeric(v) && isvector(v) && ~isempty(v)
-        items = strings(1, numel(v));
-        for k = 1:numel(v); items(k) = local_json(v(k)); end
-        t = local_list(items);
-    elseif (ischar(v) && (isrow(v) || isempty(v))) || (isstring(v) && isscalar(v))
-        t = local_text(v);
-    elseif isstring(v) && isvector(v)
-        items = strings(1, numel(v));
-        for k = 1:numel(v); items(k) = local_text(v(k)); end
-        t = local_list(items);
-    else
-        t = string(jsonencode(v));
-        if t ~= string(jsonencode(v, ConvertInfAndNaN=false))
-            error("CarasLabDB:invalidJson", ...
-                "NaN and infinite numbers cannot be written as JSON (they would be " + ...
-                "stored as null). Leave the member out, or give it as text.");
-        end
-    end
-end
-
-function t = local_list(items)
-%LOCAL_LIST JSON texts ITEMS as a JSON array.
-    t = "[" + strjoin(reshape(string(items), 1, []), ",") + "]";
-end
-
-function ME = local_translate(ME)
-%LOCAL_TRANSLATE The server's own refusals of a record, as this class names them.
-%   fn_record_event raises SQLSTATE CLB01 (the id is another record's),
-%   CLB02 (the record is not valid) and CLB04 (a file registered only by
-%   withdrawn rows). The database's reason stays in the message; any other
-%   error reaches the caller as it is.
-    code = "";
-    msg = string(ME.message);
-    tok = regexp(char(string(ME.identifier)), ':(CLB0[0-9])$', 'tokens', 'once');
-    if isempty(tok)
-        tok = regexp(char(msg), '(?<![0-9A-Za-z])(CLB0[0-9])(?![0-9A-Za-z])', 'tokens', 'once');
-    end
-    if ~isempty(tok)
-        code = string(tok{1});
-    elseif contains(msg, "the record cannot be stored: ")
-        code = "CLB02";    % the driver may not carry the SQLSTATE: the messages begin as the function documents
-    elseif ~isempty(regexp(char(msg), 'event [0-9a-f-]{36} is in the database already as a different record', 'once'))
-        code = "CLB01";
-    elseif ~isempty(regexp(char(msg), 'outputs\[\d+\]: no active row describes the file ', 'once'))
-        code = "CLB04";
-    end
-    switch code
-        case "CLB01"; id = "CarasLabDB:idConflict";
-        case "CLB02"; id = "CarasLabDB:invalidValue";
-        case "CLB04"; id = "CarasLabDB:fileWithdrawn";
-        otherwise; return
-    end
-    ME = MException(id, "%s", string(ME.message));
 end

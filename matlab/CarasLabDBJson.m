@@ -3,9 +3,8 @@ classdef CarasLabDBJson
 %
 %   j = CarasLabDB.jsonText('{"Th": [9, 3], "fs": 30000.0}')
 %
-%   CarasLabDB.sqlLiteral sends a struct to a jsonb column through
-%   jsonencode, which turns every number into a MATLAB double first. A
-%   CarasLabDBJson value holds the JSON text itself and is sent unchanged,
+%   CarasLabDB.sqlLiteral encodes a struct for a jsonb column, whose numbers
+%   are MATLAB doubles (30000.0 is written 30000). A CarasLabDBJson value holds the JSON text itself and is sent unchanged,
 %   so a document read from a file (a pipeline's options record, say) is
 %   stored with the digits it was written with. The text is checked to
 %   parse as JSON (jsondecode) when the value is made; nothing is

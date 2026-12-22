@@ -42,8 +42,8 @@ function eventId = addHusbandryEvent(obj, opts)
         opts.CarryInputs (1,1) logical = true
         % --- husbandry detail ---
         opts.Measure (1,1) string
-        opts.WeightG (1,1) double = NaN
-        opts.WaterMl (1,1) double = NaN
+        opts.WeightG (1,1) {mustBeNumeric, mustBeReal} = NaN
+        opts.WaterMl (1,1) {mustBeNumeric, mustBeReal} = NaN
         opts.HealthStatus (1,1) string = string(missing)
     end
 

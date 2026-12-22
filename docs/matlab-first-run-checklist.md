@@ -52,7 +52,8 @@ item maps to one test:
 - Variables: set, update, unset, history, units mismatch, definitions, name
   canonicalisation (`VariableTests`).
 - Retraction, including the required reason (`VariableTests`).
-- `addHusbandryBatch`: all-or-none, validation before writing.
+- `addHusbandryBatch`: all-or-none, validation before writing, and with
+  `EventIds=` the same sheet sent twice stored once.
 - Corrections: files move with the event, inputs and tags are carried,
   variables are carried once, a failure leaves nothing behind (`TagTests`,
   `VariableTests/correctionCarriesVariablesOnce`).

@@ -159,6 +159,45 @@ def _of_its_class(value: Any, held: float) -> float:
     return held
 
 
+def cells(column: Any) -> list:
+    """The elements of a pandas column (or a numpy array), each as the column holds it.
+
+    Iterating a Series, its tolist() and DataFrame.to_dict() give a float32
+    as the Python float that spells out its binary value (71.9 as
+    71.9000015258789); taken one by one from the column's array an element
+    is still of its own class, which plain() writes as the number it was
+    given as. An Arrow column has Python values only, so a number narrower
+    than a double is put back into its class.
+    """
+    array = getattr(column, "array", column)
+    out = [array[i] for i in range(len(array))]
+    dtype = getattr(array, "dtype", None)
+    if getattr(dtype, "kind", "") == "f" and getattr(dtype, "itemsize", 8) < 8:
+        narrow = getattr(getattr(dtype, "numpy_dtype", None), "type", None)
+        if narrow is not None:
+            out = [narrow(v) if isinstance(v, float) else v for v in out]
+    return out
+
+
+def is_frame(value: Any) -> bool:
+    """Whether VALUE is a pandas DataFrame (pandas is not imported)."""
+    return hasattr(value, "to_dict") and hasattr(value, "columns")
+
+
+def frame_records(frame: Any, used: Sequence[str]) -> list[dict]:
+    """The rows of a DataFrame as dicts, each value as its column holds it (cells).
+
+    USED are the column names the caller reads: one of them that the frame
+    has twice is refused, since a dict would keep only the last.
+    """
+    names = list(frame.columns)
+    twice = [k for k in used if names.count(k) > 1]
+    if twice:
+        raise invalid(f"The DataFrame has more than one column named {', '.join(twice)}.")
+    columns = [cells(frame.iloc[:, i]) for i in range(len(names))]
+    return [dict(zip(names, (column[i] for column in columns))) for i in range(len(frame))]
+
+
 # ---------------------------------------------------------------------------
 # JSON
 # ---------------------------------------------------------------------------
@@ -231,7 +270,7 @@ def json_encode(value: Any) -> str:
             # the double that spells out its binary value; each element goes
             # through plain(), which refuses what has no zone and takes a
             # narrower float as the number of its own class.
-            return "[" + ", ".join(json_encode(v) for v in value) + "]"
+            return "[" + ", ".join(json_encode(v) for v in cells(value)) + "]"
         return json_encode(tolist())
     raise CarasLabDBError(
         "invalidJson", f"A {type(value).__name__} cannot be written as JSON.")

@@ -31,7 +31,7 @@ function valueId = setVariable(obj, kind, entityId, name, value, opts)
 %   and, with History=true, every earlier one.
 %
 %   A number is sent as the shortest decimal that reads back as the same
-%   double (71.9 is stored as 71.9), and stored as numeric, not floating
+%   number of its own class (71.9 is stored as 71.9, a single(71.9) too), and stored as numeric, not floating
 %   point.
 %
 %   Name=Value:

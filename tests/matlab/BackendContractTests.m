@@ -18,7 +18,10 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
     %       held for a subject the database does not have; a dataset's
     %       recording, which makes its session; a deletion (no successor)
     %       sent again, recorded once; a files record and a copy whose
-    %       items carry no ids, sent and sent again;
+    %       items carry no ids, sent and sent again; a behavior session
+    %       whose file is a recording's, and sessions with empty files,
+    %       each an event of its own; an input that comes late, of an
+    %       event corrected since or under an id the database never has;
     %     - what a backend refuses: a Detail field that is not a column, an
     %       id sent again with another digest, a disposition the policy does
     %       not allow, two outputs that are one file;
@@ -175,6 +178,28 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
             b = labclient.Bundles.seal(labclient.Bundles.event(Tool="contract", EventId=labclient.Bundles.newId(), EventType="analysis", ...
                 OccurredAt=labclient.Bundles.now(), Detail=struct("pipeline_name", "contract", "status", "succeeded"), ...
                 Outputs=it));
+        end
+
+        function b = eventOf(tc, type, detail, outputs, inputs)
+            %eventOf  A sealed event record of TYPE about this test's subject, with DETAIL, OUTPUTS and INPUTS.
+            b = labclient.Bundles.seal(labclient.Bundles.event(Tool="contract", EventId=labclient.Bundles.newId(), ...
+                EventType=type, OccurredAt=labclient.Bundles.now(), Detail=detail, Outputs=outputs, Inputs=inputs, ...
+                SubjectId=tc.Subject));
+        end
+
+        function it = item(tc, name, f, id)
+            %item  File F, NAME of this test, as a raw item with artifact id ID.
+            it = labclient.Bundles.item(f, Role="raw", Kind="session", ArtifactId=id, ...
+                Sha256=labclient.fileSha256(f), Root=tc.Root, Rel=tc.rel(name));
+        end
+
+        function n = trialsOf(tc, eventId)
+            %trialsOf  trials_completed of behavior event EVENTID as it is stored.
+            if isa(tc.Be, "labclient.FakeBackend")
+                n = tc.Be.Events(string({tc.Be.Events.event_id}) == string(eventId)).detail.trials_completed;
+            else
+                n = BackendContractTests.number(tc.Fx.Db.getEventDetail(EventId=eventId).trials_completed(1));
+            end
         end
 
         function retract(tc, eventId)
@@ -436,6 +461,97 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
             tc.verifyEqual(height(A), 1, "its file is registered");
             tc.verifyEqual(string(A.produced_by_event_id(1)), string(ev.bundle_id), "as a file of the first event");
             tc.verifyEqual(tc.presentAt("rig/s.mat"), a0);
+        end
+
+        function aBehaviorRecordOfARecordingsFileIsAnEventOfItsOwn(tc, Kind)
+            % the database takes both events, and keeps one row for the one file
+            % (a recording is a dataset's: the database refuses one without a session)
+            tc.start(Kind);
+            labclient.Sync.registerTool("contract", struct( ...
+                "readSession", @(folder, name) struct("session_id", "", "subject_id", "", "recording_event_id", ""), ...
+                "copyOfSession", @(folder, name, sessionId, kind, eventId) [], ...
+                "assignSubject", @(folder, name, subjectId) []));
+            name = "both-" + tc.Key;
+            f = tc.file(name + "/both.mat", 1);
+            none = labclient.Bundles.noItems();
+            a0 = labclient.Bundles.newId();
+            ds = struct("name", name, "folder", string(fileparts(f)), "session_id", labclient.Bundles.newId(), ...
+                "subject_folder_id", tc.Subject, "recording_start", "");
+            it = labclient.Bundles.item(f, Role="raw", Kind="raw", ArtifactId=a0, Sha256=labclient.fileSha256(f), ...
+                Root=tc.Root, Rel=tc.rel(name + "/both.mat"));
+            r = labclient.Bundles.seal(labclient.Bundles.event(Tool="contract", EventId=labclient.Bundles.newId(), ...
+                EventType="recording", OccurredAt=labclient.Bundles.now(), ...
+                Detail=struct("acquisition_system_code", "intan_rhx", "duration_s", 12.5), Dataset=ds, Outputs=it));
+            tc.send(r);
+            tc.assertEqual(labclient.Outbox.stateOf(r.bundle_id), "done", tc.said(r.bundle_id));
+            b = tc.eventOf("behavior", struct("task", "detect", "trials_completed", 37), ...
+                tc.item(name + "/both.mat", f, labclient.Bundles.newId()), none);
+            tc.send(b);
+            tc.assertEqual(labclient.Outbox.stateOf(b.bundle_id), "done", tc.said(b.bundle_id));
+            E = tc.Be.eventRows(struct("EventId", b.bundle_id));
+            tc.assertEqual(height(E), 1, "an event of its own: " + tc.said(b.bundle_id));
+            tc.verifyEqual(string(E.event_type(1)), "behavior");
+            tc.verifyEqual(tc.trialsOf(b.bundle_id), 37, "with its detail");
+            tc.verifyEqual(tc.presentAt(name + "/both.mat"), a0, "the file's one row");
+        end
+
+        function sessionsWithEmptyFilesAreEventsOfTheirOwn(tc, Kind)
+            % every file with no bytes in it has the same checksum: that makes nothing a copy
+            tc.start(Kind);
+            ids = strings(1, 2);
+            for k = 1:2
+                f = tc.file("empty" + k + ".mat", k);
+                fid = fopen(f, "w"); fclose(fid);   % no bytes
+                b = tc.eventOf("behavior", struct("task", "detect", "trials_completed", k), ...
+                    tc.item("empty" + k + ".mat", f, labclient.Bundles.newId()), labclient.Bundles.noItems());
+                tc.send(b);
+                tc.verifyEqual(labclient.Outbox.stateOf(b.bundle_id), "done", tc.said(b.bundle_id));
+                ids(k) = b.bundle_id;
+            end
+            for k = 1:2
+                tc.verifyEqual(height(tc.Be.eventRows(struct("EventId", ids(k)))), 1, tc.said(ids(k)));
+                tc.verifyEqual(tc.trialsOf(ids(k)), k);
+            end
+        end
+
+        function aLateInputOfACorrectedEventGoesToItsVersionInForce(tc, Kind)
+            % the input's file comes in after the event was corrected: the edge is the correction's
+            tc.start(Kind);
+            src = tc.file("late/in.mat", 1);
+            inId = labclient.Bundles.newId();
+            in = tc.item("late/in.mat", src, inId);
+            f = tc.file("late/ev.mat", 2);
+            ev = tc.eventOf("behavior", struct("task", "detect", "trials_completed", 12), ...
+                tc.item("late/ev.mat", f, labclient.Bundles.newId()), in);
+            tc.send(ev);
+            tc.assertEqual(labclient.Outbox.stateOf(ev.bundle_id), "done", tc.said(ev.bundle_id));
+            E = labclient.Outbox.list(State="pending");
+            edges = E.id(E.type == "edges");
+            tc.assertNumElements(edges, 1, "the input's edge waits for its file");
+            cur = tc.supersede(ev.bundle_id);
+            tc.send(tc.eventOf("behavior", struct("task", "detect", "trials_completed", 3), in, labclient.Bundles.noItems()));
+            tc.assertEqual(labclient.Outbox.stateOf(edges), "done", tc.said(edges));
+            tc.verifySubstring(labclient.Outbox.note(edges, "done").reason, cur);
+            L = tc.Be.lineage(tc.presentAt("late/ev.mat"), "up");
+            tc.verifyTrue(any(string(L.artifact_id) == inId), "an input of the version in force");
+        end
+
+        function aLateInputIsFoundByItsPlaceAndBytes(tc, Kind)
+            % an input named by an id minted for bytes the database has already, under the id they
+            % were first registered with
+            tc.start(Kind);
+            [p, a0, f0] = tc.behavior("known/in.mat", 1);
+            tc.send(p);
+            tc.assertEqual(labclient.Outbox.stateOf(p.bundle_id), "done", tc.said(p.bundle_id));
+            f = tc.file("known/ev.mat", 2);
+            a = labclient.Bundles.newId();
+            ev = tc.eventOf("behavior", struct("task", "detect", "trials_completed", 12), tc.item("known/ev.mat", f, a), ...
+                tc.item("known/in.mat", f0, labclient.Bundles.newId()));
+            tc.send(ev);
+            tc.assertEqual(labclient.Outbox.stateOf(ev.bundle_id), "done", tc.said(ev.bundle_id));
+            tc.verifyEmpty(labclient.Outbox.list(State="pending"), "nothing waits for an id that never comes");
+            L = tc.Be.lineage(a, "up");
+            tc.verifyTrue(any(string(L.artifact_id) == string(a0)), "the edge names the file's row");
         end
 
         function aCopyOfTheFilesOfARetractedEventIsHeld(tc, Kind)

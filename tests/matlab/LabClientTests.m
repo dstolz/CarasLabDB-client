@@ -35,7 +35,11 @@ classdef LabClientTests < matlab.unittest.TestCase
 %   recorded once; a hash of a replaced capture never taken; a path's case
 %   kept for what is not on disk; a record the database would refuse
 %   (labclient.Bundles.problems) kept held with its reason, and the fake
-%   refusing what the database refuses; the interface's version
+%   refusing what the database refuses; a write cut short by a full disk
+%   leaving the record that was there, and a damaged file shown as needing a
+%   person; records waiting for their files holding up none that are new,
+%   tried again in turn and held after WaitLimit; records sent never read
+%   again; no window opened by the timer; the interface's version
 %   (labclient.Api); labclient.SubjectCache.
 %
 %   See also LABSCRATCHDB, CLIENTAPITESTS.
@@ -161,6 +165,31 @@ classdef LabClientTests < matlab.unittest.TestCase
             b = labclient.Bundles.seal(b);
         end
 
+        function b = recording(tc, f, name, subject)
+            %recording  A sealed recording record of dataset NAME of SUBJECT, with file F as its raw file.
+            %   A recording is a dataset's: the database refuses one without a
+            %   session. The dataset's tool must be registered (registerTool).
+            it = labclient.Bundles.item(f, Role="raw", Kind="raw", ArtifactId=labclient.Bundles.newId(), ...
+                Sha256=labclient.fileSha256(f), Root="nas", Rel=string(strrep(extractAfter(f, strlength(tc.Top) + 1), "\", "/")));
+            b = labclient.Bundles.seal(labclient.Bundles.event(Tool=LabClientTests.DatasetTool, EventId=labclient.Bundles.newId(), ...
+                EventType="recording", OccurredAt=labclient.Bundles.now(), ...
+                Detail=struct("modality", "ephys", "n_channels", 64), Dataset=tc.datasetBlock(name, subject), Outputs=it));
+        end
+
+        function b = lateInput(tc, ev, rel)
+            %lateInput  An edges record: event record EV read the file REL, by an id nothing in the database has.
+            b = labclient.Bundles.edges(Tool=LabClientTests.Tool, EventId=ev.bundle_id, Inputs=labclient.Bundles.item( ...
+                fullfile(tc.Top, rel), Role="raw", ArtifactId=labclient.Bundles.newId()));
+        end
+
+        function editNote(tc, id, name, value) %#ok<INUSL>
+            %editNote  Set member NAME of the note of pending record ID to VALUE (text): what time alone would do.
+            f = fullfile(labclient.Outbox.root(LabClientTests.Tool), "pending", id + ".note.json");
+            n = jsondecode(fileread(f));
+            n.(name) = char(value);
+            fid = fopen(f, "w"); fwrite(fid, jsonencode(n)); fclose(fid);
+        end
+
         function [fb, id] = savedAgain(tc, ev, rel, bytes, replaces, at)
             %savedAgain  A sealed files record: new BYTES at REL, a file of event record EV in place of REPLACES, captured at AT.
             f = tc.file(rel, bytes);
@@ -220,6 +249,21 @@ classdef LabClientTests < matlab.unittest.TestCase
             ses = struct("session_id", "", "subject_id", string(subj), "recording_event_id", "");
             if isKey(S, key); ses = S(key); ses.subject_id = string(subj); end
             S(key) = ses;
+        end
+
+        function n = shortWrite(fid, bytes, only)
+            %shortWrite  As fwrite on a full disk: a text that holds ONLY is written without its last 5 bytes, and the count says so.
+            if contains(char(bytes), only); bytes = bytes(1:end - 5); end
+            n = fwrite(fid, bytes, "uint8");
+        end
+
+        function txt = countedRead(C, file)
+            %countedRead  fileread, counting the files read of the "done" folders ("done") and all others ("other").
+            [~, state] = fileparts(string(fileparts(file)));
+            name = "other";
+            if state == "done"; name = "done"; end
+            LabClientTests.count(C, name);
+            txt = fileread(file);
         end
 
         function count(C, name)
@@ -755,6 +799,138 @@ classdef LabClientTests < matlab.unittest.TestCase
             tc.verifyError(@() labclient.Outbox.put(other), "labclient:Outbox:Discarded");
         end
 
+        function aWriteThatComesUpShortLeavesTheRecordThatWasThere(tc)
+            % fwrite and fclose raise nothing on a full disk: the short file must never take the
+            % place of the whole one, nor be called a record that was kept
+            b1 = tc.record(tc.file("full.mat", 1:9), Subject="SUBJ-1", Notes="version 1");
+            id = b1.bundle_id;
+            full = labclient.DB.useFiles(Write=@(fid, bytes) LabClientTests.shortWrite(fid, bytes, '"captured_at"'));
+            tc.verifyError(@() labclient.Outbox.put(b1), "labclient:writeJsonFile:CannotWrite");
+            tc.verifyEqual(labclient.Outbox.stateOf(id), "", "not said to be kept, and nothing cut short is left");
+            folder = fullfile(labclient.Outbox.root(LabClientTests.Tool), "pending");
+            tc.verifyEmpty(dir(fullfile(folder, "*.partial")));
+            clear full
+            tc.assertEqual(labclient.Outbox.put(b1), "added");
+            labclient.Outbox.move(id, "held", Reason="a subject", Flags=labclient.Sync.NeedsSubject);
+            f = labclient.Outbox.file(id, "held", LabClientTests.Tool);
+            before = string(fileread(f));
+
+            b2 = b1; b2.record.event.notes = "version 2"; b2.captured_at = labclient.Bundles.now();
+            b2 = labclient.Bundles.seal(b2);
+            cases = { ...
+                @(fid, bytes) LabClientTests.shortWrite(fid, bytes, '"captured_at"'), "the bundle"; ...
+                @(fid, bytes) LabClientTests.shortWrite(fid, bytes, '"claimed_at"'), "the claim's heartbeat"; ...
+                @(fid, bytes) fwrite(fid, bytes(1:end - 5), "uint8") + 5, "a write that says it was whole"};
+            for k = 1:size(cases, 1)
+                full = labclient.DB.useFiles(Write=cases{k, 1});
+                tc.verifyError(@() labclient.Outbox.put(b2), "labclient:writeJsonFile:CannotWrite", cases{k, 2});
+                clear full
+                tc.assertEqual(labclient.Outbox.stateOf(id), "held", "where it was: " + cases{k, 2});
+                tc.verifyEqual(string(fileread(f)), before, "as it was: " + cases{k, 2});
+                n = labclient.Outbox.note(id, "held");
+                tc.verifyEqual(n.reason, "a subject", cases{k, 2});
+                tc.verifyEqual(n.flags, labclient.Sync.NeedsSubject, cases{k, 2});
+            end
+            full = labclient.DB.useFiles(Write=cases{1, 1});
+            b1.record.event.notes = "a hash added";
+            tc.verifyError(@() labclient.Outbox.update(b1), "labclient:writeJsonFile:CannotWrite");
+            clear full
+            tc.verifyEqual(string(fileread(f)), before);
+            tc.verifyEqual(labclient.Outbox.put(b2), "replaced", "with room again");
+
+            % sent, and the note that says so cannot be written: the claim stays, and it is written once
+            full = labclient.DB.useFiles(Write=@(fid, bytes) LabClientTests.shortWrite(fid, bytes, '"waiting_since"'));
+            r = labclient.Sync.flush(Budget=10);
+            clear full
+            tc.verifySubstring(r.message, "Sending stopped");
+            tc.verifyEqual(labclient.Outbox.stateOf(id), "claimed");
+            pause(1.2);
+            tc.verifyEqual(labclient.Outbox.recoverStale(MaxAge=1), 1);
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(labclient.Outbox.stateOf(id), "done");
+            tc.verifyEqual(numel(tc.Fake.Events), 1);
+        end
+
+        function aDamagedFileInTheOutboxNeedsAPerson(tc)
+            % a file cut short is no record of any format: nothing will ever read it, so it is not "to send"
+            good = tc.record(tc.file("dmg.mat", 1:9), Subject="SUBJ-1");
+            labclient.Outbox.put(good);
+            whole = labclient.Outbox.file(good.bundle_id, "pending", LabClientTests.Tool);
+            txt = fileread(whole);
+            folder = fileparts(whole);
+            cut = fullfile(folder, labclient.Bundles.newId() + ".json");
+            fid = fopen(cut, "w"); fwrite(fid, txt(1:floor(end / 2))); fclose(fid);
+            empty = fullfile(folder, "not an id.json");
+            fid = fopen(empty, "w"); fclose(fid);
+            c = labclient.Outbox.counts();
+            tc.verifyEqual([c.pending, c.unreadable], [1, 2]);
+            tc.verifyEqual(labclient.Outbox.list().id, good.bundle_id, "list has records only");
+            T = labclient.Outbox.unreadable();
+            [~, names] = fileparts(T.file);
+            [~, stem] = fileparts(string(cut));
+            tc.verifyEqual(sort(names), sort([stem; "not an id"]));
+            tc.verifyEqual(T.state, ["pending"; "pending"]);
+            tc.verifySubstring(T.note(1), T.file(1), "the note names the file");
+            files = reshape(T.file, 1, []);
+            [t, need] = labclient.Lamp.outboxText();
+            tc.verifyTrue(need);
+            tc.verifySubstring(t, "2 need you");
+
+            p = labclient.Panel.open(Visible=false);
+            tc.addTeardown(@() p.close());
+            p.refreshOutbox();
+            tc.verifyEqual(size(p.Ctl.Outbox.Data, 1), 3, "each is a row, with the record");
+            tc.verifyTrue(all(ismember(files, p.OutboxIds)));
+            tc.verifySubstring(string(p.Ctl.OutboxPanel.Title), "2 unreadable");
+            p.hold(files);        % no record: nothing to hold, retry or release
+            p.release(files);
+            tc.verifyTrue(isfile(cut) && isfile(empty));
+            tc.verifySubstring(p.details(cut), extractBefore(string(txt), 40));
+            r = labclient.Sync.flush(Budget=10);
+            tc.verifyEqual([r.sent, r.pending, r.unreadable], [1, 0, 2]);
+            tc.verifyTrue(isfile(cut), "never changed, moved or deleted by the sender");
+
+            p.discard(files, Confirm=false);
+            c = labclient.Outbox.counts();
+            tc.verifyEqual([c.unreadable, c.discarded], [0, 2]);
+            there = fullfile(fileparts(folder), "discarded", stem + ".json");
+            tc.verifyEqual(string(fileread(there)), string(txt(1:floor(end / 2))), "kept as it was");
+            tc.verifyError(@() labclient.Outbox.setAside(labclient.Outbox.file(good.bundle_id, "done", LabClientTests.Tool)), ...
+                "labclient:Outbox:State", "a record is no damaged file");
+        end
+
+        function aRecordSentIsNotReadAgain(tc)
+            % every record ever sent stays in "done": a pass of the timer, and the Database window at
+            % every change, must not read them
+            b = tc.record(tc.file("sent.mat", 1:9), Subject="SUBJ-1");
+            labclient.Outbox.put(b);
+            labclient.Sync.flush(Budget=10);
+            f = labclient.Outbox.file(b.bundle_id, "done", LabClientTests.Tool);
+            tc.assertTrue(isfile(f));
+            for k = 1:300
+                copyfile(f, fullfile(fileparts(f), labclient.Bundles.newId() + ".json"));
+            end
+            next = tc.record(tc.file("next.mat", 1:10), Subject="SUBJ-1");
+            next.after = b.bundle_id;   % after one sent long ago
+            labclient.Outbox.put(next);
+            C = containers.Map('KeyType', 'char', 'ValueType', 'any');
+            counting = labclient.DB.useFiles(Read=@(file) LabClientTests.countedRead(C, file));
+            tc.Fake.Reachable = false;
+            labclient.Sync.tick();
+            tc.verifyEqual(labclient.Outbox.stateOf(next.bundle_id), "pending");
+            p = labclient.Panel.open(Visible=false);
+            tc.addTeardown(@() p.close());
+            p.refreshOutbox();
+            tc.verifySubstring(string(p.Ctl.OutboxPanel.Title), "(301 sent)");
+            tc.Fake.Reachable = true;
+            labclient.DB.connect(Force=true);
+            labclient.Sync.tick();
+            clear counting
+            tc.verifyEqual(labclient.Outbox.stateOf(next.bundle_id), "done");
+            tc.verifyTrue(isKey(C, 'other'), "the reads are counted");
+            tc.verifyFalse(isKey(C, 'done'), "none of a record sent");
+        end
+
         function hasherInMatlabAndChangedFiles(tc)
             f = tc.file("small.bin", uint8(1:200));
             it = labclient.Bundles.item(f, ArtifactId=labclient.Bundles.newId());
@@ -1157,6 +1333,61 @@ classdef LabClientTests < matlab.unittest.TestCase
             tc.verifyEqual(tc.called("assignSubject"), 0, "no dataset: no session file to note it in");
         end
 
+        function theSubjectWindowChoosesNothingByItself(tc)
+            % OK (Enter) in a window just opened neither creates a subject nor assigns one
+            a = tc.record(tc.file("rig/n1.mat", 1:64), Subject="SUBJ-10");
+            b = tc.record(tc.file("rig/n2.mat", 1:65), Subject="SUBJ-20");
+            labclient.Outbox.put(a);
+            labclient.Outbox.put(b);
+            labclient.Sync.flush(Budget=10);
+            first = labclient.SubjectAssignDialog.open(FolderId="SUBJ-10", Visible=false);
+            tc.addTeardown(@() first.cancel());
+            tc.verifyFalse(first.Ctl.Create.Value);
+            tc.verifyTrue(first.Ctl.Existing.Value, "assigning to a subject there is comes first");
+            first.ok();
+            tc.verifyEqual(first.Result, "");
+            tc.verifySubstring(string(first.Ctl.Message.Text), "Choose the subject");
+            first.choose("create");
+            first.ok();
+            tc.verifyEqual(first.Result, "");
+            tc.verifySubstring(string(first.Ctl.Message.Text), "project", "no project is chosen for a new subject");
+            tc.verifyEqual(height(tc.Fake.Subjects), 2, "nothing was created");
+            tc.verifyEqual(labclient.Outbox.stateOf(a.bundle_id), "held");
+
+            % every subject records wait for can be reached
+            second = first.next();
+            tc.addTeardown(@() second.cancel());
+            tc.verifyEqual(second.FolderId, "SUBJ-20");
+            tc.verifyEqual(labclient.Outbox.stateOf(a.bundle_id), "held", "left as it was");
+            again = second.next();
+            tc.addTeardown(@() again.cancel());
+            tc.verifyEqual(again.FolderId, "SUBJ-10", "round to the first");
+            again.choose("create");
+            again.Ctl.Project.Value = 'P1';
+            again.ok();
+            tc.verifyEqual(again.Result, "SUBJ-10");
+            tc.verifyTrue(any(tc.Fake.Subjects.subject_id == "SUBJ-10"), "created once a person chose it");
+        end
+
+        function theTimerOpensNoWindow(tc)
+            % a record held for its subject shows on the lamp; no window is put over the program's
+            tc.Restore(4) = [];                       % this test's own useManual ends, so the window can be given
+            f = uifigure("Visible", "off");
+            tc.addTeardown(@() delete(f));
+            tc.addTeardown(@() labclient.Sync.stop());
+            labclient.Sync.start(Parent=f);
+            labclient.Sync.stop();                    % the passes below are the test's own
+            tc.addTeardown(@() delete(findall(groot, "Tag", "SubjectAssignDialog")));
+            b = tc.record(tc.file("rig/w9.mat", 1:64), Subject="SUBJ-9");
+            labclient.Outbox.put(b);
+            labclient.Sync.tick();
+            labclient.Sync.tick();
+            tc.verifyEqual(labclient.Outbox.stateOf(b.bundle_id), "held");
+            tc.verifyEmpty(findall(groot, "Tag", "SubjectAssignDialog"));
+            tc.verifySubstring(labclient.Lamp.outboxText(), "1 need you");
+            tc.verifyEqual(labclient.Sync.subjectHolds().folder_id, "SUBJ-9", "the Database window offers it");
+        end
+
         function aNonAnalysisRecordWithNoSubjectIsHeld(tc)
             b = labclient.Bundles.event(Tool=LabClientTests.Tool, EventId=labclient.Bundles.newId(), EventType="husbandry", ...
                 OccurredAt=labclient.Bundles.now(), Detail=struct("measure", "weight", "weight_g", 20));
@@ -1204,8 +1435,9 @@ classdef LabClientTests < matlab.unittest.TestCase
             f = tc.file("rig/hw.dat", 1:30);
             it = labclient.Bundles.item(f, Role="raw", Kind="raw", ArtifactId=labclient.Bundles.newId(), ...
                 Sha256=labclient.fileSha256(f), Root="nas", Rel="rig/hw.dat");
-            b = labclient.Bundles.seal(labclient.Bundles.event(Tool=LabClientTests.Tool, EventId=labclient.Bundles.newId(), EventType="recording", ...
-                OccurredAt=labclient.Bundles.now(), SubjectId="SUBJ-1", Outputs=it, ...
+            tc.registerTool(LabClientTests.DatasetTool);   % a recording is a dataset's: it has a session
+            b = labclient.Bundles.seal(labclient.Bundles.event(Tool=LabClientTests.DatasetTool, EventId=labclient.Bundles.newId(), EventType="recording", ...
+                OccurredAt=labclient.Bundles.now(), Dataset=tc.datasetBlock("hw", "SUBJ-1"), Outputs=it, ...
                 Detail=struct("acquisition_system_code", "intan_rhx", "hardware_config", hw)));
             tc.verifyFalse(isfield(b.record.event.detail, "hardware_config"));
             tc.assertTrue(isfield(b.record.event.detail, "hardware_config_json"), "kept as its JSON text");
@@ -1801,6 +2033,60 @@ classdef LabClientTests < matlab.unittest.TestCase
             tc.verifyEqual(height(tc.Fake.Artifacts), 1);
         end
 
+        function aBehaviorRecordOfARecordingsFileIsAnEventOfItsOwn(tc)
+            % one file that a recording and a behavior session both name: the behavior record is no
+            % copy of the recording, and its detail reaches the database
+            tc.registerTool(LabClientTests.DatasetTool);
+            f = tc.file("rig/both.mat", 1:88);
+            r = tc.recording(f, "both", "SUBJ-1");
+            b = tc.record(f, Subject="SUBJ-1", Notes="worked well");
+            labclient.Outbox.put(r);
+            labclient.Outbox.put(b);
+            labclient.Sync.flush(Budget=10);
+            st = labclient.Outbox.stateOf(b.bundle_id);
+            tc.assertEqual(st, "done", labclient.Outbox.note(b.bundle_id, st).reason);
+            tc.verifyFalse(contains(labclient.Outbox.note(b.bundle_id, "done").reason, "a copy of"));
+            tc.assertEqual(string({tc.Fake.Events.event_type}), ["recording", "behavior"]);
+            e = tc.Fake.Events(2);
+            tc.verifyEqual([e.event_id, e.notes], [b.bundle_id, "worked well"]);
+            tc.verifyEqual(e.detail.trials_completed, 12);
+            tc.verifyEqual(height(tc.Fake.Artifacts), 1, "one row for the one file");
+
+            % at another place: its own event too, with a file of its own
+            c = tc.record(tc.file("rig/both_behavior.mat", 1:88), Subject="SUBJ-1");
+            labclient.Outbox.put(c);
+            labclient.Sync.flush(Budget=10);
+            tc.assertEqual(numel(tc.Fake.Events), 3);
+            tc.verifyEqual(tc.Fake.Artifacts.produced_by_event_id(2), c.bundle_id);
+        end
+
+        function anEmptyFileMakesNoRecordACopy(tc)
+            % every file with no bytes has the same SHA-256
+            a = tc.record(tc.file("rig/empty1.mat", []), Subject="SUBJ-1");
+            b = tc.record(tc.file("rig/empty2.mat", []), Subject="SUBJ-1");
+            tc.assertEqual(a.record.outputs.sha256, labclient.Sync.EmptySha256);
+            labclient.Outbox.put(a);
+            labclient.Outbox.put(b);
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(string({tc.Fake.Events.event_id}), [a.bundle_id, b.bundle_id], "two sessions, two events");
+            tc.verifyEqual(tc.Fake.Artifacts.produced_by_event_id, [a.bundle_id; b.bundle_id]);
+
+            % beside a file that has bytes it does not keep a copy from being found
+            two = @(folder) [tc.record(tc.file(folder + "/x.dat", 1:71), Subject="SUBJ-1").record.outputs, ...
+                tc.record(tc.file(folder + "/log.txt", []), Subject="SUBJ-1").record.outputs];
+            made = @(items) labclient.Bundles.seal(labclient.Bundles.event(Tool=LabClientTests.Tool, ...
+                EventId=labclient.Bundles.newId(), EventType="behavior", OccurredAt=labclient.Bundles.now(), ...
+                Detail=struct("task", "detect"), Outputs=items, SubjectId="SUBJ-1"));
+            c = made(two("one"));
+            d = made(two("two"));
+            labclient.Outbox.put(c);
+            labclient.Outbox.put(d);
+            labclient.Sync.flush(Budget=10);
+            tc.assertEqual(labclient.Outbox.stateOf(d.bundle_id), "done");
+            tc.verifySubstring(labclient.Outbox.note(d.bundle_id, "done").reason, "a copy of the behavior " + c.bundle_id);
+            tc.verifyEqual(sum(tc.Fake.Artifacts.produced_by_event_id == c.bundle_id), 4);
+        end
+
         % ---- tools: one outbox per program, and a MATLAB looks only at the tools registered in it ------------
 
         function aRecordOfAToolNotRegisteredHereIsNeitherTouchedNorCounted(tc)
@@ -2290,6 +2576,121 @@ classdef LabClientTests < matlab.unittest.TestCase
             tc.verifySubstring(labclient.Outbox.note(cyclic.bundle_id, "failed").reason, "cyclic");
             tc.verifyFalse(any(tc.Fake.Inputs.event_id == ev.bundle_id & tc.Fake.Inputs.artifact_id == there));
             tc.verifyEqual(labclient.Outbox.stateOf(later.bundle_id), "pending", "the one waiting for its file still waits");
+        end
+
+        function recordsThatWaitHoldUpNoneThatAreNew(tc)
+            % as many waiting records as there are ticks between two tries of one: a new record
+            % is sent at the next tick all the same
+            ev = tc.record(tc.file("rig/q-ev.mat", 1:24), Subject="SUBJ-1");
+            labclient.Outbox.put(ev);
+            labclient.Sync.tick();
+            tc.assertEqual(labclient.Outbox.stateOf(ev.bundle_id), "done");
+            for k = 1:45
+                e = tc.lateInput(ev, "rig/never" + k + ".mat");
+                labclient.Outbox.put(e);
+                labclient.Outbox.move(e.bundle_id, "pending", Reason="waiting: 1 input file(s) not in the database yet", ...
+                    Flags=strings(1, 0));   % as its first try leaves it
+            end
+            tries = @() sum(tc.Fake.Calls == "addEventInput");
+            for k = 1:3   % from the second on, a record was sent since each was tried: all of them may go
+                b = tc.record(tc.file("rig/new" + k + ".mat", [k, 1:40]), Subject="SUBJ-1");
+                labclient.Outbox.put(b);
+                n = tries();
+                labclient.Sync.tick();
+                tc.verifyEqual(labclient.Outbox.stateOf(b.bundle_id), "done", "sent at the next tick: " + k);
+                tc.verifyEqual(tries(), n, "before any that waits");
+            end
+            n = tries();
+            labclient.Sync.tick();
+            tc.verifyEqual(tries() - n, labclient.Sync.WaitingPerTick, "a tick tries a few of those that wait");
+            tc.verifyEqual(labclient.Outbox.counts().pending, 45, "and none is lost");
+
+            % the one tried longest ago is next, so each has its turn
+            T = labclient.Outbox.list(State="pending");
+            last = T.id(10);
+            tc.editNote(last, "at", labclient.Bundles.timeText(datetime("now", "TimeZone", "local") - hours(1)));
+            be = labclient.DB.connect();
+            tc.verifyEqual(labclient.Sync.sendNext(be).id, last);
+        end
+
+        function aRecordThatWaitsIsTriedAgainAndHeldInTheEnd(tc)
+            ev = tc.record(tc.file("rig/w-ev.mat", 1:24), Subject="SUBJ-1");
+            labclient.Outbox.put(ev);
+            labclient.Sync.flush(Budget=10);
+            e = tc.lateInput(ev, "rig/w-never.mat");
+            labclient.Outbox.put(e);
+            labclient.Sync.flush(Budget=10);
+            be = labclient.DB.connect();
+            tc.verifyEqual(labclient.Sync.sendNext(be).outcome, "none", "nothing was sent since it was tried");
+            since = labclient.Outbox.note(e.bundle_id, "pending").waiting_since;
+            tc.verifyNotEqual(since, "");
+            ago = @(d) labclient.Bundles.timeText(datetime("now", "TimeZone", "local") - d);
+            tc.editNote(e.bundle_id, "at", ago(seconds(labclient.Sync.EdgesRetry + 60)));
+            r = labclient.Sync.sendNext(be);
+            tc.verifyEqual([r.id, r.outcome], [e.bundle_id, "waiting"], "tried again after EdgesRetry");
+            tc.verifyEqual(labclient.Outbox.note(e.bundle_id, "pending").waiting_since, since, "waiting since the first try");
+
+            tc.editNote(e.bundle_id, "at", ago(hours(1)));
+            tc.editNote(e.bundle_id, "waiting_since", ago(days(labclient.Sync.WaitLimit + 1)));
+            r = labclient.Sync.sendNext(be);
+            tc.verifyEqual([r.id, r.outcome], [e.bundle_id, "held"], "kept, for a person to say");
+            n = labclient.Outbox.note(e.bundle_id, "held");
+            tc.verifySubstring(n.reason, "more than 14 days");
+            tc.verifySubstring(n.reason, "1 input file(s) not in the database yet");
+            labclient.Outbox.move(e.bundle_id, "pending", Reason="released by a person");
+            tc.verifyEqual(labclient.Sync.sendNext(be).outcome, "waiting", "released, it waits as long again");
+        end
+
+        function aLateInputIsTheFileOfItsBytesWhateverItsId(tc)
+            % an id minted for bytes the database has already is an id it never has: the input is
+            % found by its place and bytes
+            f = tc.file("rig/known.mat", 1:33);
+            p = tc.record(f, Subject="SUBJ-1");
+            labclient.Outbox.put(p);
+            labclient.Sync.flush(Budget=10);
+            there = p.record.outputs(1).artifact_id;
+            in = labclient.Bundles.item(f, Role="raw", ArtifactId=labclient.Bundles.newId(), Root="nas", ...
+                Rel="rig/known.mat", Sha256=labclient.fileSha256(f));
+            ev = labclient.Bundles.seal(labclient.Bundles.event(Tool=LabClientTests.Tool, EventId=labclient.Bundles.newId(), ...
+                EventType="behavior", OccurredAt=labclient.Bundles.now(), Detail=struct("task", "detect"), ...
+                Inputs=in, SubjectId="SUBJ-1"));
+            labclient.Outbox.put(ev);
+            labclient.Sync.flush(Budget=10);
+            tc.assertEqual(labclient.Outbox.stateOf(ev.bundle_id), "done");
+            tc.verifyEmpty(tc.edgesRecords("pending"), "nothing waits for an id that never comes");
+            I = tc.Fake.Inputs;
+            tc.verifyEqual([I.event_id, I.artifact_id], [ev.bundle_id, there]);
+        end
+
+        function aLateInputOfACorrectedEventGoesToItsVersionInForce(tc)
+            src = tc.record(tc.file("rig/v-in.mat", 1:34), Subject="SUBJ-1");
+            ev = tc.record(tc.file("rig/v-ev.mat", 1:35), Subject="SUBJ-1");
+            fixed = tc.record(tc.file("rig/v-fixed.mat", 1:36), Subject="SUBJ-1");   % stands for its correction
+            for b = [src, ev, fixed]; labclient.Outbox.put(b); end
+            labclient.Sync.flush(Budget=10);
+            tc.assertEqual(numel(tc.Fake.Events), 3);
+            tc.Fake.Superseded = [tc.Fake.Superseded; table(ev.bundle_id, fixed.bundle_id, ...
+                'VariableNames', {'event_id', 'superseded_by'})];
+            id = src.record.outputs(1).artifact_id;
+            be = labclient.DB.connect();
+            tc.verifyError(@() be.addEventInput(ev.bundle_id, id, "raw"), "labclient:Refused", "as the database refuses it");
+            edge = @() labclient.Bundles.edges(Tool=LabClientTests.Tool, EventId=ev.bundle_id, Inputs=labclient.Bundles.item( ...
+                fullfile(tc.Top, "rig", "v-in.mat"), Role="raw", ArtifactId=id));
+            e = edge();
+            labclient.Outbox.put(e);
+            labclient.Sync.flush(Budget=10);
+            st = labclient.Outbox.stateOf(e.bundle_id);
+            tc.assertEqual(st, "done", labclient.Outbox.note(e.bundle_id, st).reason);
+            I = tc.Fake.Inputs;
+            tc.verifyEqual([I.event_id, I.artifact_id], [fixed.bundle_id, id], "read with the version in force");
+            tc.verifySubstring(labclient.Outbox.note(e.bundle_id, "done").reason, fixed.bundle_id);
+
+            tc.Fake.Retracted(end + 1, 1) = fixed.bundle_id;
+            e2 = edge();
+            labclient.Outbox.put(e2);
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(labclient.Outbox.stateOf(e2.bundle_id), "held");
+            tc.verifySubstring(labclient.Outbox.note(e2.bundle_id, "held").reason, "which was retracted");
         end
 
         function aDeletionSentAgainIsRecordedOnce(tc)

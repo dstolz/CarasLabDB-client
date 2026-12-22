@@ -50,8 +50,8 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
     % =====================================================================
     methods (Test, TestTags = {'NoDatabase'})
         function jsonTextIsSentAsWritten(tc)
-            % The text reaches the SQL unchanged; a struct goes through
-            % jsonencode, which would lose the trailing zero and the digits.
+            % The text reaches the SQL unchanged; a struct is encoded, and
+            % its doubles would lose the trailing zero and the digits.
             text = '{"fs": 30000.0, "big": 12345678901234567890, "s": "it''s"}';
             tc.verifyEqual(CarasLabDB.sqlLiteral(CarasLabDB.jsonText(text)), ...
                 "'" + replace(string(text), "'", "''") + "'::jsonb");
@@ -84,6 +84,103 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             tc.verifyEqual(CarasLabDB.sqlLiteral(71.9), "71.9");
             tc.verifyEqual(CarasLabDB.sqlLiteral(double(single(71.9))), "71.9000015258789");
             tc.verifyEqual(CarasLabDB.sqlLiteral(0.1 + 0.2), "0.30000000000000004");
+        end
+
+        function aSingleKeepsItsNumberOnEveryPath(tc)
+            % The value reaches sqlLiteral in the caller's class, never as a double.
+            [db, conn] = ClientApiTests.recordingDb();
+            conn.Results("INSERT INTO lab.event ") = table(ClientApiTests.EventId, 'VariableNames', {'event_id'});
+            t = datetime(2026, 11, 14, 9, 0, 0, "TimeZone", "UTC");
+            x = single(71.9);
+            db.addHusbandryEvent(OccurredAt=t, SubjectId="S-1", Measure="weight", WeightG=x, WaterMl=single(2.6));
+            tc.verifySubstring(conn.Log(end), "71.9, 2.6");
+            db.addBirthEvent(OccurredAt=t, SubjectId="S-1", BirthWeightG=single(2.9));
+            tc.verifySubstring(conn.Log(end), "2.9");
+            db.addBehaviorEvent(OccurredAt=t, SubjectId="S-1", Performance=single(0.78));
+            tc.verifySubstring(conn.Log(end), "0.78");
+            db.addRecordingEvent(OccurredAt=t, SubjectId="S-1", SampleRateHz=single(24414.06), DurationS=single(0.1));
+            tc.verifySubstring(conn.Log(end), "24414.06");
+            tc.verifySubstring(conn.Log(end), "0.1");
+            db.addSurgeryEvent(OccurredAt=t, SubjectId="S-1", StereotaxApMm=single(-4.2), ...
+                StereotaxMlMm=single(1.7), StereotaxDvMm=single(0.3));
+            tc.verifySubstring(conn.Log(end), "-4.2, 1.7, 0.3");
+            tc.verifyFalse(any(contains(conn.Log, ["71.90", "2.599", "2.900", "0.779", "24414.0605", "4.199"])), ...
+                "no binary expansion: " + strjoin(conn.Log, newline));
+            % not given stays not given, in either class
+            db.addHusbandryEvent(OccurredAt=t, SubjectId="S-1", Measure="weight", WeightG=single(NaN));
+            tc.verifyFalse(contains(conn.Log(end), "weight_g"));
+            conn.clearLog();
+            tc.verifyError(@() db.addHusbandryEvent(OccurredAt=t, SubjectId="S-1", Measure="weight", ...
+                WeightG=1 + 2i), ?MException);
+            tc.verifyError(@() db.addHusbandryEvent(OccurredAt=t, SubjectId="S-1", Measure="weight", ...
+                WeightG=[70 71]), ?MException);
+            tc.verifyEmpty(conn.Log);
+
+            % setVariable, and a record's detail
+            conn.Results("fn_set_variable") = table(5, 'VariableNames', {'value_id'});
+            db.setVariable("subject", "S-1", "baseline weight", x, Units="g");
+            tc.verifySubstring(conn.Log(end), "p_number => 71.9, ");
+            conn.Results("fn_record_event") = ClientApiTests.answer("inserted");
+            db.recordEvent("husbandry", EventId=ClientApiTests.EventId, Digest=ClientApiTests.Digest, ...
+                OccurredAt=t, SubjectId="S-1", Detail=struct("measure", "weight", "weight_g", x));
+            [~, text] = ClientApiTests.sentRecord(conn);
+            tc.verifySubstring(text, '"weight_g":71.9}');
+        end
+
+        function aStructIsWrittenWithEveryDigit(tc)
+            % jsonencode writes 15 digits; a struct sent to a jsonb column keeps them all.
+            [db, conn] = ClientApiTests.recordingDb();
+            conn.Results("INSERT INTO lab.event ") = table(ClientApiTests.EventId, 'VariableNames', {'event_id'});
+            conn.Results("INSERT INTO lab.artifact ") = table(ClientApiTests.OutputId, 'VariableNames', {'artifact_id'});
+            t = datetime(2026, 11, 14, 9, 0, 0, "TimeZone", "UTC");
+            s = struct("third", 2/3, "sum", 0.1 + 0.2, "one", single(71.9), ...
+                "big", int64(9007199254740993), "in", struct("m", [1/3 2; 3 4], "none", struct()), "at", t);
+            s.cell = {1/3, "it's", true};
+            want = "'{""third"":0.6666666666666666,""sum"":0.30000000000000004,""one"":71.9," + ...
+                """big"":9007199254740993,""in"":{""m"":[[0.3333333333333333,2],[3,4]],""none"":{}}," + ...
+                """at"":""2026-11-14T09:00:00.000000+00:00""," + ...
+                """cell"":[0.3333333333333333,""it''s"",true]}'::jsonb";
+            db.addAnalysisEvent(OccurredAt=t, SubjectId="S-1", PipelineName="p", Parameters=s, Environment=s);
+            tc.verifyEqual(count(conn.Log(end), want), 2);
+            db.addArtifact(ProducedByEventId=ClientApiTests.EventId, StorageRootId=1, ...
+                RelativePath="S-1/f.mat", Checksum=ClientApiTests.Hash, Attributes=s);
+            tc.verifyEqual(count(conn.Log(end), want), 1);
+
+            conn.clearLog();
+            unzoned = struct("at", datetime(2026, 11, 14));
+            tc.verifyError(@() db.addAnalysisEvent(OccurredAt=t, SubjectId="S-1", Attributes=unzoned), ...
+                "CarasLabDB:unzonedTime");
+            tc.verifyError(@() db.addArtifact(ProducedByEventId=ClientApiTests.EventId, StorageRootId=1, ...
+                RelativePath="S-1/f.mat", Checksum=ClientApiTests.Hash, Attributes=unzoned), "CarasLabDB:unzonedTime");
+            tc.verifyEmpty(conn.Log, "nothing is sent for a value that cannot be written");
+        end
+
+        function jsonShapesAreJsonencodes(tc)
+            % Where jsonencode rounds nothing, the text is jsonencode's.
+            values = {[], {}, zeros(0, 3), zeros(1, 0), '', "", strings(1, 0), 'abc', 5, {5}, [1 2 3], [1; 2], ...
+                [1 2; 3 4], reshape(1:8, 2, 2, 2), true, [true false], ["a", "b"], ["a"; "b"], ...
+                {1, "x", {2, 'y'}}, struct(), struct("a", {}), struct("a", {1, 2}), struct("a", {{}}), ...
+                containers.Map({'b', 'a'}, {1, [2 3]}), "a ""quoted"" \ / text", string(missing)};
+            for k = 1:numel(values)
+                s = struct();
+                s.v = values{k};
+                want = "{""v"":" + string(jsonencode(values{k})) + "}";
+                got = CarasLabDB.sqlLiteral(s);
+                if startsWith(got, "E"); want = replace(want, "\", "\\"); end
+                tc.verifyEqual(regexprep(got, "^E?'(.*)'::jsonb$", "$1"), want, "value " + k);
+            end
+            tc.verifyEqual(CarasLabDB.sqlLiteral(dictionary(["a", "b"], [1/3, 2])), ...
+                "'{""a"":0.3333333333333333,""b"":2}'::jsonb");
+            tc.verifyEqual(CarasLabDB.sqlLiteral(struct("t", table([1/3; 2], ["x"; "y"], ...
+                'VariableNames', {'a', 'b'}))), ...
+                "'{""t"":[{""a"":0.3333333333333333,""b"":""x""},{""a"":2,""b"":""y""}]}'::jsonb");
+            tc.verifyEqual(CarasLabDB.sqlLiteral(struct("j", CarasLabDB.jsonText('{"fs": 30000.0}'))), ...
+                "'{""j"":{""fs"": 30000.0}}'::jsonb");
+            for bad = {NaN, Inf, single(-Inf), [1 NaN], 1 + 2i, seconds(3), @sin, NaT("TimeZone", "UTC")}
+                s = struct();
+                s.v = bad{1};
+                tc.verifyError(@() CarasLabDB.sqlLiteral(s), "CarasLabDB:invalidJson", class(bad{1}));
+            end
         end
 
         function withMemberEditsOnlyTheText(tc)

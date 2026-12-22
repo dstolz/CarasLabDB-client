@@ -512,7 +512,13 @@ class Base:
 
     def _tag_where(self, kind: str, tags: Any, any_tags: Any,
                    not_tags: Any) -> list[tuple[str, list]]:
-        """The lab.fn_tag_match clause for tags= / any_tags= / not_tags= (none: no clause)."""
+        """The lab.fn_find_by_tags clause for tags= / any_tags= / not_tags= (none: no clause).
+
+        The function finds the matching rows once, as a set; lab.fn_tag_match
+        in the WHERE clause would be called for every row. Its p_active_only
+        is always false: the relation the getter reads decides which rows are
+        active, so a filter over the full history finds superseded rows too.
+        """
         pk = V.ENTITY_PK[V.check_kind(kind)]
         groups = [V.tag_tokens(tags), V.tag_tokens(any_tags), V.tag_tokens(not_tags)]
         if not any(groups):
@@ -523,5 +529,9 @@ class Base:
             placeholder, bound = self._text_array(group)
             placeholders.append(placeholder)
             params.extend(bound)
-        clause = f"{self._t('fn_tag_match')}(%s, {pk}::text, {', '.join(placeholders)})"
+        # The id is compared as it is stored (a uuid; a subject's is text), so
+        # the query can use the index on it.
+        id_cast = "" if pk == "subject_id" else "::uuid"
+        clause = (f"{pk} IN (SELECT f.entity_id{id_cast} FROM {self._t('fn_find_by_tags')}"
+                  f"(%s, {', '.join(placeholders)}, false) f)")
         return [(clause, params)]

@@ -95,6 +95,35 @@ classdef Api
     %          subject and a birth event each, all or none, with the litter's
     %          date and the pair's dam and sire), and addLitter takes them
     %          with Pups=, ProjectId= and SpeciesCode= in the same step.
+    %     20   What is written, and what a send does with a record:
+    %          - CarasLabDB.addHusbandryBatch takes EventIds=, one uuid per
+    %            row: the same sheet sent again is stored once, another
+    %            sheet under those ids is CarasLabDB:idConflict;
+    %          - a single given to setVariable, addHusbandryBatch or an
+    %            add*Event argument is stored as the number given (71.9, not
+    %            71.9000015258789);
+    %          - a struct sent to a jsonb column keeps every digit of its
+    %            numbers (2/3 is 0.6666666666666666), and a datetime in it
+    %            must carry its time zone (CarasLabDB:unzonedTime);
+    %          - the timer opens no window: a record that needs a subject
+    %            shows on the lamp and is assigned from the Database window
+    %            (Sync.start(Parent=) is accepted and shows nothing over
+    %            it);
+    %          - a behavior record whose file is also a recording's is an
+    %            event of its own: only an event of the same type makes a
+    %            record a copy, and an empty file never does;
+    %          - records not tried yet are sent before those that wait; an
+    %            edges record that waited 14 days is held; its edges go to
+    %            the event's version in force, and an input is also found
+    %            by its place and sha256;
+    %          - Outbox.put raises labclient:writeJsonFile:CannotWrite, with
+    %            nothing changed, when a record cannot be written whole
+    %            (a full disk); Outbox.unreadable, counts().unreadable and
+    %            flush().unreadable give damaged files, and Outbox.list
+    %            (State=) takes several states.
+    %          - a correction (supersedeEvent, Supersedes= on an add*Event)
+    %            also takes over an input edge or a file that another
+    %            computer added to the old event while it began.
     %
     %   The version is about what programs call. The format of a record
     %   (labclient.Bundles.Format) and the schema of the database
@@ -105,7 +134,7 @@ classdef Api
     %   See also labclient.Bundles, labclient.Sync, labclient.CarasBackend.
 
     properties (Constant)
-        Version = 19   % see the list above when this changes, and add to it
+        Version = 20   % see the list above when this changes, and add to it
     end
 
     methods (Static)

@@ -2,16 +2,21 @@ classdef SubjectAssignDialog < handle
     % labclient.SubjectAssignDialog  A folder names a subject the lab database does not have: create it, or assign the session to one it has.
     %   dlg = labclient.SubjectAssignDialog.open(Parent=fig, FolderId="SUBJ-ID-0421")
     %
-    %   Opened by labclient.Sync when a record waits for its subject (and from the
-    %   Database window, Assign subjects...). The database must answer: the
+    %   Opened by a person, from the Database window (Assign subjects...),
+    %   never by the sender. The database must answer: the
     %   window lists its subjects. Two choices:
     %
-    %     Create subject     add the subject to the database (its id, the
-    %                        project, the species and the sex)
     %     Assign to existing the session belongs to a subject the database
     %                        has: the folder name may be misspelled. The
     %                        subjects are listed nearest first (editDistance
     %                        to the folder's subject id).
+    %     Create subject     add the subject to the database (its id, the
+    %                        project, the species and the sex)
+    %
+    %   It opens on "Assign to existing" with no subject chosen, and with no
+    %   project chosen for a new one: OK and Enter do nothing until a person
+    %   has chosen. When records wait for several subjects, Next subject
+    %   shows the window for the next of them; this one's stay held.
     %
     %   "Also for the other datasets ..." applies the choice to every dataset
     %   waiting with the same folder subject id. The choice is noted in each
@@ -20,11 +25,11 @@ classdef SubjectAssignDialog < handle
     %   never changed. The records held for them are then sent again
     %   (labclient.Sync.release).
     %
-    %   Keys (Cmd in place of Ctrl on macOS): Enter OK · Esc cancel · Ctrl+? list the keys.
+    %   Keys (Cmd in place of Ctrl on macOS): Enter OK · Ctrl+N next subject · Esc cancel · Ctrl+? list the keys.
     %
     %   Methods, the same paths as the controls (tests): choose("create" |
-    %   "existing"), pick(subjectId), ok(), cancel(). Result is "" until OK,
-    %   then the subject id assigned.
+    %   "existing"), pick(subjectId), ok(), next(), cancel(). Result is ""
+    %   until OK, then the subject id assigned.
     %
     %   See also labclient.Sync, labclient.Panel.
 
@@ -38,6 +43,8 @@ classdef SubjectAssignDialog < handle
 
     properties (Access = private)
         Backend = []
+        Parent = []
+        Visible (1,1) logical = true
     end
 
     methods (Static)
@@ -131,6 +138,24 @@ classdef SubjectAssignDialog < handle
             delete(obj.Fig);
         end
 
+        function dlg = next(obj)
+            %next  Leave this subject's records held and show the window for the next subject records wait for.
+            %   DLG is that window; this one when no other subject is waited for.
+            dlg = obj;
+            ids = labclient.SubjectAssignDialog.waitedFor();
+            if ~any(ids ~= obj.FolderId)
+                obj.say("No record waits for another subject.");
+                return
+            end
+            k = find(ids == obj.FolderId, 1);
+            if isempty(k); k = 0; end
+            other = ids(mod(k, numel(ids)) + 1);   % after this one, then from the first again
+            parent = obj.Parent;
+            show = obj.Visible;
+            obj.cancel();
+            dlg = labclient.SubjectAssignDialog.open(Parent=parent, FolderId=other, Visible=show);
+        end
+
         function cancel(obj)
             %cancel  Close; the records stay held.
             if ~isempty(obj.Fig) && isvalid(obj.Fig); delete(obj.Fig); end
@@ -140,6 +165,8 @@ classdef SubjectAssignDialog < handle
     methods (Access = private)
         function obj = SubjectAssignDialog(b, parent, folderId, visible)
             obj.Backend = b;
+            obj.Parent = parent;
+            obj.Visible = visible;
             obj.FolderId = folderId;
             T = labclient.Sync.subjectHolds();
             T = T(T.folder_id == folderId, :);
@@ -170,33 +197,40 @@ classdef SubjectAssignDialog < handle
                 'Subject %s, named by %s %s, is not in the lab database.', folderId, namedBy, ...
                 labclient.SubjectAssignDialog.listText(obj.Datasets.name)));
             head.Layout.Column = [1 2];
-            c.Create = uicheckbox(g, "Text", "Create subject", "Value", true, ...
+            c.Create = uicheckbox(g, "Text", "Create subject", "Value", false, ...
                 "ValueChangedFcn", @(~, ~) obj.choose("create"));
             c.NewId = uieditfield(g, "text", "Value", char(folderId));
             uilabel(g, "Text", "Project");
-            c.Project = uidropdown(g, "Items", reshape(cellstr(string(P.project_id) + " - " + string(P.name)), 1, []), ...
-                "ItemsData", reshape(cellstr(string(P.project_id)), 1, []));
+            c.Project = uidropdown(g, "Items", [{'(choose the project)'}, ...
+                reshape(cellstr(string(P.project_id) + " - " + string(P.name)), 1, [])], ...
+                "ItemsData", [{''}, reshape(cellstr(string(P.project_id)), 1, [])]);
             uilabel(g, "Text", "Species");
             c.Species = uidropdown(g, "Items", [{'(not given)'}, reshape(cellstr(string(Sp.common_name)), 1, [])], ...
                 "ItemsData", [{''}, reshape(cellstr(string(Sp.code)), 1, [])]);
             uilabel(g, "Text", "Sex");
             c.Sex = uidropdown(g, "Items", {'unknown', 'female', 'male'}, "ItemsData", {'U', 'F', 'M'});
-            c.Existing = uicheckbox(g, "Text", "Assign to existing", "Value", false, ...
+            c.Existing = uicheckbox(g, "Text", "Assign to existing", "Value", true, ...
                 "ValueChangedFcn", @(~, ~) obj.choose("existing"));
             c.Existing.Layout.Row = 6;
             c.Existing.Layout.Column = 1;
             ids = labclient.SubjectAssignDialog.ranked(folderId, string(S.subject_id));
             c.List = uilistbox(g, "Items", reshape(cellstr(ids), 1, []), "Tooltip", "Nearest to " + folderId + " first");
+            c.List.Value = {};   % none chosen: Enter assigns nothing by itself
             c.List.Layout.Row = 6;
             c.List.Layout.Column = 2;
             c.All = uicheckbox(g, "Value", n > 1, "Enable", n > 1, "Text", sprintf( ...
                 'Also for the other %d dataset(s) whose folders name subject %s', max(0, n - 1), folderId));
             c.All.Layout.Column = [1 2];
-            bg = uigridlayout(g, [1 3]);
+            others = labclient.SubjectAssignDialog.waitedFor();
+            others = others(others ~= folderId);
+            bg = uigridlayout(g, [1 4]);
             bg.Layout.Column = [1 2];
-            bg.ColumnWidth = {'1x', 90, 90};
+            bg.ColumnWidth = {'1x', 110, 90, 90};
             bg.Padding = [0 0 0 0];
             c.Message = uilabel(bg, "Text", "", "FontColor", [0.75 0.10 0.10], "WordWrap", "on");
+            c.Next = uibutton(bg, "Text", "Next subject", "Enable", ~isempty(others), "Tooltip", ...
+                keyText(sprintf("Records wait for %d other subject(s): show the next, leaving this one held (Ctrl+N)", ...
+                numel(others))), "ButtonPushedFcn", @(~, ~) obj.next());
             uibutton(bg, "Text", "OK", "Tooltip", "Create or assign (Enter)", "ButtonPushedFcn", @(~, ~) obj.ok());
             uibutton(bg, "Text", "Cancel", "Tooltip", "The records stay held (Esc)", ...
                 "ButtonPushedFcn", @(~, ~) obj.cancel());
@@ -220,8 +254,11 @@ classdef SubjectAssignDialog < handle
             key = string(e.Key);
             if ctrl && (ismember(key, ["slash", "questionmark"]) || string(e.Character) == "?")
                 uialert(obj.Fig, keyText(sprintf(['Enter    OK: create or assign\n' ...
+                    'Ctrl+N   Next subject records wait for (these stay held)\n' ...
                     'Esc      Cancel (the records stay held)\n' ...
                     'Ctrl+?   This list'])), "Keyboard shortcuts", "Icon", "info");
+            elseif ctrl && key == "n"
+                obj.next();
             elseif key == "return"
                 obj.ok();
             elseif key == "escape"
@@ -237,6 +274,12 @@ classdef SubjectAssignDialog < handle
     end
 
     methods (Static, Access = private)
+        function ids = waitedFor()
+            %waitedFor  The folder subjects records wait for, each once, as a row.
+            T = labclient.Sync.subjectHolds();
+            ids = reshape(unique(T.folder_id, "stable"), 1, []);
+        end
+
         function n = distance(a, b)
             %distance  The Levenshtein distance of char rows A and B (no toolbox needed).
             prev = 0:numel(b);

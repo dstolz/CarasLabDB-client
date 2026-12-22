@@ -12,6 +12,25 @@ permissions:
 
 env:
   CARASLABDB_SERVER_DIR: ${{ github.workspace }}/_server
+  RUN_BRANCH: ${{ github.head_ref || github.ref_name }}
+  CLIENT_DEFAULT: ${{ github.event.repository.default_branch }}
+  # Which ref of the server to check out: its branch named like this run's
+  # branch when it has one, else (and always for the client's default branch)
+  # its default branch, written as an empty ref. Each job that needs the
+  # server evaluates this itself, so a re-run asks again.
+  FIND_SERVER_REF: |
+    ref=""
+    if [ "$RUN_BRANCH" != "$CLIENT_DEFAULT" ]; then
+      if git ls-remote --exit-code --heads https://github.com/dstolz/CarasLabDB.git "refs/heads/$RUN_BRANCH" >/dev/null; then
+        ref="refs/heads/$RUN_BRANCH"
+      else
+        status=$?
+        # 2 is "no such branch"; anything else is a failure, not an answer
+        [ "$status" -eq 2 ] || exit "$status"
+      fi
+    fi
+    echo "Server ref: ${ref:-the default branch}"
+    echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
 jobs:
   text:
@@ -34,9 +53,13 @@ jobs:
       PGPASSWORD: postgres
     steps:
       - uses: actions/checkout@v4
+      - name: Choose the server ref
+        id: server
+        run: eval "$FIND_SERVER_REF"
       - uses: actions/checkout@v4
         with:
           repository: dstolz/CarasLabDB
+          ref: ${{ steps.server.outputs.ref }}
           path: _server
       - uses: actions/setup-python@v5
         with:
@@ -89,9 +112,13 @@ jobs:
       PGPASSWORD: postgres
     steps:
       - uses: actions/checkout@v4
+      - name: Choose the server ref
+        id: server
+        run: eval "$FIND_SERVER_REF"
       - uses: actions/checkout@v4
         with:
           repository: dstolz/CarasLabDB
+          ref: ${{ steps.server.outputs.ref }}
           path: _server
       - name: Install the psql client
         run: |
@@ -141,9 +168,13 @@ jobs:
       CARASLABDB_MTEST_PORT: "5432"
     steps:
       - uses: actions/checkout@v4
+      - name: Choose the server ref
+        id: server
+        run: eval "$FIND_SERVER_REF"
       - uses: actions/checkout@v4
         with:
           repository: dstolz/CarasLabDB
+          ref: ${{ steps.server.outputs.ref }}
           path: _server
       - name: Install the psql client and a virtual display
         run: |
@@ -172,6 +203,30 @@ jobs:
   matlab-macos:
     name: MATLAB client (macOS)
     runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up MATLAB
+        uses: matlab-actions/setup-matlab@v3
+        with:
+          release: latest
+          products: Database_Toolbox
+          cache: true
+      - name: Run the MATLAB tests
+        uses: matlab-actions/run-command@v3
+        timeout-minutes: 20
+        with:
+          command: addpath("tests"); run_matlab_tests
+
+  # The tests that need no database on Windows, the lab's main workstation:
+  # its branches of the outbox, the folders and the file cache. The database
+  # tests, and so CarasLabDB and CarasBackend against PostgreSQL, are not run
+  # here (the "matlab" job runs them, on Linux). tests/Run-MatlabTests.ps1 is
+  # for a developer's computer (a hidden desktop, preferences of its own); a
+  # runner is thrown away after the job, so it is not needed here.
+  matlab-windows:
+    name: MATLAB client (Windows)
+    runs-on: windows-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4

@@ -34,8 +34,8 @@ Rules for every change:
   Ctrl and Cmd alike and show "Cmd" for "Ctrl" on macOS (`keyText` in
   `+labclient/private`); no shortcut is one macOS takes first (Cmd+H, Cmd+M,
   Cmd+Q). CI runs the MATLAB
-  tests on Linux and on macOS, and a pull request says what was not run on a
-  platform.
+  tests on Linux, and those that need no database on macOS and Windows too,
+  and a pull request says what was not run on a platform.
 - **No program is named or served specially**: no option, branch, method or
   comment for one. A need of one program is met by something any could use.
 - **A change programs can see** raises `labclient.Api.Version` and keeps
@@ -82,11 +82,17 @@ Key behaviors baked into the class:
   `*_active` views or full history; overridable per call with `ActiveOnly=`.
 - All SQL is built by hand and values are escaped via the static
   `sqlLiteral` helper (quote-doubling, typed casts for `timestamptz`/`jsonb`,
+  a struct / `containers.Map` / `dictionary` through the static `pJson` (own
+  file), the class's one JSON encoder: every number with its digits, NaN and
+  Inf `invalidJson`, a datetime without a zone `unzonedTime`, never
+  `jsonencode`, which rounds to 15 digits;
   non-integer numbers as the shortest decimal that round-trips the double --
   a `single` as the shortest that round-trips that single, `71.9` and not
   `71.9000015258789`; Python does the same for a numpy `float32` /
   `float16` (`_of_its_class`), also inside JSON -- timestamps to
-  microseconds).
+  microseconds). A value reaches it in the caller's class: a real-number
+  argument is declared `(1,1) {mustBeNumeric, mustBeReal}`, never `double`,
+  and no `double(...)` stands on the way.
   **Table/column identifiers are always supplied internally, never from
   end-user input** — preserve that invariant in any new method.
 - `pSet`/`pIsProvided` implement "omit unset Name=Value args from the INSERT
@@ -102,8 +108,9 @@ Key behaviors baked into the class:
 - Tags: `addTag`/`removeTag`/`setTag`/`registerTag`/`addTagNamespace`/
   `getEntityTags`/`findByTags` (own files) and `getTagNamespaces`/`getTags`/
   `updateTagNamespace`/`retireTag` (inline) write through `lab.fn_tag` or the
-  vocabulary tables; `Tags=`/`AnyTags=`/`NotTags=` on the `get*` methods call
-  `lab.fn_tag_match` via `pTagWhere`. Static `normalizeTag`/`parseTag`/
+  vocabulary tables; `Tags=`/`AnyTags=`/`NotTags=` on the `get*` methods keep
+  the rows whose id is in `lab.fn_find_by_tags(..., false)` (`pTagWhere`; the
+  relation read decides which rows are active). Static `normalizeTag`/`parseTag`/
   `displayTag` mirror `fn_canonical_tag` locally (keep them in step with it:
   in all three clients and in `labclient.Tags` only `A`-`Z` are folded,
   never with `lower()`, and a tag with a character outside ASCII is
@@ -136,10 +143,15 @@ Key behaviors baked into the class:
   event's `event_input` edges (unless `CarryInputs=false`) and supersedes each
   active artifact it produced with one pointing at the new event — moved to
   the new subject/session when the correction changes them — all in one
-  transaction. `Supersedes=` on an `add*Event` method carries provenance the
-  same way. Any insert that sets `supersedes` also copies the predecessor's
-  current tags onto the successor (`pCarryTags`), skipping retired tags with
-  a warning. The database-stamped `*_login` columns are never carried, and
+  transaction. **The edges and artifacts are read after the new event is
+  inserted**, in that transaction (`pCarryProvenance`; Python
+  `_carried_provenance`, R `carried_provenance`): the insert takes the lock
+  after which the database refuses an edge on the old event, so an edge
+  another computer committed before is carried, never lost. `Supersedes=` on
+  an `add*Event` method carries provenance the same way. Any insert that sets
+  `supersedes` also copies the predecessor's current tags onto the successor
+  (`pCarryTags`), skipping retired tags with a warning. The database-stamped
+  `*_login` columns are never carried (nor an edge's `recorded_at`), and
   variables are not copied by the class (the database's trigger does it).
 - Variables: `setVariable(kind, id, name, value, Units=, Label=,
   Description=, Note=)`, `getVariables(kind, id, History=)` and
@@ -165,7 +177,10 @@ Key behaviors baked into the class:
 - Retraction and housekeeping: `retractEvent(id, reason)` /
   `retractArtifact(id, reason)` (through `lab.fn_retract`), `checkIntegrity()`
   (`lab.fn_check_integrity()`), `addHusbandryBatch(T, OccurredAt=)` (one
-  weigh-in sheet in one transaction), `addArtifactFromFile(path,
+  weigh-in sheet in one transaction; with `EventIds=`, one uuid per row, each
+  event goes through `lab.fn_record_event` under its id and the SHA-256 of
+  its record, so the same sheet sent again is stored once and another sheet
+  under those ids, also one with a row more or less, is `idConflict`), `addArtifactFromFile(path,
   ProducedByEventId=, StorageRootId=, RootPath=)` (computes size and SHA-256).
 - Work recorded while the server may be unreachable: ids minted by the caller
   (`EventId=` on every `add*Event`, `ArtifactId=` on
@@ -292,6 +307,31 @@ Rules a change must keep:
   dataset *folder*. Every record carries its `tool`; there is no untagged
   record. A MATLAB looks at, counts and sends only the outboxes of the tools
   registered in it. Private JSON helpers live in `+labclient/private`.
+- **A write is whole or it raises.** `writeJsonFile` counts the bytes, checks
+  `fclose` and the file's size before the rename (`fwrite` and `fclose` raise
+  nothing on a full disk), so what was there stays; `Durable=true` (bundles
+  and notes) also syncs it. `Outbox.put` then raises and never says "added",
+  and a take is undone by renames alone (`untake`), the note with it; a move
+  whose note cannot be written is taken back. The tests stand in for the
+  reads and writes with `DB.useFiles` (hidden; tests only).
+- **A damaged file needs a person.** A file among the unsent records that is
+  no record of any `caraslabdb-bundle/` version is counted in
+  `Outbox.counts().unreadable` ("need you" on the lamp), listed by
+  `Outbox.unreadable` and shown in the Database window; `Outbox.list` has
+  records only. A record of another version is left untouched, as waiting.
+- **Records sent are never read again.** `done` keeps every record ever
+  sent: a tick and the Database window's refresh read the `Outbox.Unsent`
+  states only and count directory entries for the rest; what a record names
+  in `after` is looked up by its id (`stateOf`).
+- **Records that wait hold up none that are new.** `Sync.nextIds` gives the
+  records not tried yet first (oldest first), then the "waiting" ones whose
+  turn has come (another record sent since, or `EdgesRetry`), the one tried
+  longest ago first; a tick that finds one still waiting tries the next,
+  `WaitingPerTick` at most. A note keeps `waiting_since`, and an edges record
+  that has waited `WaitLimit` (14) days is held with its reason.
+- **The timer opens no window.** `SubjectAssignDialog` is opened from the
+  Database window only, with nothing chosen in it: Enter neither creates nor
+  assigns a subject until a person has chosen.
 - **A record whose transaction fails for now steps aside.** `Sync.stepsAside`
   (a deadlock, a serialization failure, a statement cancelled -- SQLSTATE
   40P01 / 40001 / 57014, and 55P03 for a lock timeout) puts it
@@ -303,7 +343,10 @@ Rules a change must keep:
   (57P03) keeps the record's place,
   `DB.lost`, and nothing else is sent. An edges record waits only while an
   end of its edge is not in the database (`Sync.bothEndsThere`); any other
-  refusal fails it with the database's reason. **Which of these a failure
+  refusal fails it with the database's reason. Its edges go to the event's
+  version in force (`Sync.currentEvent`; a retracted event holds it), and an
+  input whose id the database does not have is looked for by its place and
+  SHA-256 (`Sync.artifactAt`). **Which of these a failure
   is, is decided by what kind of error it is, before any word of its
   message** (`Sync.kindOf`: the identifier, then the SQLSTATE, then a
   `CarasLabDB:` / `labclient:Refused` identifier, then the server's
@@ -363,7 +406,8 @@ Rules a change must keep:
   `useLabClient(n)` is how a program asks; it never puts a second copy on the
   path and never throws.
 - **Records of no dataset** (`Bundles.event(..., SubjectId=)`): sent for that
-  subject, no session; an unknown subject holds the record
+  subject, no session (so never a recording, which the database refuses
+  without a session, and `FakeBackend` as it does); an unknown subject holds the record
   (`NeedsSubject`), and `Sync.subjectHolds`/`release` and the subject dialog
   re-target it (rewrite `record.subject_id`, re-seal). The format is
   `caraslabdb-bundle/2`, held byte for byte by a golden bundle in
@@ -381,11 +425,15 @@ Rules a change must keep:
   an encoder of its own (`jsonencode` writes `5000000000` as `5.0E+9`, and
   the golden bundle holds that). A record with no such number has the text
   and the digest it always had; never change that.
-- **Copies.** A record whose raw file is byte for byte a file of a recording
-  or behavior event already in the database (`Sync.copyOf`) is recorded as a
+- **Copies.** A recording or behavior record whose raw file is byte for byte
+  a file of an event of the same type already in the database (`Sync.copyOf`)
+  is recorded as a
   copy of that event, whichever program sent it first: every output becomes a
-  file of that event and its inputs that event's (an edges record), nothing
-  dropped. It is held when that event is not in force (read with
+  file of that event and its inputs that event's (an edges record); its own
+  time, notes and Detail stay in the record kept here, as its note says. An
+  event of another type with the same bytes makes nothing a copy (a behavior
+  session whose file is a recording's is an event of its own), nor does a
+  file with no bytes. It is held when that event is not in force (read with
   `ActiveOnly=false`: retracted, or corrected while its files stayed with it;
   a withdrawn event's files stay active rows), or when the subject the record
   is about -- the one it names, or the one its dataset's session, session
@@ -518,7 +566,9 @@ must keep:
   would read; `WHOLE_NUMBER_COLUMNS` take a whole number, which PostgreSQL
   would otherwise round). Text carried from the database (`Text` /
   `as_stored`) passes as it is.
-- **Nothing loses digits on the way in.** A float is sent as the shortest
+- **Nothing loses digits on the way in.** A cell of a DataFrame is taken from
+  its column (`frame_records`, `cells`), never through `to_dict`, `tolist` or
+  iteration, which make a float32 a Python float. A float is sent as the shortest
   decimal that reads back as the same double (`Decimal(repr(x))`;
   `number_text`), a whole one as a whole number at any size (`exact_number`;
   `72`, not `72.0`; `2.0**53` not `...992.0`), a timestamp with microseconds
@@ -650,6 +700,9 @@ variable yourself.
   same methods), `python tools/check_integration.py --self-test`, `python
   tests/check_matlab_syntax.py` (needs Octave).
 
-CI (`.github/workflows/tests.yml`) runs all of these on Linux, with the
-server's default branch checked out for its schema, and the MATLAB tests that
-need no database on macOS too (job `matlab-macos`).
+CI (`.github/workflows/tests.yml`) runs all of these on Linux, and the MATLAB
+tests that need no database on macOS and Windows too (jobs `matlab-macos` and
+`matlab-windows`). For the schema, a client branch is tested against the server
+branch of the same name when there is one (else, and on `main`, the server's
+default branch), so the two halves of a change are tested together; the
+server's pull request is still merged first.

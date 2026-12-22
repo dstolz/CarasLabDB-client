@@ -44,7 +44,7 @@ function eventId = addBehaviorEvent(obj, opts)
         opts.Paradigm (1,1) string = string(missing)
         opts.Stage (1,1) string = string(missing)
         opts.TrialsCompleted double {mustBeInteger, mustBeScalarOrEmpty} = []
-        opts.Performance (1,1) double = NaN
+        opts.Performance (1,1) {mustBeNumeric, mustBeReal} = NaN
         opts.Reward (1,1) string = string(missing)
     end
 
