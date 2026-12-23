@@ -989,3 +989,88 @@ disk_spelling <- function(folder, relative) {
   }
   paste(parts, collapse = "/")
 }
+
+# ---------------------------------------------------------------------------
+# expect =: what the caller loaded, which the row must still hold
+# ---------------------------------------------------------------------------
+
+# A time of day as the window of a scan directory is written.
+expected_window <- function(x, what) {
+  text <- as_text(x, what)
+  if (is.null(text)) return(NULL)
+  text <- trimws(text)
+  if (!grepl("^([01][0-9]|2[0-3]):[0-5][0-9]$", text)) {
+    caras_stop("invalidWindow", what, " must be a time of day written HH:mm, 00:00 to ",
+               "23:59 (got '", text, "').")
+  }
+  text
+}
+
+# applies_to as stored (the order is compared too): a character vector, or one
+# text "event,artifact" as get_tag_namespaces returns it.
+expected_kinds <- function(x, what) {
+  if (!is_provided(x)) return(NULL)
+  if (length(x) == 1L && is.character(x)) x <- trimws(strsplit(x, ",", fixed = TRUE)[[1]])
+  if (!is.character(x) || anyNA(x) || !all(x %in% ENTITY_KINDS)) {
+    invalid(what, " must be a list of: ", paste(ENTITY_KINDS, collapse = ", "), ".")
+  }
+  x
+}
+
+# Each kind of column as the method that writes it takes its value.
+EXPECT_AS <- list(text = as_text, uuid = check_uuid, date = as_date, time = as_time,
+                  int = as_integer, flag = as_flag, window = expected_window,
+                  kinds = expected_kinds)
+
+# The expect = of an update: a list of list(column, value, kind). EXPECT is the
+# caller's named list, column = the value loaded for it. KINDS is the calling
+# method's fixed vector, column = kind, so a caller's text can only select one
+# of those identifiers (CarasLabDB_invalidValue for another). A value that is
+# not provided (NULL, NA) expects NULL.
+expected_columns <- function(expect, kinds) {
+  if (is.null(expect)) return(list())
+  if (!is.list(expect)) {
+    invalid("expect must be a named list: column name = the value loaded for it.")
+  }
+  each_named(expect, "expect")
+  if (!all(names(expect) %in% names(kinds))) {
+    invalid("expect must name columns from: ", paste(names(kinds), collapse = ", "), ".")
+  }
+  lapply(seq_along(expect), function(i) {
+    name <- names(expect)[i]
+    kind <- kinds[[name]]
+    list(column = name, kind = kind,
+         value = EXPECT_AS[[kind]](expect[[i]], paste0("expect$", name)))
+  })
+}
+
+# "column IS NOT DISTINCT FROM value" for each, the values bound through BOUND
+# as the method sends a value it writes.
+expected_clauses <- function(expected, bound) {
+  vapply(expected, function(e) {
+    value <- if (e$kind == "kinds" && !is.null(e$value)) {
+      bound$text(array_literal(e$value), "::text[]")
+    } else {
+      bound$add(e$value, e$column)
+    }
+    paste0(e$column, " IS NOT DISTINCT FROM ", value)
+  }, character(1))
+}
+
+# ---------------------------------------------------------------------------
+# Path prefixes
+# ---------------------------------------------------------------------------
+
+# The rows whose COLUMN, a stored path, begins with PREFIX, bound through
+# BOUND. starts_with is the definition of the answer (never LIKE: '_' and '%'
+# are ordinary characters in a path). The range beside it is what a
+# text_pattern_ops index can use on PostgreSQL 14 too. It is exact because
+# every stored path is printable ASCII (the server's path CHECKs allow nothing
+# above '~'): every text that begins with PREFIX sorts, bytewise, below
+# PREFIX || chr(127), and nothing else lies between. A prefix that is not
+# printable ASCII still matches nothing, by starts_with.
+starting_with <- function(column, prefix, bound) {
+  text <- bound$text(prefix)
+  paste0("starts_with(", column, ", ", text, ") AND ", column, " ~>=~ ", text, " AND ",
+         column, " ~<~ (", text, " || chr(127))")
+}

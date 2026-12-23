@@ -162,6 +162,14 @@ classdef Api
     %     23   Help: labclient.Help (url, open, settings), the pages of the
     %          client's wiki by the topics of wiki/help-topics.json; every
     %          window of the package has a Help button and F1.
+    %     24   CarasLabDB's in-place updates take Expect= (a struct, column =
+    %          the value loaded): updateSubject, updateSession, updateProject,
+    %          updateProjectMember, updateProjectArtifact, updateBreederPair,
+    %          updateLitter, updateProtocol, setProtocolSpeciesLimit,
+    %          updateScanDirectory, updateTagNamespace and
+    %          updateVariableDefinition write only if the row still holds it,
+    %          decided in the statement that writes, else
+    %          CarasLabDB:rowChanged with nothing written.
     %
     %   The version is about what programs call. The format of a record
     %   (labclient.Bundles.Format) and the schema of the database
@@ -172,7 +180,7 @@ classdef Api
     %   See also labclient.Bundles, labclient.Sync, labclient.CarasBackend.
 
     properties (Constant)
-        Version = 23   % see the list above when this changes, and add to it
+        Version = 24   % see the list above when this changes, and add to it
     end
 
     methods (Static)

@@ -122,7 +122,7 @@ CarasLabDB$set("public", "add_project", function(name, description = NULL, start
 # their own (update_project_member, update_project_artifact, remove_*).
 CarasLabDB$set("public", "update_project", function(
     project_id, name = NULL, description = NULL, protocol_ids = NULL, started_on = NULL,
-    is_active = NULL, notes = NULL, clear = NULL) {
+    is_active = NULL, notes = NULL, clear = NULL, expect = NULL) {
   name <- as_text(name, "name")
   if (!is.null(name) && !nzchar(trimws(name))) invalid("name cannot be blank.")
   values <- list()
@@ -133,9 +133,14 @@ CarasLabDB$set("public", "update_project", function(
   values <- set_if(values, "is_active", as_flag(is_active, "is_active"))
   values <- set_if(values, "notes", as_text(notes, "notes"))
   values <- apply_clear(values, clear, c("description", "protocol_ids", "started_on", "notes"))
+  expected <- expected_columns(expect, c(
+    project_id = "uuid", name = "text", description = "text", started_on = "date",
+    is_active = "flag", created_at = "time", created_by = "uuid", protocol_ids = "text",
+    notes = "text", created_login = "text"))
   # A wrong project_id would otherwise update zero rows and report success.
   changed <- private$update("project", values, "project_id",
-                            required(check_uuid(project_id, "project_id"), "project_id"))
+                            required(check_uuid(project_id, "project_id"), "project_id"),
+                            expected)
   if (identical(as.integer(changed), 0L)) {
     caras_stop("projectNotFound", "No project with id ", project_id, ".")
   }
@@ -155,15 +160,23 @@ CarasLabDB$set("public", "add_project_member", function(project_id, person_id, r
 # one) the role is cleared: the role is the only thing a membership row holds
 # besides its key. The previous row is kept in lab.row_history.
 # CarasLabDB_projectMemberNotFound when the person is not a member.
-CarasLabDB$set("public", "update_project_member", function(project_id, person_id, role = NULL) {
+CarasLabDB$set("public", "update_project_member", function(project_id, person_id, role = NULL,
+                                                           expect = NULL) {
   role <- as_text(role, "role")
   if (!is.null(role) && !nzchar(trimws(role))) role <- NULL   # a blank role is no role
+  expected <- expected_columns(expect, c(
+    project_id = "uuid", person_id = "uuid", role = "text", added_at = "time"))
   bound <- binder()
   set_role <- bound$add(role, "role")
   key <- project_member_key(project_id, person_id, bound)
+  conditions <- paste(c(key, expected_clauses(expected, bound)), collapse = " AND ")
   rows <- private$fetch(paste0("UPDATE ", private$t("project_member"), " SET role = ",
-                               set_role, " WHERE ", key, " RETURNING project_id"),
+                               set_role, " WHERE ", conditions, " RETURNING project_id"),
                         bound$values())
+  if (!nrow(rows) && length(expected)) {
+    private$row_changed("project_member",
+                        function(b) project_member_key(project_id, person_id, b), expected)
+  }
   if (!nrow(rows)) {
     caras_stop("projectMemberNotFound", "Person ", person_id, " is not a member of project ",
                project_id, ".")
@@ -226,7 +239,8 @@ CarasLabDB$set("public", "add_project_artifact", function(
 #                              clear = c("storage_root_id", "relative_path"))
 CarasLabDB$set("public", "update_project_artifact", function(
     project_artifact_id, title = NULL, kind = NULL, content_type = NULL, uri = NULL,
-    storage_root_id = NULL, relative_path = NULL, description = NULL, clear = NULL) {
+    storage_root_id = NULL, relative_path = NULL, description = NULL, clear = NULL,
+    expect = NULL) {
   check_member(kind, c("file", "google_doc", "google_sheet", "url", "other"), "kind")
   title <- as_text(title, "title")
   if (!is.null(title) && !nzchar(trimws(title))) invalid("title cannot be blank.")
@@ -240,9 +254,13 @@ CarasLabDB$set("public", "update_project_artifact", function(
   values <- set_if(values, "description", as_text(description, "description"))
   values <- apply_clear(values, clear, c("content_type", "uri", "storage_root_id",
                                          "relative_path", "description"))
+  expected <- expected_columns(expect, c(
+    project_artifact_id = "uuid", project_id = "uuid", title = "text", kind = "text",
+    content_type = "text", uri = "text", storage_root_id = "int", relative_path = "text",
+    description = "text", created_at = "time", created_by = "uuid"))
   changed <- private$update("project_artifact", values, "project_artifact_id",
                             required(check_uuid(project_artifact_id, "project_artifact_id"),
-                                     "project_artifact_id"))
+                                     "project_artifact_id"), expected)
   if (identical(as.integer(changed), 0L)) {
     caras_stop("projectArtifactNotFound", "No project document with id ",
                project_artifact_id, ".")
@@ -310,6 +328,13 @@ CarasLabDB$set("public", "add_session", function(
   private$insert_returning("session", values, "session_id")
 })
 
+# expect = (on every in-place update) is a named list, column = the value you
+# loaded for it: the row is written only if each still holds it, decided in
+# the UPDATE itself, so nobody's change between your read and your write is
+# overwritten; otherwise CarasLabDB_rowChanged, naming what each holds now,
+# and nothing is written. NA or NULL expects NULL (list(notes = NULL) keeps
+# the name; x$notes <- NULL removes it).
+#
 # In-place update of a subject row (lab.row_history records the change).
 # Only the arguments supplied are changed. clear = names columns to set to
 # NULL, any of species_code, strain, genotype, source, date_of_birth, notes.
@@ -317,7 +342,8 @@ CarasLabDB$set("public", "add_session", function(
 # administrator's lab.fn_rename_subject.
 CarasLabDB$set("public", "update_subject", function(
     subject_id, project_id = NULL, species_code = NULL, sex = NULL, strain = NULL,
-    genotype = NULL, source = NULL, date_of_birth = NULL, notes = NULL, clear = NULL) {
+    genotype = NULL, source = NULL, date_of_birth = NULL, notes = NULL, clear = NULL,
+    expect = NULL) {
   check_member(sex, c("M", "F", "U"), "sex")
   values <- list()
   values <- set_if(values, "project_id", check_uuid(project_id, "project_id"))
@@ -330,10 +356,15 @@ CarasLabDB$set("public", "update_subject", function(
   values <- set_if(values, "notes", as_text(notes, "notes"))
   values <- apply_clear(values, clear, c("species_code", "strain", "genotype", "source",
                                          "date_of_birth", "notes"))
+  expected <- expected_columns(expect, c(
+    subject_id = "text", project_id = "uuid", species_code = "text", sex = "text",
+    strain = "text", genotype = "text", source = "text", date_of_birth = "date", notes = "text",
+    created_at = "time", created_by = "uuid", created_login = "text"))
   # subject_id is a hand-typed natural key, so a typo would otherwise update
   # zero rows and report success.
   changed <- private$update("subject", values, "subject_id",
-                            required(as_text(subject_id, "subject_id"), "subject_id"))
+                            required(as_text(subject_id, "subject_id"), "subject_id"),
+                            expected)
   if (identical(as.integer(changed), 0L)) {
     caras_stop("subjectNotFound", "No subject with id ", subject_id, ".")
   }
@@ -345,7 +376,8 @@ CarasLabDB$set("public", "update_subject", function(
 # subject_id are never changed.
 CarasLabDB$set("public", "update_session", function(
     session_id, label = NULL, storage_root_id = NULL, relative_path = NULL,
-    started_at = NULL, ended_at = NULL, rig = NULL, notes = NULL, clear = NULL) {
+    started_at = NULL, ended_at = NULL, rig = NULL, notes = NULL, clear = NULL,
+    expect = NULL) {
   values <- list()
   values <- set_if(values, "label", as_text(label, "label"))
   values <- set_if(values, "storage_root_id", as_integer(storage_root_id, "storage_root_id"))
@@ -355,8 +387,13 @@ CarasLabDB$set("public", "update_session", function(
   values <- set_if(values, "rig", as_text(rig, "rig"))
   values <- set_if(values, "notes", as_text(notes, "notes"))
   values <- apply_clear(values, clear, c("started_at", "ended_at", "rig", "notes"))
+  expected <- expected_columns(expect, c(
+    session_id = "uuid", subject_id = "text", label = "text", storage_root_id = "int",
+    relative_path = "text", started_at = "time", ended_at = "time", rig = "text",
+    notes = "text", created_at = "time", created_by = "uuid", created_login = "text"))
   changed <- private$update("session", values, "session_id",
-                            required(check_uuid(session_id, "session_id"), "session_id"))
+                            required(check_uuid(session_id, "session_id"), "session_id"),
+                            expected)
   if (identical(as.integer(changed), 0L)) {
     caras_stop("sessionNotFound", "No session with id ", session_id, ".")
   }

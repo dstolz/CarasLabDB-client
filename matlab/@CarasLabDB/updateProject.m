@@ -29,6 +29,11 @@ function updateProject(obj, projectId, opts)
 %                     "description", "protocol_ids", "started_on", "notes".
 %                     (name and is_active cannot be NULL.) A column cannot be
 %                     both cleared and set: that raises CarasLabDB:clearAndSet.
+%       Expect      - a struct, column = the value you loaded for it: the row
+%                     is written only if each still holds it, decided in the
+%                     UPDATE itself; else CarasLabDB:rowChanged and nothing is
+%                     written (see UPDATESUBJECT). missing, NaN, NaT or []
+%                     expects NULL; a time needs its zone.
 %
 %   Example:
 %       db.updateProject(pid, ProtocolIds="R-JAN-25-03", Notes="renewed");
@@ -48,6 +53,7 @@ function updateProject(obj, projectId, opts)
         opts.IsActive logical {mustBeScalarOrEmpty} = []
         opts.Notes (1,1) string = string(missing)
         opts.Clear (1,:) string = strings(1, 0)
+        opts.Expect (1,1) struct = struct()
     end
 
     if ~ismissing(opts.Name) && strlength(strtrim(opts.Name)) == 0
@@ -67,9 +73,15 @@ function updateProject(obj, projectId, opts)
     % nullable ones, so the names never reach the SQL as caller text.
     s = obj.pApplyClear(s, opts.Clear, ["description", "protocol_ids", "started_on", "notes"]);
 
+    expected = obj.pExpect(opts.Expect, struct( ...
+        "project_id", "uuid", "name", "text", "description", "text", "started_on", "date", ...
+        "is_active", "flag", "created_at", "time", "created_by", "uuid", ...
+        "protocol_ids", "text", "notes", "text", "created_login", "text"));
+
     % A wrong project_id would otherwise update zero rows and report success;
     % RETURNING reports the row count.
-    n = obj.pUpdate(obj.pT("project"), s, "project_id = " + obj.sqlLiteral(projectId), "project_id");
+    n = obj.pUpdate(obj.pT("project"), s, "project_id = " + obj.sqlLiteral(projectId), "project_id", ...
+        expected);
     if n == 0
         error("CarasLabDB:projectNotFound", "No project with id %s.", projectId);
     end

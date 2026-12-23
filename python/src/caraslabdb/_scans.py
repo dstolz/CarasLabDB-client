@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from . import _values as V
@@ -11,7 +10,6 @@ from ._reference import _apply_clear, _set
 from ._rows import Rows
 
 _MODES = ("off", "report", "register")
-_WINDOW_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
 def _scan_window(start: Any, end: Any) -> tuple[str | None, str | None]:
@@ -31,7 +29,7 @@ def _scan_window(start: Any, end: Any) -> tuple[str | None, str | None]:
         return None, None
     start, end = start.strip(), end.strip()
     for name, value in (("window_start", start), ("window_end", end)):
-        if not _WINDOW_RE.fullmatch(value):
+        if not V.WINDOW_RE.fullmatch(value):
             raise CarasLabDBError(
                 "invalidWindow",
                 f"{name} must be a time of day written HH:mm, 00:00 to 23:59 (got '{value}').")
@@ -138,7 +136,8 @@ class Scans:
                               window_start: str | None = None, window_end: str | None = None,
                               min_age_min: int | None = None, mode: str | None = None,
                               rig: str | None = None, pair_with: int | None = None,
-                              notes: str | None = None, clear: Any = None) -> None:
+                              notes: str | None = None, clear: Any = None,
+                              expect: dict | None = None) -> None:
         """Change a listed directory in place (lab.row_history records the change).
 
         Only the arguments supplied are changed. clear= names what to set to
@@ -147,6 +146,12 @@ class Scans:
         searched, its storage root, path, layout and time zone are frozen:
         the database refuses to change them. An id that matches no directory
         raises "scanDirectoryNotFound".
+
+        expect= (column of lab.scan_directory -> the value loaded) writes only
+        if the row still holds it, else "rowChanged" (see update_subject).
+        The window's columns are window_start and window_end, "HH:mm" text
+        (get_scan_directories returns them as window_start_text and
+        window_end_text).
         """
         V.check_member(mode, _MODES, "mode")
         start, end = _scan_window(window_start, window_end)
@@ -174,7 +179,14 @@ class Scans:
         _set(values, "notes", V.as_text(notes, "notes"))
         _apply_clear(values, columns, ("window_start", "window_end", "rig", "pair_with", "notes"))
         scan_directory_id = V.as_integer(scan_directory_id, "scan_directory_id")
-        if self._update("scan_directory", values, "scan_directory_id", scan_directory_id) == 0:
+        expected = V.expected(expect, {
+            "scan_directory_id": "int", "storage_root_id": "int", "relative_path": "text",
+            "layout": "text", "rig": "text", "pair_with": "int", "time_zone": "text",
+            "scan_interval_min": "int", "window_start": "window", "window_end": "window",
+            "min_age_min": "int", "mode": "text", "mode_changed_at": "time", "notes": "text",
+            "created_at": "time", "created_by": "uuid", "created_login": "text"})
+        if self._update("scan_directory", values, "scan_directory_id", scan_directory_id,
+                        expected) == 0:
             raise CarasLabDBError(
                 "scanDirectoryNotFound", f"No scan directory with id {scan_directory_id}.")
 
@@ -230,9 +242,10 @@ class Scans:
             clauses.append("f.storage_root_id = %s")
             params.append(V.as_integer(storage_root_id, "storage_root_id"))
         if V.is_provided(path_prefix):
-            # starts_with, never LIKE: '_' and '%' are ordinary characters in a path.
-            clauses.append("starts_with(f.relative_path, %s)")
-            params.append(V.as_text(path_prefix, "path_prefix"))
+            clause, bound = self._starting_with("f.relative_path",
+                                                V.as_text(path_prefix, "path_prefix"))
+            clauses.append(clause)
+            params.extend(bound)
         if V.is_provided(status):
             clauses.append("f.status = %s")
             params.append(status)

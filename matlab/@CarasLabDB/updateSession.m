@@ -22,6 +22,11 @@ function updateSession(obj, sessionId, opts)
 %                       storage_root_id and relative_path cannot be NULL.)
 %                       A column cannot be both cleared and set: that raises
 %                       CarasLabDB:clearAndSet.
+%       Expect      - a struct, column = the value you loaded for it: the row
+%                     is written only if each still holds it, decided in the
+%                     UPDATE itself; else CarasLabDB:rowChanged and nothing is
+%                     written (see UPDATESUBJECT). missing, NaN, NaT or []
+%                     expects NULL; a time needs its zone.
 %
 %   Example:
 %       db.updateSession(sid, Rig="rig-B");
@@ -40,6 +45,7 @@ function updateSession(obj, sessionId, opts)
         opts.Rig (1,1) string = string(missing)
         opts.Notes (1,1) string = string(missing)
         opts.Clear (1,:) string = strings(1, 0)
+        opts.Expect (1,1) struct = struct()
     end
 
     s = struct();
@@ -54,9 +60,15 @@ function updateSession(obj, sessionId, opts)
     % nullable ones, so the names never reach the SQL as caller text.
     s = obj.pApplyClear(s, opts.Clear, ["started_at", "ended_at", "rig", "notes"]);
 
+    expected = obj.pExpect(opts.Expect, struct( ...
+        "session_id", "uuid", "subject_id", "text", "label", "text", "storage_root_id", "int", ...
+        "relative_path", "text", "started_at", "time", "ended_at", "time", "rig", "text", ...
+        "notes", "text", "created_at", "time", "created_by", "uuid", "created_login", "text"));
+
     % A wrong session_id would otherwise update zero rows and report success;
     % RETURNING reports the row count.
-    n = obj.pUpdate(obj.pT("session"), s, "session_id = " + obj.sqlLiteral(sessionId), "session_id");
+    n = obj.pUpdate(obj.pT("session"), s, "session_id = " + obj.sqlLiteral(sessionId), "session_id", ...
+        expected);
     if n == 0
         error("CarasLabDB:sessionNotFound", "No session with id %s.", sessionId);
     end

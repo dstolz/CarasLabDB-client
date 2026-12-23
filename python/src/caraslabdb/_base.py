@@ -333,12 +333,15 @@ class Base:
         return out
 
     def _update(self, table: str, values: Mapping[str, Any], key_column: str,
-                key_value: Any) -> int | None:
+                key_value: Any, expected: Sequence[tuple[str, str, list]] = ()) -> int | None:
         """UPDATE the row whose KEY_COLUMN is KEY_VALUE; the number of rows changed.
 
         None, with a warning, when VALUES is empty and nothing was sent:
         reporting success for a call that changed nothing is how a caller
-        ends up believing an edit was saved when it was not.
+        ends up believing an edit was saved when it was not. EXPECTED
+        (_values.expected) adds the caller's expect= conditions to the same
+        statement; when then nothing is updated and the key does match a
+        row, "rowChanged" is raised.
         """
         if not values:
             warn("nothingToUpdate",
@@ -347,10 +350,71 @@ class Base:
         names, placeholders, params = self._columns(values)
         assignments = ", ".join(f"{n} = {p}" for n, p in zip(names, placeholders))
         key_placeholder, key_params = V.bind(key_value, key_column)
+        conditions, expect_params = self._still(expected)
         rows = self._fetch(
-            f"UPDATE {self._t(table)} SET {assignments} WHERE {key_column} = {key_placeholder} "
-            f"RETURNING {key_column}", params + key_params)
+            f"UPDATE {self._t(table)} SET {assignments} WHERE {key_column} = {key_placeholder}"
+            f"{conditions} RETURNING {key_column}", params + key_params + expect_params)
+        if not rows and expected:
+            self._row_changed(table, f"{key_column} = {key_placeholder}", key_params, expected)
         return len(rows)
+
+    @staticmethod
+    def _still(expected: Sequence[tuple[str, str, list]]) -> tuple[str, list]:
+        """The " AND column IS NOT DISTINCT FROM value" of each expect= column, and its parameters."""
+        clauses = "".join(f" AND {column} IS NOT DISTINCT FROM {placeholder}"
+                          for column, placeholder, _ in expected)
+        return clauses, [p for _, _, bound in expected for p in bound]
+
+    def _row_changed(self, table: str, key_sql: str, key_params: list,
+                     expected: Sequence[tuple[str, str, list]]) -> None:
+        """"rowChanged" when the row KEY_SQL names exists; else return.
+
+        Called after an UPDATE that carried expect= conditions changed
+        nothing. One read says, by the same conditions, which columns differ
+        and what each holds, as the text PostgreSQL prints. A key that
+        matches no row returns, and the caller raises its own "not found".
+        Nothing is written here.
+        """
+        select, params = [], []
+        for i, (column, placeholder, bound) in enumerate(expected):
+            select.append(f"({column} IS NOT DISTINCT FROM {placeholder}) AS same_{i}, "
+                          f"{column}::text AS held_{i}")
+            params.extend(bound)
+        rows = self._fetch(f"SELECT {', '.join(select)} FROM {self._t(table)} WHERE {key_sql}",
+                           params + key_params)
+        if not rows:
+            return
+        row = rows[0]
+        held = [(column, "holds no value (NULL)" if row[f"held_{i}"] is None
+                 else f"holds \"{row[f'held_{i}']}\"", row[f"same_{i}"])
+                for i, (column, _, _) in enumerate(expected)]
+        differ = [f"{column} {said}" for column, said, same in held if not same]
+        if differ:
+            why = ("the row no longer holds what was expected. " + "; ".join(differ)
+                   + " (as the database holds it now; it may have changed again since).")
+        else:
+            why = ("the row did not hold what was expected when it was to be written, though "
+                   "it does now: it has changed again since. "
+                   + "; ".join(f"{column} {said}" for column, said, _ in held) + ".")
+        raise CarasLabDBError(
+            "rowChanged",
+            f"{self._t(table)} was not changed: {why} Nothing was written; read the row again.")
+
+    @staticmethod
+    def _starting_with(column: str, prefix: str) -> tuple[str, list]:
+        """The rows whose COLUMN, a stored path, begins with PREFIX: a clause and its parameters.
+
+        starts_with is the definition of the answer (never LIKE: '_' and '%'
+        are ordinary characters in a path). The range beside it is what a
+        text_pattern_ops index can use on PostgreSQL 14 too. It is exact
+        because every stored path is printable ASCII (the server's path
+        CHECKs allow nothing above '~'): every text that begins with PREFIX
+        sorts, bytewise, below PREFIX || chr(127), and nothing else lies
+        between. A prefix that is not printable ASCII still matches nothing,
+        by starts_with.
+        """
+        return (f"starts_with({column}, %s) AND {column} ~>=~ %s AND {column} ~<~ (%s || chr(127))",
+                [prefix] * 3)
 
     def _where(self, filters: Mapping[str, Any],
                extra: Sequence[tuple[str, list]] = ()) -> tuple[str, list]:

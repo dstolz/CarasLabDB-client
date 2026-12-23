@@ -39,8 +39,7 @@ function T = getScanFiles(obj, opts)
         clauses(end+1) = "f.storage_root_id = " + obj.sqlLiteral(opts.StorageRootId);
     end
     if obj.pIsProvided(opts.PathPrefix)
-        % starts_with, never LIKE: '_' and '%' are ordinary characters in a path.
-        clauses(end+1) = "starts_with(f.relative_path, " + obj.sqlLiteral(opts.PathPrefix) + ")";
+        clauses(end+1) = obj.pPrefixWhere("f.relative_path", opts.PathPrefix);
     end
     if obj.pIsProvided(opts.Status)
         clauses(end+1) = "f.status = " + obj.sqlLiteral(opts.Status);

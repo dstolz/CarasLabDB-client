@@ -191,6 +191,25 @@ Key behaviors baked into the class:
   RETURNING`) goes through `pWrite`, and a key that matches nothing is an
   error (`CarasLabDB:projectNotFound`, `projectMemberNotFound`,
   `projectArtifactNotFound`).
+- **`Expect=` on every in-place edit** (`updateSubject`, `updateSession`,
+  `updateProject`, `updateProjectMember`, `updateProjectArtifact`,
+  `updateBreederPair`, `updateLitter`, `updateProtocol`,
+  `setProtocolSpeciesLimit`, `updateScanDirectory`, `updateTagNamespace`,
+  `updateVariableDefinition`; a new update method takes it too): column =
+  the value the caller loaded. The database compares, in the writing
+  statement (`column IS NOT DISTINCT FROM value`), never a read before it.
+  The names come from the method's own fixed list, column to kind, which
+  holds every column of its table; each value is sent as that column is
+  written (`pExpect`; Python `_values.expected`; R `expected_columns`). No
+  row updated and the key matches one: `rowChanged`, one read naming each
+  differing column's `::text` (`pRowChanged`, `_row_changed`, `row_changed`).
+  Without it the statement is as before. For an approved number, `approved_n`
+  expected NULL (and nothing expected that is not) only inserts, `ON CONFLICT
+  DO NOTHING`; any other expectation only updates.
+- **A path-prefix search is `starts_with` and a range** (`pPrefixWhere`;
+  Python `_starting_with`; R `starting_with`): `~>=~ prefix` and `~<~ (prefix
+  || chr(127))`, which a `text_pattern_ops` index uses on PostgreSQL 14 too
+  and which is exact because stored paths are printable ASCII.
 - Retraction and housekeeping: `retractEvent(id, reason)` /
   `retractArtifact(id, reason)` (through `lab.fn_retract`), `checkIntegrity()`
   (`lab.fn_check_integrity()`), `addHusbandryBatch(T, OccurredAt=)` (one
@@ -289,7 +308,8 @@ Key behaviors baked into the class:
   message. Intervals and the minimum age travel as whole minutes and window
   times as `HH:mm` text; the class checks the window and the mode before any
   SQL, and never the overlap, the time zone or the freeze, which are the
-  database's. `PathPrefix=` is `starts_with`, never `LIKE`.
+  database's. `PathPrefix=` is `starts_with`, never `LIKE` (with the range
+  above).
 
 ## The shared client (`+labclient`)
 

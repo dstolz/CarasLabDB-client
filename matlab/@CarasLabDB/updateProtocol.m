@@ -21,6 +21,11 @@ function updateProtocol(obj, code, opts)
 %       Clear       - columns to set to NULL, any of "title",
 %                     "description", "approved_on", "expires_on". A column
 %                     cannot be both cleared and set (CarasLabDB:clearAndSet).
+%       Expect      - a struct, column = the value you loaded for it: the row
+%                     is written only if each still holds it, decided in the
+%                     UPDATE itself; else CarasLabDB:rowChanged and nothing is
+%                     written (see UPDATESUBJECT). missing, NaN, NaT or []
+%                     expects NULL; a time needs its zone.
 %
 %   A code that matches no protocol is CarasLabDB:protocolNotFound.
 %
@@ -37,6 +42,7 @@ function updateProtocol(obj, code, opts)
         opts.ApprovedOn (1,1) datetime = NaT
         opts.ExpiresOn (1,1) datetime = NaT
         opts.Clear (1,:) string = strings(1, 0)
+        opts.Expect (1,1) struct = struct()
     end
 
     s = struct();
@@ -46,7 +52,12 @@ function updateProtocol(obj, code, opts)
     s = CarasLabDB.pSetDate(s, "expires_on", opts.ExpiresOn);
     s = obj.pApplyClear(s, opts.Clear, ["title", "description", "approved_on", "expires_on"]);
 
-    n = obj.pUpdate(obj.pT("protocol"), s, "code = " + obj.sqlLiteral(code), "code");
+    expected = obj.pExpect(opts.Expect, struct( ...
+        "code", "text", "title", "text", "description", "text", "approved_on", "date", ...
+        "expires_on", "date", "created_at", "time", "created_by", "uuid", ...
+        "created_login", "text"));
+
+    n = obj.pUpdate(obj.pT("protocol"), s, "code = " + obj.sqlLiteral(code), "code", expected);
     if n == 0
         error("CarasLabDB:protocolNotFound", "No protocol with code %s.", code);
     end

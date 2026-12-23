@@ -438,7 +438,10 @@ CarasLabDB <- R6::R6Class(
     # changed. NA, with a warning, when VALUES is empty and nothing was
     # sent: reporting success for a call that changed nothing is how a
     # caller ends up believing an edit was saved when it was not.
-    update = function(table, values, key_column, key_value) {
+    # EXPECTED (expected_columns) adds the caller's expect = conditions to the
+    # same statement; when then nothing is updated and the key does match a
+    # row, CarasLabDB_rowChanged is raised.
+    update = function(table, values, key_column, key_value, expected = list()) {
       if (!length(values)) {
         caras_warn("nothingToUpdate", "No columns were supplied; ", private$t(table),
                    " was not changed.")
@@ -448,10 +451,53 @@ CarasLabDB <- R6::R6Class(
       cols <- private$columns(values, bound)
       assignments <- paste(paste0(cols$names, " = ", cols$placeholders), collapse = ", ")
       key <- bound$add(key_value, key_column)
+      conditions <- paste(c(paste0(key_column, " = ", key),
+                            expected_clauses(expected, bound)), collapse = " AND ")
       rows <- private$fetch(
-        paste0("UPDATE ", private$t(table), " SET ", assignments, " WHERE ", key_column,
-               " = ", key, " RETURNING ", key_column), bound$values())
+        paste0("UPDATE ", private$t(table), " SET ", assignments, " WHERE ", conditions,
+               " RETURNING ", key_column), bound$values())
+      if (!nrow(rows) && length(expected)) {
+        private$row_changed(table, function(b) {
+          paste0(key_column, " = ", b$add(key_value, key_column))
+        }, expected)
+      }
       nrow(rows)
+    },
+
+    # CarasLabDB_rowChanged when the row KEY names exists; else return. Called
+    # after an UPDATE that carried expect = conditions changed nothing. One
+    # read says, by the same conditions, which columns differ and what each
+    # holds, as the text PostgreSQL prints. KEY(binder) is the WHERE clause
+    # naming the row. A key that matches no row returns, and the caller raises
+    # its own "not found". Nothing is written here.
+    row_changed = function(table, key, expected) {
+      bound <- binder()
+      clauses <- expected_clauses(expected, bound)
+      columns <- vapply(expected, `[[`, character(1), "column")
+      select <- paste0("(", clauses, ") AS same_", seq_along(columns), ", ", columns,
+                       "::text AS held_", seq_along(columns), collapse = ", ")
+      where <- key(bound)
+      rows <- private$fetch(paste0("SELECT ", select, " FROM ", private$t(table),
+                                   " WHERE ", where), bound$values())
+      if (!nrow(rows)) return(invisible(NULL))
+      held <- vapply(seq_along(columns), function(i) {
+        value <- rows[[paste0("held_", i)]][1]
+        paste(columns[i], if (is.na(value)) "holds no value (NULL)"
+              else paste0("holds \"", value, "\""))
+      }, character(1))
+      differs <- vapply(seq_along(columns), function(i) {
+        !isTRUE(as.logical(rows[[paste0("same_", i)]][1]))
+      }, logical(1))
+      why <- if (any(differs)) {
+        paste0("the row no longer holds what was expected. ",
+               paste(held[differs], collapse = "; "),
+               " (as the database holds it now; it may have changed again since).")
+      } else {
+        paste0("the row did not hold what was expected when it was to be written, though ",
+               "it does now: it has changed again since. ", paste(held, collapse = "; "), ".")
+      }
+      caras_stop("rowChanged", private$t(table), " was not changed: ", why,
+                 " Nothing was written; read the row again.")
     },
 
     # A WHERE clause of ANDed equality tests from a column -> value list,

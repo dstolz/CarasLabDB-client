@@ -113,12 +113,14 @@ CarasLabDB$set("public", "add_scan_directory", function(
 # "pair_with", "notes". Once the directory has been searched, its storage
 # root, path, layout and time zone are frozen: the database refuses to change
 # them. An id that matches no directory raises
-# CarasLabDB_scanDirectoryNotFound.
+# CarasLabDB_scanDirectoryNotFound. expect = (see update_subject) names the
+# table's columns: the window's are window_start and window_end, "HH:mm" text
+# (get_scan_directories returns them as window_start_text, window_end_text).
 CarasLabDB$set("public", "update_scan_directory", function(
     scan_directory_id, storage_root_id = NULL, relative_path = NULL, layout = NULL,
     time_zone = NULL, scan_interval_min = NULL, window_start = NULL, window_end = NULL,
     min_age_min = NULL, mode = NULL, rig = NULL, pair_with = NULL, notes = NULL,
-    clear = NULL) {
+    clear = NULL, expect = NULL) {
   check_member(mode, SCAN_MODES, "mode")
   window <- scan_window(window_start, window_end)
   clearable <- c("window", "rig", "pair_with", "notes")
@@ -148,7 +150,14 @@ CarasLabDB$set("public", "update_scan_directory", function(
                         c("window_start", "window_end", "rig", "pair_with", "notes"))
   scan_directory_id <- required(as_integer(scan_directory_id, "scan_directory_id"),
                                 "scan_directory_id")
-  changed <- private$update("scan_directory", values, "scan_directory_id", scan_directory_id)
+  expected <- expected_columns(expect, c(
+    scan_directory_id = "int", storage_root_id = "int", relative_path = "text", layout = "text",
+    rig = "text", pair_with = "int", time_zone = "text", scan_interval_min = "int",
+    window_start = "window", window_end = "window", min_age_min = "int", mode = "text",
+    mode_changed_at = "time", notes = "text", created_at = "time", created_by = "uuid",
+    created_login = "text"))
+  changed <- private$update("scan_directory", values, "scan_directory_id", scan_directory_id,
+                            expected)
   if (identical(as.integer(changed), 0L)) {
     caras_stop("scanDirectoryNotFound", "No scan directory with id ",
                number_text(scan_directory_id), ".")
@@ -205,9 +214,8 @@ CarasLabDB$set("public", "get_scan_files", function(
                                  bound$add(as_integer(storage_root_id, "storage_root_id"))))
   }
   if (is_provided(path_prefix)) {
-    # starts_with, never LIKE: '_' and '%' are ordinary characters in a path.
-    clauses <- c(clauses, paste0("starts_with(f.relative_path, ",
-                                 bound$text(as_text(path_prefix, "path_prefix")), ")"))
+    clauses <- c(clauses, starting_with("f.relative_path",
+                                        as_text(path_prefix, "path_prefix"), bound))
   }
   if (is_provided(status)) {
     clauses <- c(clauses, paste0("f.status = ", bound$text(status)))

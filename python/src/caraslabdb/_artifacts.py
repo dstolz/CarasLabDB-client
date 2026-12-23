@@ -264,9 +264,8 @@ class Artifacts:
             where.append((f"relative_path = {self._t('fn_normalized_path')}(%s)",
                           [relative_path]))
         if V.is_provided(path_prefix):
-            # starts_with, never LIKE: '_' and '%' are ordinary characters in a path.
-            where.append(("starts_with(relative_path, %s)",
-                          [V.as_text(path_prefix, "path_prefix")]))
+            where.append(self._starting_with("relative_path",
+                                             V.as_text(path_prefix, "path_prefix")))
         return self._select_from(table, filters, order_by="created_at DESC, artifact_id",
                                  limit=limit, where=where)
 

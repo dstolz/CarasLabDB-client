@@ -24,6 +24,11 @@ function updateProjectArtifact(obj, projectArtifactId, opts)
 %                       "content_type", "uri", "storage_root_id",
 %                       "relative_path", "description". A column cannot be
 %                       both cleared and set: that raises CarasLabDB:clearAndSet.
+%       Expect      - a struct, column = the value you loaded for it: the row
+%                     is written only if each still holds it, decided in the
+%                     UPDATE itself; else CarasLabDB:rowChanged and nothing is
+%                     written (see UPDATESUBJECT). missing, NaN, NaT or []
+%                     expects NULL; a time needs its zone.
 %
 %   A "file" is located by StorageRootId and RelativePath and has no Uri;
 %   every other kind is located by Uri and has neither. The database's CHECK
@@ -49,6 +54,7 @@ function updateProjectArtifact(obj, projectArtifactId, opts)
         opts.RelativePath (1,1) string = string(missing)
         opts.Description (1,1) string = string(missing)
         opts.Clear (1,:) string = strings(1, 0)
+        opts.Expect (1,1) struct = struct()
     end
 
     obj.pCheckMember(opts.Kind, ["file", "google_doc", "google_sheet", "url", "other"], "Kind");
@@ -69,8 +75,14 @@ function updateProjectArtifact(obj, projectArtifactId, opts)
     s = obj.pApplyClear(s, opts.Clear, ...
         ["content_type", "uri", "storage_root_id", "relative_path", "description"]);
 
+    expected = obj.pExpect(opts.Expect, struct( ...
+        "project_artifact_id", "uuid", "project_id", "uuid", "title", "text", "kind", "text", ...
+        "content_type", "text", "uri", "text", "storage_root_id", "int", ...
+        "relative_path", "text", "description", "text", "created_at", "time", ...
+        "created_by", "uuid"));
+
     n = obj.pUpdate(obj.pT("project_artifact"), s, ...
-        "project_artifact_id = " + obj.sqlLiteral(projectArtifactId), "project_artifact_id");
+        "project_artifact_id = " + obj.sqlLiteral(projectArtifactId), "project_artifact_id", expected);
     if n == 0
         error("CarasLabDB:projectArtifactNotFound", ...
             "No project document with id %s.", projectArtifactId);

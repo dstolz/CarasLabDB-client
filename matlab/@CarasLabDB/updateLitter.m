@@ -24,6 +24,11 @@ function updateLitter(obj, litterId, opts)
 %                         "scheduled_wean_on", "claimed_by", "notes". A
 %                         column cannot be both cleared and set
 %                         (CarasLabDB:clearAndSet).
+%       Expect      - a struct, column = the value you loaded for it: the row
+%                     is written only if each still holds it, decided in the
+%                     UPDATE itself; else CarasLabDB:rowChanged and nothing is
+%                     written (see UPDATESUBJECT). missing, NaN, NaT or []
+%                     expects NULL; a time needs its zone.
 %
 %   A litter_id that matches no litter is CarasLabDB:litterNotFound.
 %
@@ -43,6 +48,7 @@ function updateLitter(obj, litterId, opts)
         opts.ClaimedBy (1,1) string = string(missing)
         opts.Notes (1,1) string = string(missing)
         opts.Clear (1,:) string = strings(1, 0)
+        opts.Expect (1,1) struct = struct()
     end
 
     s = struct();
@@ -56,7 +62,13 @@ function updateLitter(obj, litterId, opts)
     s = obj.pApplyClear(s, opts.Clear, ["pair_code", "litter_number", "born_on", "n_pups", ...
         "scheduled_wean_on", "claimed_by", "notes"]);
 
-    n = obj.pUpdate(obj.pT("litter"), s, "litter_id = " + obj.sqlLiteral(litterId), "litter_id");
+    expected = obj.pExpect(opts.Expect, struct( ...
+        "litter_id", "text", "pair_code", "text", "litter_number", "int", "born_on", "date", ...
+        "n_pups", "int", "scheduled_wean_on", "date", "claimed_by", "uuid", "notes", "text", ...
+        "created_at", "time", "created_by", "uuid", "created_login", "text"));
+
+    n = obj.pUpdate(obj.pT("litter"), s, "litter_id = " + obj.sqlLiteral(litterId), "litter_id", ...
+        expected);
     if n == 0
         error("CarasLabDB:litterNotFound", "No litter with id %s.", litterId);
     end

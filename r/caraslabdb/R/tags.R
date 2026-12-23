@@ -80,10 +80,12 @@ CarasLabDB$set("public", "add_tag_namespace", function(
 # the arguments supplied are changed; applies_to is the complete new list of
 # kinds. Once any tag of the namespace has been assigned the database
 # freezes its policy: mutability and cardinality can no longer change and
-# applies_to may only grow.
+# applies_to may only grow. expect = (see update_subject) writes only if the
+# row still holds it; applies_to is compared as stored and may be given as
+# get_tag_namespaces returns it ("event,artifact").
 CarasLabDB$set("public", "update_tag_namespace", function(
     namespace, description = NULL, open_vocabulary = NULL, applies_to = NULL,
-    mutability = NULL, cardinality = NULL) {
+    mutability = NULL, cardinality = NULL, expect = NULL) {
   check_member(mutability, c("mutable", "immutable"), "mutability")
   check_member(cardinality, c("single", "multi"), "cardinality")
   bound <- binder()
@@ -106,16 +108,24 @@ CarasLabDB$set("public", "update_tag_namespace", function(
   if (is_provided(cardinality)) {
     assignments <- c(assignments, paste0("cardinality = ", bound$text(cardinality)))
   }
+  expected <- expected_columns(expect, c(
+    namespace = "text", description = "text", mutability = "text", cardinality = "text",
+    open_vocabulary = "flag", applies_to = "kinds", created_at = "time", created_by = "uuid"))
   if (!length(assignments)) {
     caras_warn("nothingToUpdate", "No columns were supplied; ", private$t("tag_namespace"),
                " was not changed.")
     return(invisible(NULL))
   }
+  key <- required(as_text(namespace, "namespace"), "namespace")
+  conditions <- paste(c(paste0("namespace = ", bound$text(key)),
+                        expected_clauses(expected, bound)), collapse = " AND ")
   found <- private$fetch(
     paste0("UPDATE ", private$t("tag_namespace"), " SET ", paste(assignments, collapse = ", "),
-           " WHERE namespace = ", bound$text(required(as_text(namespace, "namespace"),
-                                                      "namespace")),
-           " RETURNING namespace"), bound$values())
+           " WHERE ", conditions, " RETURNING namespace"), bound$values())
+  if (!nrow(found) && length(expected)) {
+    private$row_changed("tag_namespace",
+                        function(b) paste0("namespace = ", b$text(key)), expected)
+  }
   if (!nrow(found)) caras_stop("tagNamespaceNotFound", "No tag namespace ", namespace, ".")
   invisible(NULL)
 })

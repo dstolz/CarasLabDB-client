@@ -194,12 +194,16 @@ CarasLabDB$set("public", "define_variable", function(
 # change). The name never changes, and the value type and units are fixed
 # once the variable has a value: for other units, define another variable.
 CarasLabDB$set("public", "update_variable_definition", function(name, label = NULL,
-                                                                description = NULL) {
+                                                                description = NULL,
+                                                                expect = NULL) {
   name <- normalize_variable_name(scalar(name, "name"))
   values <- list()
   values <- set_if(values, "label", as_text(label, "label"))
   values <- set_if(values, "description", as_text(description, "description"))
-  changed <- private$update("variable", values, "name", name)
+  expected <- expected_columns(expect, c(
+    name = "text", label = "text", description = "text", units = "text", value_type = "text",
+    applies_to = "kinds", retired_at = "time", created_at = "time", created_by = "uuid"))
+  changed <- private$update("variable", values, "name", name, expected)
   if (identical(as.integer(changed), 0L)) {
     caras_stop("variableNotFound", "No variable named ", name, ".")
   }
