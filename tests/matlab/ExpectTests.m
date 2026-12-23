@@ -6,7 +6,9 @@ classdef (SharedTestFixtures = {LabScratchDb}) ExpectTests < matlab.unittest.Tes
 %   The "NoDatabase" tests check the SQL sent, against RECORDINGCONNECTION;
 %   the "Database" ones run against the scratch database of the shared
 %   fixture LABSCRATCHDB (opt-in; see "help LabScratchDb"). Somebody else's
-%   change is made with psql, a session of its own.
+%   change is made on the administrator's connection, a session of its own.
+%   A tag namespace made here is named mt_*, as TagTests expects of every
+%   namespace a test adds to the shared database.
 %
 %   See also CLIENTAPITESTS, LABSCRATCHDB, RECORDINGCONNECTION.
 
@@ -231,8 +233,9 @@ classdef (SharedTestFixtures = {LabScratchDb}) ExpectTests < matlab.unittest.Tes
         end
 
         function somebodyElse(tc, c, column, literal)
-            tc.Fx.psql(tc.Fx.DbName, "UPDATE lab." + c.table + " SET " + column + " = " + literal + ...
-                " WHERE " + c.where + ";");
+            % the administrator's own connection: another session than the client's
+            tc.Fx.Admin.runCommand("UPDATE lab." + c.table + " SET " + column + " = " + literal + ...
+                " WHERE " + c.where);
         end
 
         function s = stored(tc, c, column)
@@ -317,7 +320,7 @@ classdef (SharedTestFixtures = {LabScratchDb}) ExpectTests < matlab.unittest.Tes
                 "CarasLabDB:scanDirectoryNotFound", "notes", "scan_interval_min", 60, "1440", ...
                 "rig", "rig-B", "'x'");
 
-            ns = db.addTagNamespace(Namespace="ex" + fx.next(), Mutability="mutable", ...
+            ns = db.addTagNamespace(Namespace="mt_ex" + fx.next(), Mutability="mutable", ...
                 Cardinality="multi", AppliesTo=["subject", "event"]);
             list(end+1) = ExpectTests.row("tag_namespace", "namespace = " + q(ns), ...
                 @(v, e) db.updateTagNamespace(ns, Description=v, Expect=e), ...

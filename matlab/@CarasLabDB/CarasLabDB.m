@@ -3369,6 +3369,12 @@ classdef CarasLabDB < handle
                         error("CarasLabDB:invalidValue", "%s must be text, not a %s.", label, class(v));
                     end
                     lit = CarasLabDB.sqlLiteral(v);
+                case "uuid"
+                    % An id of another record, as a getter returns it.
+                    if ~isstring(v)
+                        error("CarasLabDB:invalidValue", "%s must be a uuid as text, not a %s.", label, class(v));
+                    end
+                    lit = CarasLabDB.sqlLiteral(CarasLabDB.pCheckUuid(v, label));
                 case "date"
                     % As written: the date part, in the datetime's own zone.
                     if isdatetime(v)
@@ -3409,6 +3415,11 @@ classdef CarasLabDB < handle
                             label, strjoin(known, ", "));
                     end
                     lit = CarasLabDB.sqlLiteral("{" + strjoin(v, ",") + "}");
+                otherwise
+                    % A kind a method declares and this list lacks: never a
+                    % condition left out, which would write unconditionally.
+                    error("CarasLabDB:invalidValue", ...
+                        "%s cannot be compared: the kind '%s' of that column is not known.", label, kind);
             end
         end
 
