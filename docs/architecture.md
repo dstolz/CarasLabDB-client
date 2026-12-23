@@ -222,6 +222,22 @@ input edge, a later file, a disposition) are single statements or existing
 functions and stay in the client. Every time a client is given for a moment
 names its zone (`unzonedTime` otherwise), in all three.
 
+**The mutable records are edited in place, and a caller can make the write
+conditional.** Subjects, sessions, projects and their members and documents,
+breeder pairs, litters, protocols and their approved numbers, scan
+directories, tag namespaces and variable definitions are `UPDATE`d by the
+clients (`row_history` records each change). `Expect=` / `expect=`, column to
+the value the caller loaded, adds `AND <column> IS NOT DISTINCT FROM <value>`
+to that one statement, so under `READ COMMITTED` the comparison is made
+against the row as committed, also when the update had to wait for another.
+Column names come from a fixed list per method (the columns of its table);
+values are sent as written ones are. When no row is updated, one read by the
+key tells a key that matches nothing (the method's "not found") from a row
+that holds something else (`rowChanged`, naming each column that differs and
+its value as `<column>::text`; nothing is written). For an approved number,
+`approved_n` expected NULL means there is no row yet: the client then only
+inserts (`ON CONFLICT DO NOTHING`); any other expectation only updates.
+
 **Until cut-over the colony is entered in the lab's master log.** While
 `lab.colony_entry` says `master_log`, the database refuses colony records (a new
 subject, pairs, litters, protocols and their assignments, births, endpoints, a

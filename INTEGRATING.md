@@ -448,6 +448,37 @@ A script run by a person while the server is up can use the class directly:
 program that records during acquisition or analysis does not: it uses
 `+labclient`, so that nothing waits and nothing is lost.
 
+## Editing a record somebody else may have changed
+
+A program that shows a record (a subject, a session, a project, a litter, a
+protocol, a scan directory, ...) and saves what a person changed tells the
+database what it showed: `Expect=` (MATLAB, a struct), `expect=` (Python, a
+dict), `expect =` (R, a named list) on the `update*` methods and
+`setProtocolSpeciesLimit`, column name to the value loaded.
+
+```matlab
+T = db.getSubjects(SubjectId="SUBJ-ID-0123");
+db.updateSubject("SUBJ-ID-0123", Notes=typed, Expect=struct("notes", T.notes(1)));
+```
+
+- The database compares in the statement that writes, so no change between
+  the read and the write is overwritten. When a column holds something else,
+  `rowChanged` is raised, naming each such column and what it holds now, and
+  nothing is written. Show both and let the person decide; do not send it
+  again with the new value expected on their behalf.
+- Name the columns the decision rested on, normally those being written. A
+  column left out is not compared. "No value" is given as `missing`, `NaN`,
+  `NaT` or `[]` (Python `None`, R `NA`).
+- The names are the table's columns: `window_start_text` of
+  `getScanDirectories` is `window_start`, and `limit_note` of
+  `getProtocolUsage` is `note`.
+- A time needs its zone. MATLAB reads a time back as this computer's local
+  time without one: set `TimeZone="local"` on it first. A local time in the
+  hour that repeats when clocks go back may then be refused as changed.
+- Adding the first approved number of a species is
+  `Expect=struct("approved_n", missing)`: it raises `rowChanged` when
+  somebody else added one first.
+
 ## When something is in the way
 
 | What you see | What it means |

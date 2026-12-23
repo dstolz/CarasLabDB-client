@@ -107,6 +107,29 @@ new_id <- db$supersede_event(ids[1], detail_overrides = list(weight_g = 72.4))
 db$retract_event(new_id, "entered for the wrong animal")
 ```
 
+## Saving an edit
+
+Somebody else may change a record between your reading it and your saving it.
+Say what you read, and the edit is written only if the record still holds it:
+
+```matlab
+T = db.getSubjects(SubjectId="SUBJ-ID-0123");
+db.updateSubject("SUBJ-ID-0123", Notes="moved to rig 2", Expect=struct("notes", T.notes(1)));
+```
+
+```python
+row = db.get_subjects(subject_id="SUBJ-ID-0123")[0]
+db.update_subject("SUBJ-ID-0123", notes="moved to rig 2", expect={"notes": row["notes"]})
+```
+
+```r
+row <- db$get_subjects(subject_id = "SUBJ-ID-0123")
+db$update_subject("SUBJ-ID-0123", notes = "moved to rig 2", expect = list(notes = row$notes))
+```
+
+If it does not, the call fails with `rowChanged`, says what the record holds
+now, and nothing is written. Read it again and decide.
+
 ## Before cut over
 
 Until the lab has cut over from its master log, colony records (a new subject,

@@ -295,6 +295,16 @@ formats a value into SQL text, and the names that do go into the text
   `TRUE` / `FALSE` argument given as `NULL` or `NA` takes its default
   (`active_only = NA` reads the active views, `carry_inputs = NA` carries
   the inputs), never `FALSE`.
+- **An edit in place can be made conditional.** Every `update_*` method and
+  `set_protocol_species_limit` take `expect` (Python a dict, R a named list):
+  column name to the value you loaded for it. The row is written only if each
+  still holds that value, decided by the database in the `UPDATE` itself;
+  otherwise `rowChanged`, naming what each column holds now, and nothing is
+  written. `None` / `NA` expects NULL (in R, `list(notes = NULL)` keeps the
+  name, `x$notes <- NULL` removes it). A column not named is not compared; a
+  name that is not a column of the table is `invalidValue`.
+  `expect={"approved_n": None}` (R `list(approved_n = NA)`) adds an approved
+  number only if there is none.
 
 ## 7. Corrections, retraction, records that can be sent twice
 
