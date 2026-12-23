@@ -12,7 +12,9 @@ classdef (SharedTestFixtures = {LabScratchDb}) ProtocolTests < matlab.unittest.T
 %   already, an earlier date, an assignment withdrawn twice) reaching the
 %   caller with the database's message; the integrity check of a live
 %   subject on an expired protocol; a subject rename carrying the protocol
-%   log; and the checks made in MATLAB before any SQL is sent.
+%   log; the refusal of every colony write until cut-over (lab.colony_entry),
+%   the next pups' ids, a withdrawn form entry; and the checks made in MATLAB
+%   before any SQL is sent.
 %
 %   Like VARIABLETESTS, the tests tagged "Database" run against the scratch
 %   database of the shared fixture LABSCRATCHDB (opt-in; see "help
@@ -414,6 +416,89 @@ classdef (SharedTestFixtures = {LabScratchDb}) ProtocolTests < matlab.unittest.T
             tc.verifyEqual(string(fx.scalar("SELECT approved_n || '|' || note AS v FROM " + ...
                 "lab.protocol_species_limit WHERE protocol_code = " + q(code))), "12|letter");
             tc.verifyEqual(string(db.Connection.AutoCommit), "on");
+        end
+
+        function colonyWritesAreRefusedUntilCutOver(tc)
+            % lab.colony_entry says 'master_log' (the administrator's to set): a member's write of a
+            % colony record is CarasLabDB:colonyInMasterLog whichever way it is sent, nothing is
+            % written, and everything else goes on
+            fx = tc.requireDb();
+            db = fx.Db;
+            w = fx.makeWorld("cutover", 0);
+            q = @LabScratchDb.quote;
+            t = datetime(2026, 7, 2, 10, 0, 0, "TimeZone", "America/New_York");
+            litter = "LC-" + w.Key;
+            code = "RC-" + w.Key;
+            new = "SUBJ-ID-" + w.Key;
+            db.addLitter(LitterId=litter, BornOn=datetime(2026, 1, 15));
+            db.addProtocol(Code=code);
+            birth = db.addBirthEvent(OccurredAt=t, SubjectId=w.SubjectId);
+            db.setVariable("subject", w.SubjectId, "marking", "L1");
+            tc.verifyEqual(db.getColonyEntry(), "database");
+            fx.Admin.runCommand("UPDATE lab.colony_entry SET entered_in = 'master_log'");
+            tc.addTeardown(@() fx.Admin.runCommand("UPDATE lab.colony_entry SET entered_in = 'database'"));
+            tc.verifyEqual(db.getColonyEntry(), "master_log");
+            calls = {
+                @() db.addSubject(SubjectId=new, ProjectId=w.ProjectId)
+                @() db.updateSubject(w.SubjectId, Sex="F")
+                @() db.addBreederPair(PairCode="PC-" + w.Key)
+                @() db.addLitter(LitterId=litter + "-2")
+                @() db.updateLitter(litter, NPups=3)
+                @() db.addLitterPups(litter, new, ProjectId=w.ProjectId, SpeciesCode="meriones_unguiculatus")
+                @() db.addProtocol(Code=code + "-2")
+                @() db.assignProtocol(w.SubjectId, code)
+                @() db.addEndpointEvent(OccurredAt=t, SubjectId=w.SubjectId)
+                @() db.supersedeEvent(birth, Notes="x")
+                @() db.retractEvent(birth, "wrong")
+                @() db.setVariable("subject", w.SubjectId, "marking", "R1")
+                @() db.unsetVariable("subject", w.SubjectId, "marking")
+                };
+            for k = 1:numel(calls)
+                err = tc.errorOf(calls{k});
+                tc.verifyEqual(string(err.identifier), "CarasLabDB:colonyInMasterLog", ...
+                    func2str(calls{k}) + ": " + string(err.message));
+                tc.verifySubstring(string(err.message), ...
+                    "colony records are entered in the master log until cut-over: ");
+                tc.verifySubstring(string(err.message), "Enter it in the master log", "the hint");
+                tc.verifyEqual(string(db.Connection.AutoCommit), "on");
+            end
+            tc.verifyEqual(double(fx.scalar("SELECT count(*) AS n FROM lab.subject WHERE subject_id = " + q(new))), 0);
+            db.addHusbandryEvent(OccurredAt=t, SubjectId=w.SubjectId, Measure="weight", WeightG=70);
+            db.setVariable("subject", w.SubjectId, "baseline weight", 72, Units="g");
+            err = tc.errorOf(@() db.addSession(SubjectId=w.SubjectId, Label="again", ...
+                StorageRootId=fx.RootId, RelativePath="mt/" + w.Key));
+            tc.verifyFalse(startsWith(string(err.identifier), "CarasLabDB:"), "another refusal is as it was");
+            tc.verifySubstring(string(err.message), "duplicate key");
+        end
+
+        function theNextPupIdsAreTheDatabases(tc)
+            fx = tc.requireDb();
+            db = fx.Db;
+            w = fx.makeWorld("nextpup", 0);
+            first = db.nextPupIds(3);
+            tc.assertSize(first, [3 1]);
+            tc.verifyTrue(all(~cellfun(@isempty, regexp(cellstr(first), '^SUBJ-ID-[0-9]{4,}$', 'once'))));
+            db.addSubject(SubjectId=first(2), ProjectId=w.ProjectId);
+            tc.verifyEqual(db.nextPupIds(1), first(3), "after the highest: the gap before it is not filled");
+        end
+
+        function aWithdrawnFormEntryIsNotCorrected(tc)
+            % a form's entry (an observation event) that was retracted does not come back by a correction
+            fx = tc.requireDb();
+            db = fx.Db;
+            w = fx.makeWorld("withdrawnentry", 0);
+            q = @LabScratchDb.quote;
+            form = "mt form " + fx.next();
+            db.runQuery("SELECT * FROM lab.fn_publish_form(" + q(form) + ", " + ...
+                q("{""format"": 1, ""sections"": [{""fields"": [{""widget"": ""text"", ""variable"": """ + form + """}]}]}") + "::jsonb)");
+            sf = string(fx.scalar("SELECT lab.fn_add_subject_form(" + q(w.SubjectId) + ", " + q(form) + ")::text AS v"));
+            entry = labclient.Bundles.newId();
+            db.runQuery("SELECT lab.fn_record_observation(" + q(entry) + "::uuid, " + q(sf) + ...
+                "::uuid, '2026-07-02 10:00:00-04'::timestamptz, 's1', " + q("{""" + form + """: ""calm""}") + "::jsonb) AS v");
+            db.retractEvent(entry, "entered twice");
+            err = tc.errorOf(@() db.supersedeEvent(entry, Notes="after all"));
+            tc.verifyEqual(string(err.identifier), "CarasLabDB:entryWithdrawn", string(err.message));
+            tc.verifySubstring(string(err.message), "entry " + entry + " has been withdrawn, so ");
         end
 
         function assignmentsAreALogWithWithdrawals(tc)

@@ -110,7 +110,7 @@ classdef CarasLabDB < handle
 %   canEditScanDirectories; getBreederPairs, getLitters, getProtocols,
 %   addBreederPair, addLitter, addProtocol, setProtocolSpeciesLimit,
 %   assignProtocol, withdrawProtocolAssignment, getProtocolAssignments,
-%   getProtocolUsage; and the static helpers
+%   getProtocolUsage, getColonyEntry, nextPupIds; and the static helpers
 %   sqlLiteral, jsonText, recordEventColumns, normalizeTag, parseTag,
 %   displayTag, normalizeVariableName.
 %
@@ -197,7 +197,16 @@ classdef CarasLabDB < handle
 %       A  = db.getProtocolAssignments(ProtocolCode="R-JUN-22-31");   % on it now
 %       U  = db.getProtocolUsage();            % approved and used, per species
 %   An assignment is never changed: one entered in error is withdrawn and
-%   the subject assigned again.
+%   the subject assigned again. getColonyEntry says where these records are
+%   entered: "master_log" until the lab has cut over from its master log, and
+%   every write of one is then CarasLabDB:colonyInMasterLog.
+%
+%   Times. A datetime given for a moment (OccurredAt, RecordedAt, StartedAt,
+%   EndedAt, FinishedAt, VerifiedAt, an _at column) must carry its time zone:
+%   datetime(2026, 7, 2, 10, 0, 0, TimeZone="America/New_York"), or
+%   TimeZone="local" for this computer's. One without is
+%   CarasLabDB:unzonedTime and nothing is sent. A date (BornOn, ExpiresOn)
+%   needs none.
 %
 %   Requires MATLAB R2024b or later and the Database Toolbox.
 %
@@ -425,7 +434,7 @@ classdef CarasLabDB < handle
                 obj (1,1) CarasLabDB
                 sql (1,1) string
             end
-            execute(obj.Connection, sql);
+            obj.pExec(sql);
         end
     end
 
@@ -746,8 +755,8 @@ classdef CarasLabDB < handle
                 "storage_root_id", opts.StorageRootId, ...
                 "relative_path", opts.RelativePath);
             s = obj.pSet(s, "session_id", CarasLabDB.pCheckUuid(opts.SessionId, "SessionId"));
-            s = obj.pSet(s, "started_at", opts.StartedAt);
-            s = obj.pSet(s, "ended_at", opts.EndedAt);
+            s = obj.pSet(s, "started_at", CarasLabDB.pZoned(opts.StartedAt, "StartedAt"));
+            s = obj.pSet(s, "ended_at", CarasLabDB.pZoned(opts.EndedAt, "EndedAt"));
             s = obj.pSet(s, "rig", opts.Rig);
             s = obj.pSet(s, "notes", opts.Notes);
             s = obj.pSet(s, "created_by", obj.pCreatedBy(opts.CreatedBy));
@@ -810,7 +819,7 @@ classdef CarasLabDB < handle
             R = obj.pWrite("SELECT verification_id FROM " + obj.pT("fn_record_verification") + "(" + ...
                 obj.sqlLiteral(artifactId) + "::uuid, " + obj.sqlLiteral(opts.Status) + ", " + ...
                 obj.sqlLiteral(opts.ObservedChecksum) + "::text, " + ...
-                obj.sqlLiteral(opts.VerifiedAt) + "::timestamptz, " + ...
+                obj.sqlLiteral(CarasLabDB.pZoned(opts.VerifiedAt, "VerifiedAt")) + "::timestamptz, " + ...
                 obj.sqlLiteral(obj.pCreatedBy(opts.VerifiedBy)) + "::uuid);");
             verificationId = double(R.verification_id(1));
         end
@@ -850,7 +859,8 @@ classdef CarasLabDB < handle
                 opts.RecordedBy (1,1) string = string(missing)
             end
             s = struct("artifact_id", obj.pCheckUuid(opts.ArtifactId, "ArtifactId"), ...
-                "disposition", opts.Disposition, "occurred_at", opts.OccurredAt);
+                "disposition", opts.Disposition, ...
+                "occurred_at", CarasLabDB.pZoned(opts.OccurredAt, "OccurredAt"));
             s = obj.pSet(s, "successor_artifact_id", ...
                 obj.pCheckUuid(opts.SuccessorArtifactId, "SuccessorArtifactId"));
             s = obj.pSet(s, "note", opts.Note);
@@ -2280,6 +2290,49 @@ classdef CarasLabDB < handle
             T = obj.pSelectFrom(obj.pT("protocol_usage"), f, ...
                 OrderBy="protocol_code, species_code");
         end
+
+        function where = getColonyEntry(obj)
+            %GETCOLONYENTRY Where colony records are entered now (lab.colony_entry.entered_in), as text.
+            %   where = db.getColonyEntry()
+            %
+            %   "database": here, as always once the lab has cut over.
+            %   "master_log": in the lab's master log, whose scheduled copy
+            %   brings them here. Until cut-over every write of one raises
+            %   CarasLabDB:colonyInMasterLog, with nothing written: a new
+            %   subject (also a pup) and a change of its project, sex, date of
+            %   birth or notes, a breeder pair, a litter, a protocol, a
+            %   protocol assignment or its withdrawal, a birth or an endpoint,
+            %   and the variables the master log holds. Sessions, recordings,
+            %   behavior, weights, files, tags and everything else are
+            %   recorded as usual. Only the database administrator changes it.
+            %
+            %   See also ADDSUBJECT, ADDLITTER, ASSIGNPROTOCOL.
+            arguments
+                obj (1,1) CarasLabDB
+            end
+            T = obj.pSelect("SELECT entered_in FROM " + obj.pT("colony_entry"));
+            entered = CarasLabDB.pColText(T.entered_in);
+            where = entered(1);
+        end
+
+        function ids = nextPupIds(obj, n)
+            %NEXTPUPIDS The N subject ids the next pups get (lab.fn_next_pup_ids), a string column in order.
+            %   ids = db.nextPupIds(3)
+            %
+            %   They count on from the highest SUBJ-ID-<number> in the
+            %   database and never fill a gap. Nothing is reserved: another
+            %   person can take one first, and ADDLITTERPUPS is then refused;
+            %   ask again.
+            %
+            %   See also ADDLITTERPUPS, ADDLITTER.
+            arguments
+                obj (1,1) CarasLabDB
+                n (1,1) double {mustBeInteger, mustBePositive}
+            end
+            T = obj.pSelect("SELECT ordinal, subject_id FROM " + obj.pT("fn_next_pup_ids") + "(" + ...
+                obj.sqlLiteral(n) + "::integer) ORDER BY ordinal");
+            ids = CarasLabDB.pColText(T.subject_id);
+        end
     end
 
     % ==================================================================
@@ -2306,7 +2359,11 @@ classdef CarasLabDB < handle
             %   sending "SELECT * FROM (<sql>) as temp LIMIT 0". A trailing
             %   semicolon makes that probe a syntax error, which the server
             %   logs for every query; so it is removed here.
-            T = fetch(obj.Connection, regexprep(sql, ";\s*$", ""));
+            try
+                T = fetch(obj.Connection, regexprep(sql, ";\s*$", ""));
+            catch ME
+                CarasLabDB.pRethrow(ME);
+            end
         end
 
         function T = pWrite(obj, sql)
@@ -2317,15 +2374,24 @@ classdef CarasLabDB < handle
             %   PSELECT), so the statement reaches the server once, as
             %   written, and no failed probe is logged. Outside PTRANSACT
             %   this starts a transaction of its own.
-            if strcmpi(string(obj.Connection.AutoCommit), "off")
-                T = fetch(obj.Connection, sql);
-            else
-                T = obj.pTransact(@() fetch(obj.Connection, sql));
+            try
+                if strcmpi(string(obj.Connection.AutoCommit), "off")
+                    T = fetch(obj.Connection, sql);
+                else
+                    T = obj.pTransact(@() fetch(obj.Connection, sql));
+                end
+            catch ME
+                CarasLabDB.pRethrow(ME);
             end
         end
 
         function pExec(obj, sql)
-            execute(obj.Connection, sql);
+            %PEXEC One statement that returns nothing.
+            try
+                execute(obj.Connection, sql);
+            catch ME
+                CarasLabDB.pRethrow(ME);
+            end
         end
 
         function pInsert(obj, tableRef, s)
@@ -2678,7 +2744,7 @@ classdef CarasLabDB < handle
             if isfield(opts, "EventId")
                 base = obj.pSet(base, "event_id", CarasLabDB.pCheckUuid(opts.EventId, "EventId"));
             end
-            base.occurred_at = opts.OccurredAt;   % required, validated datetime
+            base.occurred_at = CarasLabDB.pZoned(opts.OccurredAt, "OccurredAt");   % required, validated datetime
             base = obj.pSet(base, "subject_id", opts.SubjectId);
             base = obj.pSet(base, "session_id", opts.SessionId);
             base = obj.pSet(base, "notes", opts.Notes);
@@ -2689,7 +2755,7 @@ classdef CarasLabDB < handle
                 recordedBy = obj.CurrentPersonId;
             end
             base = obj.pSet(base, "recorded_by", recordedBy);
-            base = obj.pSet(base, "recorded_at", opts.RecordedAt);
+            base = obj.pSet(base, "recorded_at", CarasLabDB.pZoned(opts.RecordedAt, "RecordedAt"));
         end
 
         function val = pCreatedBy(obj, provided)
@@ -2973,6 +3039,18 @@ classdef CarasLabDB < handle
             end
         end
 
+        function t = pZoned(t, name)
+            %PZONED Refuse a datetime without its time zone (CarasLabDB:unzonedTime); NaT, "not given", passes.
+            %   Read in the zone this computer has, it could be stored as
+            %   another moment than the one meant. NAME is the argument.
+            if ~isnat(t) && isempty(t.TimeZone)
+                error("CarasLabDB:unzonedTime", ...
+                    "%s has no time zone. Give the zone it was read in: " + ...
+                    "datetime(..., TimeZone=""America/New_York""), or TimeZone=""local"" " + ...
+                    "for this computer's. Nothing was written.", name);
+            end
+        end
+
         function tf = pIsProvided(v)
             %PISPROVIDED Whether a value should be written (vs. left to DB default/NULL).
             if isstring(v)
@@ -3225,20 +3303,15 @@ classdef CarasLabDB < handle
             %   Each value is what SQLLITERAL would write for it: a number has
             %   the same digits, what it refuses (several values, a number
             %   that is not finite) is refused, "no value" (missing, NaN, NaT,
-            %   []) is null, and a datetime without a zone is this
-            %   workstation's local time. The column names are data here.
+            %   []) is null. A datetime without a zone is refused (PJSON).
+            %   The column names are data here.
             names = reshape(string(fieldnames(s)), 1, []);
             members = strings(1, numel(names));
             for k = 1:numel(names)
                 v = s.(names(k));
                 if CarasLabDB.sqlLiteral(v) == "NULL"
                     text = "null";
-                elseif isdatetime(v)
-                    if isempty(v.TimeZone)
-                        v.TimeZone = "local";
-                    end
-                    text = CarasLabDB.pJson(v);
-                elseif isnumeric(v) || islogical(v) || isstruct(v) || isa(v, "CarasLabDBJson") || ...
+                elseif isdatetime(v) || isnumeric(v) || islogical(v) || isstruct(v) || isa(v, "CarasLabDBJson") || ...
                         isa(v, "containers.Map") || isa(v, "dictionary")
                     text = CarasLabDB.pJson(v);
                 else
@@ -3335,25 +3408,59 @@ classdef CarasLabDB < handle
             end
         end
 
+        function pRethrow(ME)
+            %PRETHROW Pass on ME, what a statement raised; the one place that names a refused colony write.
+            %   Every statement of this class goes through PSELECT, PWRITE or
+            %   PEXEC, and each hands its error to this. While colony records
+            %   are entered in the master log (lab.colony_entry) any write of
+            %   one is refused with SQLSTATE CLB11, a plain INSERT as well as
+            %   a function, so it is CarasLabDB:colonyInMasterLog whichever
+            %   method sent it. Any other error goes on as it was raised.
+            %   The refusal is told by its SQLSTATE, or by how the server's
+            %   message begins ("ERROR:  " after the driver's own words), never
+            %   by words further on, which may be quoted from a value.
+            if endsWith(string(ME.identifier), ":CLB11") || ...
+                    CarasLabDB.pMessageBegins(ME, 'colony records are entered in the master log until cut-over: ')
+                throw(CarasLabDB.pRecordError(ME));
+            end
+            rethrow(ME);
+        end
+
+        function tf = pMessageBegins(ME, pattern)
+            %PMESSAGEBEGINS Whether the server's message in ME begins with PATTERN (a regular expression).
+            %   The driver writes "Driver Error: ERROR:  <message>"; a message
+            %   with no "ERROR:" is taken from its start.
+            tf = ~isempty(regexp(char(string(ME.message)), ...
+                ['^(((?!ERROR:)[^\r\n])*ERROR:\s*)?' pattern], 'once'));
+        end
+
         function ME = pRecordError(ME)
-            %PRECORDERROR The server's own refusals of a record, as this class names them.
+            %PRECORDERROR The server's own refusals, as this class names them: the one map.
             %   The functions that write a whole record raise SQLSTATEs of their
             %   own: fn_record_event CLB01 (the id is another record's), CLB02
             %   (the record is not valid) and CLB04 (a file registered only by
             %   withdrawn rows); the corrections, moves and copies CLB02, CLB05
             %   (no such event), CLB06 (no such artifact, or not an active one),
             %   CLB07 (the file has another checksum), CLB08 (its file there is
-            %   recorded as gone) and CLB09 (an event without its detail row).
+            %   recorded as gone) and CLB09 (an event without its detail row);
+            %   the correction of a withdrawn form entry CLB10; and any write of
+            %   a colony record until cut-over CLB11 (see PRETHROW).
             %   The database's reason stays in the message; any other error
             %   reaches the caller as it is.
             code = "";
             msg = string(ME.message);
-            tok = regexp(char(string(ME.identifier)), ':(CLB0[0-9])$', 'tokens', 'once');
+            tok = regexp(char(string(ME.identifier)), ':(CLB[0-9]{2})$', 'tokens', 'once');
             if isempty(tok)
-                tok = regexp(char(msg), '(?<![0-9A-Za-z])(CLB0[0-9])(?![0-9A-Za-z])', 'tokens', 'once');
+                % stated as the SQLSTATE; the same letters in a value (a subject id, say) are not it
+                tok = regexp(char(msg), 'SQL\s*STATE\W{0,3}(CLB[0-9]{2})(?![0-9A-Za-z])', ...
+                    'tokens', 'once', 'ignorecase');
             end
             if ~isempty(tok)
                 code = string(tok{1});
+            elseif CarasLabDB.pMessageBegins(ME, 'entry [0-9a-f-]{36} has been withdrawn, so ')
+                code = "CLB10";
+            elseif CarasLabDB.pMessageBegins(ME, 'colony records are entered in the master log until cut-over: ')
+                code = "CLB11";
             elseif contains(msg, "the record cannot be stored: ")
                 code = "CLB02";    % the driver may not carry the SQLSTATE: the messages begin as the function documents
             elseif ~isempty(regexp(char(msg), 'event [0-9a-f-]{36} is in the database already as a different record', 'once'))
@@ -3380,6 +3487,8 @@ classdef CarasLabDB < handle
                 case "CLB07"; id = "CarasLabDB:checksumMismatch";
                 case "CLB08"; id = "CarasLabDB:fileRecordedGone";
                 case "CLB09"; id = "CarasLabDB:detailNotFound";
+                case "CLB10"; id = "CarasLabDB:entryWithdrawn";
+                case "CLB11"; id = "CarasLabDB:colonyInMasterLog";
                 otherwise; return
             end
             ME = MException(id, "%s", string(ME.message));

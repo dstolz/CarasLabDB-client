@@ -277,6 +277,8 @@ classdef (SharedTestFixtures = {LabScratchDb}) VariableTests < matlab.unittest.T
                 @() db.supersedeEvent(id)
                 @() db.supersedeArtifact(id)
                 @() db.getArtifactVerifications(ArtifactId=id, ByFile=true)
+                @() db.getColonyEntry()
+                @() db.nextPupIds(2)
                 @() db.runQuery("SELECT 1 AS one;")};
             writes = ["INSERT ", "UPDATE ", "DELETE ", "fn_tag(", "fn_set_variable(", ...
                 "fn_unset_variable(", "fn_define_variable(", "fn_retract(", "fn_rename_subject(", ...

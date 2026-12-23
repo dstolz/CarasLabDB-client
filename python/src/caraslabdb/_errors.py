@@ -6,6 +6,8 @@ Every error this client raises by itself is a CarasLabDBError whose
 against one client reads the same in the other. An error the *database*
 raises (a constraint, a trigger, a missing privilege) is not wrapped: it
 reaches the caller as the psycopg error, with the database's own message.
+Only the refusals the server gives a SQLSTATE of its own have an identifier
+here (_SERVER_ERRORS).
 """
 
 from __future__ import annotations
@@ -47,11 +49,19 @@ def warn(identifier: str, message: str) -> None:
     warnings.warn(CarasLabDBWarning(identifier, message), stacklevel=level)
 
 
+# The refusal any colony write can meet, a plain statement too: colony records
+# are entered in the master log until cut-over (lab.colony_entry).
+COLONY_IN_MASTER_LOG = "CLB11"
+
 # The errors the server's write functions raise themselves, by SQLSTATE.
 _SERVER_ERRORS = {"CLB01": "idConflict", "CLB02": "invalidValue", "CLB04": "fileWithdrawn",
                   "CLB05": "eventNotFound", "CLB06": "artifactNotFound",
                   "CLB07": "checksumMismatch", "CLB08": "fileRecordedGone",
-                  "CLB09": "detailNotFound"}
+                  "CLB09": "detailNotFound", "CLB10": "entryWithdrawn",
+                  COLONY_IN_MASTER_LOG: "colonyInMasterLog"}
+
+# Those whose HINT says what a person does instead: it is part of the message.
+_WITH_HINT = ("CLB10", COLONY_IN_MASTER_LOG)
 
 
 def own_error(exc: Exception) -> Exception:
@@ -63,4 +73,6 @@ def own_error(exc: Exception) -> Exception:
     message = diag.message_primary or str(exc)
     if diag.message_detail:
         message += " " + diag.message_detail
+    if exc.sqlstate in _WITH_HINT and diag.message_hint:
+        message += " " + diag.message_hint
     return CarasLabDBError(identifier, message)

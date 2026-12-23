@@ -1,7 +1,9 @@
 """The client against a real database (see conftest.py for how to run these)."""
 
+import contextlib
 import datetime
 import decimal
+import json
 import pathlib
 import runpy
 import uuid
@@ -2265,6 +2267,158 @@ def test_protocol_assignments_are_a_log_with_withdrawals(world):
              if r["check_name"] == "subject_protocol_expired" and r["subject"] == world.subject]
     assert found == [("error", f"on protocol {old} (assignment {first}), "
                                "whose approval ended on 2022-06-25")]
+
+
+# ---------------------------------------------------------------------------
+# The transition from the master log (lab.colony_entry), withdrawn entries,
+# the next pups' ids
+# ---------------------------------------------------------------------------
+
+@contextlib.contextmanager
+def member_login(db):
+    """A client connected as a throw-away login in lab_rw, as a lab member is."""
+    login = unique("pytest_")
+    db.run_command(f"CREATE ROLE {login} LOGIN PASSWORD 'pw-{login}' IN ROLE lab_rw")
+    try:
+        member = connect(user=login, password="pw-" + login)
+        try:
+            yield member
+        finally:
+            member.disconnect()
+    finally:
+        db.run_command(f"DROP ROLE {login}")
+
+
+@contextlib.contextmanager
+def colony_in_master_log(db):
+    """Colony records are entered in the master log while this lasts (a superuser's to say)."""
+    db.run_command("UPDATE lab.colony_entry SET entered_in = 'master_log'")
+    try:
+        yield
+    finally:
+        db.run_command("UPDATE lab.colony_entry SET entered_in = 'database'")
+
+
+def test_every_colony_write_is_refused_by_one_name_until_cut_over(world):
+    db = world.db
+    pair, litter, code = unique("P-"), unique("L-"), unique("R-")
+    db.add_breeder_pair(pair_code=pair)
+    db.add_litter(litter_id=litter, pair_code=pair, born_on="2026-01-15")
+    db.add_protocol(code=code)
+    other = unique("R-")
+    db.add_protocol(code=other)
+    assignment = db.assign_protocol(world.subject, code)
+    birth = db.add_birth_event(subject_id=world.subject, occurred_at=when())
+    db.set_variable("subject", world.subject, "marking", "L1")
+    db.set_variable("project", world.project, "data log number", "12")
+    new = unique("SUBJ-ID-")
+    elsewhere = db.add_project(name=unique("project-"))
+    day = dict(subject_id=world.subject, occurred_at=when())
+    with member_login(db) as member:
+        assert member.get_colony_entry() == "database"
+        writes = {
+            "a subject": lambda: member.add_subject(subject_id=new, project_id=world.project),
+            "a subject's sex": lambda: member.update_subject(world.subject, sex="M"),
+            "a subject's project": lambda: member.update_subject(world.subject, project_id=elsewhere),
+            "a pair": lambda: member.add_breeder_pair(pair_code=unique("P-")),
+            "a pair's notes": lambda: member.update_breeder_pair(pair, notes="x"),
+            "a litter": lambda: member.add_litter(litter_id=unique("L-"), pair_code=pair),
+            "a litter with pups": lambda: member.add_litter(
+                litter_id=unique("L-"), born_on="2026-01-15", pups=[new], project_id=world.project,
+                species_code="meriones_unguiculatus"),
+            "a litter's count": lambda: member.update_litter(litter, n_pups=3),
+            "pups": lambda: member.add_litter_pups(
+                litter, [new], project_id=world.project, species_code="meriones_unguiculatus"),
+            "a protocol": lambda: member.add_protocol(code=unique("R-")),
+            "a protocol's title": lambda: member.update_protocol(code, title="x"),
+            "an assignment": lambda: member.assign_protocol(world.subject, other),
+            "a withdrawal": lambda: member.withdraw_protocol_assignment(assignment, "wrong"),
+            "a birth": lambda: member.add_birth_event(**day),
+            "an endpoint": lambda: member.add_endpoint_event(**day, method="perfusion"),
+            "a birth's correction": lambda: member.supersede_event(birth, notes="x"),
+            "a correction by an add method": lambda: member.add_birth_event(**day, supersedes=birth),
+            "a birth's retraction": lambda: member.retract_event(birth, "wrong"),
+            "a subject's variable": lambda: member.set_variable(
+                "subject", world.subject, "marking", "R1"),
+            "a variable cleared": lambda: member.unset_variable(
+                "subject", world.subject, "marking"),
+            "a project's variable": lambda: member.set_variable(
+                "project", world.project, "data log number", "13"),
+            "a statement of the caller's": lambda: member.run_command(
+                "INSERT INTO lab.protocol (code) VALUES (%s)", [unique("R-")]),
+        }
+        with colony_in_master_log(db):
+            assert member.get_colony_entry() == "master_log"
+            for what, write in writes.items():
+                with raises("colonyInMasterLog") as caught:
+                    write()
+                message = str(caught.value)
+                assert message.startswith(
+                    "CarasLabDB:colonyInMasterLog: colony records are entered in the master log "
+                    "until cut-over: "), what
+                assert "Enter it in the master log" in message, what     # the HINT
+                assert member.connection.info.transaction_status == 0, what   # nothing left open
+            # nothing was written, and what is not the colony's goes on
+            assert not member.get_subjects(subject_id=new)
+            assert member.get_litters(litter_id=litter)[0]["n_pups"] is None
+            assert member.get_protocol_assignments(subject_id=world.subject).column(
+                "assignment_id") == [assignment]
+            weight = member.add_husbandry_event(**day, measure="weight", weight_g=70)
+            member.supersede_event(weight, detail_overrides={"weight_g": 71})
+            member.set_variable("subject", world.subject, "baseline weight", 72, units="g")
+            member.update_subject(world.subject, strain="x")
+            member.add_session(subject_id=world.subject, label="s2", storage_root_id=world.root,
+                               relative_path=f"{world.subject}/s2")
+
+            # any other refusal arrives as the driver raised it, as before
+            with pytest.raises(psycopg.errors.UniqueViolation):
+                member.add_session(subject_id=world.subject, label="s2", storage_root_id=world.root,
+                                   relative_path=f"{world.subject}/s2")
+            with pytest.raises(psycopg.errors.CheckViolation):
+                member.run_command("UPDATE lab.project SET name = '' WHERE project_id = %s",
+                                   [world.project])
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                member.run_command("UPDATE lab.colony_entry SET entered_in = 'database'")
+            with pytest.raises(psycopg.errors.ForeignKeyViolation):
+                member.add_husbandry_event(subject_id="nobody", occurred_at=when(),
+                                           measure="weight", weight_g=70)
+        # cut over: a member enters colony records again
+        assert member.add_subject(subject_id=new, project_id=world.project) == new
+
+
+def test_a_withdrawn_form_entry_cannot_be_corrected(world):
+    db = world.db
+    form = unique("form ")
+    db.run_query("SELECT * FROM lab.fn_publish_form(%s, %s::jsonb)", [form, json.dumps(
+        {"format": 1, "sections": [{"fields": [{"widget": "text", "variable": form}]}]})])
+    subject_form = world.text("SELECT lab.fn_add_subject_form(%s, %s)::text AS v",
+                              [world.subject, form])
+    entry = new_id()
+    db.run_query("SELECT lab.fn_record_observation(%s::uuid, %s::uuid, %s, 's1', %s::jsonb)",
+                 [entry, subject_form, when(), json.dumps({form: "calm"})])
+    db.retract_event(entry, "entered twice")
+    with raises("entryWithdrawn") as caught:
+        db.supersede_event(entry, notes="after all")
+    assert f"entry {entry} has been withdrawn, so " in str(caught.value)
+    assert world.text("SELECT count(*)::text AS v FROM lab.event WHERE supersedes = %s::uuid",
+                      [entry]) == "0"
+
+
+def test_the_next_pup_ids_are_the_databases(world):
+    db = world.db
+    highest = int(world.text(
+        "SELECT coalesce(max(substr(subject_id, 9)::numeric), 0)::text AS v FROM lab.subject "
+        "WHERE subject_id ~ '^SUBJ-ID-[0-9]+$'"))
+    taken = f"SUBJ-ID-{highest + 3:04d}"
+    db.add_subject(subject_id=taken, project_id=world.project)
+    rows = db.next_pup_ids(2)
+    assert isinstance(rows, Rows) and list(rows.columns) == ["ordinal", "subject_id"]
+    assert rows.column("ordinal") == [1, 2]
+    assert rows.column("subject_id") == [f"SUBJ-ID-{highest + 4:04d}", f"SUBJ-ID-{highest + 5:04d}"]
+    assert db.next_pup_ids(1.0).column("subject_id") == [f"SUBJ-ID-{highest + 4:04d}"]
+    for n in (0, -1, 1.5, "2", None, True):
+        with raises("invalidValue"):
+            db.next_pup_ids(n)
 
 
 # ---------------------------------------------------------------------------

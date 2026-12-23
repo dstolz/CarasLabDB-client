@@ -426,3 +426,34 @@ class Protocols:
             "protocol_usage", {"protocol_code": V.as_text(protocol_code, "protocol_code"),
                                "species_code": V.as_text(species_code, "species_code")},
             order_by="protocol_code, species_code")
+
+    # ------------------------------------------------------------------
+    # The transition from the master log, and the next pups' ids
+    # ------------------------------------------------------------------
+    def get_colony_entry(self) -> str:
+        """Where colony records are entered now (lab.colony_entry.entered_in).
+
+        "database": here, as always once the lab has cut over. "master_log":
+        in the lab's master log, whose scheduled copy brings them here; until
+        cut-over every write of one raises "colonyInMasterLog" with nothing
+        written: a new subject (also a pup) and a change of its project, sex,
+        date of birth or notes, a breeder pair, a litter, a protocol, a
+        protocol assignment or its withdrawal, a birth or an endpoint, and
+        the variables the master log holds. Sessions, recordings, behavior,
+        weights, files, tags and everything else are recorded as usual. Only
+        the database administrator changes it.
+        """
+        return self._fetch(f"SELECT entered_in FROM {self._t('colony_entry')}")[0]["entered_in"]
+
+    def next_pup_ids(self, n: int) -> Rows:
+        """The n subject ids the next pups get (lab.fn_next_pup_ids): ordinal, subject_id.
+
+        They count on from the highest SUBJ-ID-<number> in the database and
+        never fill a gap. Nothing is reserved: another person can take one
+        first, and add_litter_pups is then refused; ask again.
+        """
+        n = V.as_integer(n, "n", minimum=1)
+        if n is None:
+            raise V.invalid("n is required: how many ids.")
+        return self._fetch(f"SELECT ordinal, subject_id FROM {self._t('fn_next_pup_ids')}(%s::integer) "
+                           "ORDER BY ordinal", [n])

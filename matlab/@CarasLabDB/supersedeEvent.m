@@ -18,7 +18,7 @@ function newEventId = supersedeEvent(obj, oldEventId, opts)
 %   newId = supersedeEvent(db, oldEventId, CarryInputs=false)    % then addEventInput
 %
 %   Name=Value:
-%       OccurredAt      - override the base occurred_at (datetime)
+%       OccurredAt      - override the base occurred_at (datetime with its time zone)
 %       Notes           - override the base notes
 %       EventOverrides  - struct of lab.event column -> new value
 %       DetailOverrides - struct of detail-table column -> new value
@@ -66,6 +66,7 @@ function newEventId = supersedeEvent(obj, oldEventId, opts)
 %
 %   Errors (nothing is written): CarasLabDB:eventNotFound,
 %   CarasLabDB:detailNotFound (the event has no detail row),
+%   CarasLabDB:entryWithdrawn (a form entry that was retracted),
 %   CarasLabDB:invalidValue, CarasLabDB:unzonedTime,
 %   CarasLabDB:supersedesNotOverridable; an event that is corrected already
 %   is refused by the database, with its reason.
@@ -95,7 +96,7 @@ function newEventId = supersedeEvent(obj, oldEventId, opts)
     % The changes to the old event; every other column is carried forward by
     % the database. A field holding no value sets its column to NULL.
     event = struct();
-    event = obj.pSet(event, "occurred_at", opts.OccurredAt);
+    event = obj.pSet(event, "occurred_at", CarasLabDB.pZoned(opts.OccurredAt, "OccurredAt"));
     event = obj.pSet(event, "notes", opts.Notes);
     event = obj.pMergeOverrides(event, opts.EventOverrides, "EventOverrides");
     detail = obj.pMergeOverrides(struct(), opts.DetailOverrides, "DetailOverrides");

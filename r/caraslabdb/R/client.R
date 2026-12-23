@@ -46,7 +46,9 @@
 #' `CarasLabDB_<identifier>` (`CarasLabDB_eventNotFound`,
 #' `CarasLabDB_invalidValue`, `CarasLabDB_idConflict`, ...; the MATLAB
 #' identifiers). What the database refuses reaches the caller as the driver's
-#' error with the database's message.
+#' error with the database's message, except the refusals the server gives a
+#' code of its own (`CarasLabDB_colonyInMasterLog`: colony records are entered
+#' in the master log until cut-over; see `get_colony_entry`).
 #'
 #' @examples
 #' \dontrun{
@@ -298,18 +300,31 @@ CarasLabDB <- R6::R6Class(
       })
     },
 
+    # Evaluate EXPR, one statement sent and read. Every statement goes
+    # through here (fetch and run), so this is the one place that names the
+    # refusal any colony write can meet, whichever method sent it
+    # (CarasLabDB_colonyInMasterLog). Every other error passes untouched: the
+    # handler returns, and the driver's own condition goes on.
+    named = function(expr) {
+      withCallingHandlers(expr, error = colony_refusal)
+    },
+
     # One statement that returns rows (a read, or a write with RETURNING).
     fetch = function(sql, params = NULL) {
-      result <- private$send(DBI::dbSendQuery, sql, params)
-      on.exit(DBI::dbClearResult(result), add = TRUE)
-      private$tidy(private$quiet(DBI::dbFetch(result, n = -1)))
+      private$named({
+        result <- private$send(DBI::dbSendQuery, sql, params)
+        on.exit(DBI::dbClearResult(result), add = TRUE)
+        private$tidy(private$quiet(DBI::dbFetch(result, n = -1)))
+      })
     },
 
     # One statement that returns nothing; the number of rows it affected.
     run = function(sql, params = NULL) {
-      result <- private$send(DBI::dbSendStatement, sql, params)
-      on.exit(DBI::dbClearResult(result), add = TRUE)
-      DBI::dbGetRowsAffected(result)
+      private$named({
+        result <- private$send(DBI::dbSendStatement, sql, params)
+        on.exit(DBI::dbClearResult(result), add = TRUE)
+        DBI::dbGetRowsAffected(result)
+      })
     },
 
     # Columns as plain R types, whatever the driver marks them with: text

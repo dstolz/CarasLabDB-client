@@ -2170,6 +2170,154 @@ test_that("protocol assignments are a log with withdrawals", {
 # Raw SQL and the integrity report
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# The transition from the master log (lab.colony_entry), withdrawn entries,
+# the next pups' ids
+# ---------------------------------------------------------------------------
+
+# A client connected as a throw-away login in lab_rw, as a lab member is.
+member_client <- function(db, .env = parent.frame()) {
+  login <- uniq("rtest_")
+  db$run_command(paste0("CREATE ROLE ", login, " LOGIN PASSWORD 'pw-", login, "' IN ROLE lab_rw"))
+  withr::defer(db$run_command(paste0("DROP ROLE ", login)), envir = .env)
+  connect(user = login, password = paste0("pw-", login), .env = .env)
+}
+
+test_that("every colony write is refused by one name until cut-over", {
+  skip_without_db()
+  w <- new_world()
+  db <- w$db
+  pair <- uniq("P-")
+  litter <- uniq("L-")
+  code <- uniq("R-")
+  other <- uniq("R-")
+  db$add_breeder_pair(pair_code = pair)
+  db$add_litter(litter_id = litter, pair_code = pair, born_on = "2026-01-15")
+  db$add_protocol(code = code)
+  db$add_protocol(code = other)
+  assignment <- db$assign_protocol(w$subject, code)
+  birth <- db$add_birth_event(subject_id = w$subject, occurred_at = when())
+  db$set_variable("subject", w$subject, "marking", "L1")
+  db$set_variable("project", w$project, "data log number", "12")
+  elsewhere <- db$add_project(name = uniq("project-"))
+  new <- uniq("SUBJ-ID-")
+  gerbil <- "meriones_unguiculatus"
+  member <- member_client(db)
+  expect_identical(member$get_colony_entry(), "database")
+  writes <- list(
+    subject = function() member$add_subject(subject_id = new, project_id = w$project),
+    sex = function() member$update_subject(w$subject, sex = "M"),
+    project = function() member$update_subject(w$subject, project_id = elsewhere),
+    pair = function() member$add_breeder_pair(pair_code = uniq("P-")),
+    pair_notes = function() member$update_breeder_pair(pair, notes = "x"),
+    litter = function() member$add_litter(litter_id = uniq("L-"), pair_code = pair),
+    litter_with_pups = function() {
+      member$add_litter(litter_id = uniq("L-"), born_on = "2026-01-15", pups = new,
+                        project_id = w$project, species_code = gerbil)
+    },
+    litter_count = function() member$update_litter(litter, n_pups = 3),
+    pups = function() {
+      member$add_litter_pups(litter, new, project_id = w$project, species_code = gerbil)
+    },
+    protocol = function() member$add_protocol(code = uniq("R-")),
+    protocol_title = function() member$update_protocol(code, title = "x"),
+    assignment = function() member$assign_protocol(w$subject, other),
+    withdrawal = function() member$withdraw_protocol_assignment(assignment, "wrong"),
+    birth = function() member$add_birth_event(subject_id = w$subject, occurred_at = when()),
+    endpoint = function() {
+      member$add_endpoint_event(subject_id = w$subject, occurred_at = when(), method = "perfusion")
+    },
+    birth_corrected = function() member$supersede_event(birth, notes = "x"),
+    birth_corrected_whole = function() {
+      member$add_birth_event(subject_id = w$subject, occurred_at = when(), supersedes = birth)
+    },
+    birth_retracted = function() member$retract_event(birth, "wrong"),
+    variable = function() member$set_variable("subject", w$subject, "marking", "R1"),
+    variable_cleared = function() member$unset_variable("subject", w$subject, "marking"),
+    project_variable = function() {
+      member$set_variable("project", w$project, "data log number", "13")
+    },
+    own_statement = function() {
+      member$run_command("INSERT INTO lab.protocol (code) VALUES ($1)", list(uniq("R-")))
+    })
+
+  db$run_command("UPDATE lab.colony_entry SET entered_in = 'master_log'")
+  withr::defer(db$run_command("UPDATE lab.colony_entry SET entered_in = 'database'"),
+               priority = "first")
+  expect_identical(member$get_colony_entry(), "master_log")
+  for (what in names(writes)) {
+    # nothing is left open: the read after each refusal warns of nothing
+    expect_no_warning({
+      caught <- tryCatch(writes[[what]](), error = function(e) e)
+      alive <- member$run_query("SELECT 1 AS alive")
+    })
+    expect_s3_class(caught, "CarasLabDB_colonyInMasterLog")
+    expect_match(conditionMessage(caught), info = what, paste0(
+      "^CarasLabDB:colonyInMasterLog: colony records are entered in the master log ",
+      "until cut-over: .*Enter it in the master log"))          # the HINT too
+    expect_equal(alive$alive, 1)
+  }
+  # nothing was written, and what is not the colony's goes on
+  expect_equal(nrow(member$get_subjects(subject_id = new)), 0)
+  expect_true(is.na(member$get_litters(litter_id = litter)$n_pups))
+  expect_equal(member$get_protocol_assignments(subject_id = w$subject)$assignment_id, assignment)
+  weight <- member$add_husbandry_event(subject_id = w$subject, occurred_at = when(),
+                                       measure = "weight", weight_g = 70)
+  member$supersede_event(weight, detail_overrides = list(weight_g = 71))
+  member$set_variable("subject", w$subject, "baseline weight", 72, units = "g")
+  member$update_subject(w$subject, strain = "x")
+
+  # any other refusal arrives as the driver raised it, as before
+  twice <- function() {
+    member$add_session(subject_id = w$subject, label = "s2", storage_root_id = w$root,
+                       relative_path = paste0(w$subject, "/s2"))
+  }
+  twice()
+  expect_db_error(twice(), "duplicate key value violates unique constraint")
+  expect_db_error(member$run_command("UPDATE lab.project SET name = '' WHERE project_id = $1::uuid",
+                                     list(w$project)), "violates check constraint")
+  expect_db_error(member$run_command("UPDATE lab.colony_entry SET entered_in = 'database'"),
+                  "permission denied")
+
+  db$run_command("UPDATE lab.colony_entry SET entered_in = 'database'")
+  member$add_subject(subject_id = new, project_id = w$project)
+  expect_equal(nrow(member$get_subjects(subject_id = new)), 1)
+})
+
+test_that("a withdrawn form entry cannot be corrected", {
+  skip_without_db()
+  w <- new_world()
+  db <- w$db
+  form <- uniq("form ")
+  db$run_query("SELECT * FROM lab.fn_publish_form($1, $2::jsonb)", list(form, paste0(
+    '{"format": 1, "sections": [{"fields": [{"widget": "text", "variable": "', form, '"}]}]}')))
+  subject_form <- w$text("SELECT lab.fn_add_subject_form($1, $2)::text AS v", w$subject, form)
+  entry <- new_id()
+  db$run_query("SELECT lab.fn_record_observation($1::uuid, $2::uuid, $3::timestamptz, 's1', $4::jsonb)",
+               list(entry, subject_form, when(), paste0('{"', form, '": "calm"}')))
+  db$retract_event(entry, "entered twice")
+  caught <- expect_caras(db$supersede_event(entry, notes = "after all"), "entryWithdrawn")
+  expect_match(conditionMessage(caught), paste0("entry ", entry, " has been withdrawn, so "),
+               fixed = TRUE)
+  expect_equal(w$text("SELECT count(*)::text AS v FROM lab.event WHERE supersedes = $1::uuid",
+                      entry), "0")
+})
+
+test_that("the next pup ids are the database's", {
+  skip_without_db()
+  w <- new_world()
+  db <- w$db
+  highest <- as.numeric(w$text(paste(
+    "SELECT coalesce(max(substr(subject_id, 9)::numeric), 0)::text AS v FROM lab.subject",
+    "WHERE subject_id ~ '^SUBJ-ID-[0-9]+$'")))
+  db$add_subject(subject_id = sprintf("SUBJ-ID-%04.0f", highest + 3), project_id = w$project)
+  rows <- db$next_pup_ids(2)
+  expect_equal(names(rows), c("ordinal", "subject_id"))
+  expect_equal(rows$ordinal, 1:2)
+  expect_identical(rows$subject_id, sprintf("SUBJ-ID-%04.0f", highest + 4:5))
+  for (n in list(0, -1, 1.5, "2", NULL, NA)) expect_caras(db$next_pup_ids(n), "invalidValue")
+})
+
 test_that("a read-only query cannot write", {
   skip_without_db()
   w <- new_world()

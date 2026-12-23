@@ -26,8 +26,9 @@ classdef RecordingConnection < handle
 %   Rollbacks count the calls. Results maps a piece of SQL text to the table
 %   a fetch containing it returns. Set LoseTransaction to make the mark read
 %   back empty, as it does when the driver has rolled the transaction back
-%   part-way. Errors maps a piece of SQL text to an MException that a fetch
-%   containing it throws, as the server's refusal reaches the class.
+%   part-way. Errors maps a piece of SQL text to an MException that a
+%   statement containing it throws, fetched or executed, as the server's
+%   refusal reaches the class.
 %
 %   See also TAGTESTS, VARIABLETESTS.
 
@@ -39,7 +40,7 @@ classdef RecordingConnection < handle
         LoginPersonId (1,1) string = string(missing)   % reported by lab.fn_current_person()
         Results                         % containers.Map: SQL fragment -> table a fetch containing it returns
         LoseTransaction (1,1) logical = false   % the transaction mark reads back empty
-        Errors                          % containers.Map: SQL fragment -> the MException a fetch containing it throws
+        Errors                          % containers.Map: SQL fragment -> the MException a statement containing it throws
     end
 
     properties (SetAccess = private)
@@ -78,11 +79,7 @@ classdef RecordingConnection < handle
                 return
             end
             obj.record(sql, "fetch");
-            for key = string(keys(obj.Errors))
-                if contains(sql, key)
-                    throw(obj.Errors(char(key)));
-                end
-            end
+            obj.refuse(sql);
             for key = string(keys(obj.Results))
                 if contains(sql, key)
                     T = obj.Results(char(key));
@@ -115,6 +112,7 @@ classdef RecordingConnection < handle
                 obj.Control(end+1, 1) = string(sql);
             else
                 obj.record(sql, "execute");
+                obj.refuse(sql);
             end
         end
 
@@ -142,6 +140,14 @@ classdef RecordingConnection < handle
     end
 
     methods (Access = private)
+        function refuse(obj, sql)
+            for key = string(keys(obj.Errors))
+                if contains(sql, key)
+                    throw(obj.Errors(char(key)));
+                end
+            end
+        end
+
         function record(obj, sql, via)
             obj.Log(end+1, 1) = string(sql);
             obj.LogVia(end+1, 1) = via;
