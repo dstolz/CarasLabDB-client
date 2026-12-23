@@ -607,19 +607,25 @@ classdef CarasLabDB < handle
             %   is cleared. The role is the only thing a membership row holds
             %   besides its key. The previous row is kept in lab.row_history.
             %   Errors with CarasLabDB:projectMemberNotFound when the person
-            %   is not a member of the project.
+            %   is not a member of the project. Expect= (a struct, column =
+            %   the value loaded, e.g. struct("role", "analyst")) writes only
+            %   if the row still holds it, else CarasLabDB:rowChanged (see
+            %   UPDATESUBJECT).
             arguments
                 obj (1,1) CarasLabDB
                 opts.ProjectId (1,1) string
                 opts.PersonId (1,1) string
                 opts.Role (1,1) string = string(missing)
+                opts.Expect (1,1) struct = struct()
             end
             role = opts.Role;
             if ~ismissing(role) && strlength(strtrim(role)) == 0
                 role = string(missing);         % a blank role is no role
             end
+            expected = obj.pExpect(opts.Expect, struct( ...
+                "project_id", "uuid", "person_id", "uuid", "role", "text", "added_at", "time"));
             n = obj.pUpdate(obj.pT("project_member"), struct("role", role), ...
-                obj.pProjectMemberWhere(opts.ProjectId, opts.PersonId), "project_id");
+                obj.pProjectMemberWhere(opts.ProjectId, opts.PersonId), "project_id", expected);
             if n == 0
                 error("CarasLabDB:projectMemberNotFound", ...
                     "Person %s is not a member of project %s.", opts.PersonId, opts.ProjectId);
@@ -1317,7 +1323,7 @@ classdef CarasLabDB < handle
                 where(end+1) = obj.pPathWhere(opts.RelativePath);
             end
             if obj.pIsProvided(opts.PathPrefix)
-                where(end+1) = "starts_with(relative_path, " + obj.sqlLiteral(opts.PathPrefix) + ")";
+                where(end+1) = obj.pPrefixWhere("relative_path", opts.PathPrefix);
             end
             T = obj.pSelectFrom(tbl, f, Limit=opts.Limit, OrderBy="created_at DESC, artifact_id", ...
                 Where=where);
@@ -1463,7 +1469,11 @@ classdef CarasLabDB < handle
             %   namespace has been assigned the database freezes its policy:
             %   Mutability and Cardinality can no longer change and AppliesTo
             %   may only grow (the reserved 'tag' namespace is frozen from the
-            %   start); such an update raises the database's error.
+            %   start); such an update raises the database's error. Expect= (a
+            %   struct, column = the value loaded) writes only if the row still
+            %   holds it, else CarasLabDB:rowChanged (see UPDATESUBJECT);
+            %   applies_to is compared as stored, and may be given as
+            %   getTagNamespaces returns it ("event,artifact").
             arguments
                 obj (1,1) CarasLabDB
                 namespace (1,1) string
@@ -1472,6 +1482,7 @@ classdef CarasLabDB < handle
                 opts.AppliesTo string = strings(1, 0)
                 opts.Mutability (1,1) string = string(missing)
                 opts.Cardinality (1,1) string = string(missing)
+                opts.Expect (1,1) struct = struct()
             end
             obj.pCheckMember(opts.Mutability, ["mutable", "immutable"], "Mutability");
             obj.pCheckMember(opts.Cardinality, ["single", "multi"], "Cardinality");
@@ -1483,8 +1494,12 @@ classdef CarasLabDB < handle
             end
             s = obj.pSet(s, "mutability", opts.Mutability);
             s = obj.pSet(s, "cardinality", opts.Cardinality);
+            expected = obj.pExpect(opts.Expect, struct( ...
+                "namespace", "text", "description", "text", "mutability", "text", ...
+                "cardinality", "text", "open_vocabulary", "flag", "applies_to", "kinds", ...
+                "created_at", "time", "created_by", "uuid"));
             n = obj.pUpdate(obj.pT("tag_namespace"), s, ...
-                "namespace = " + obj.sqlLiteral(namespace), "namespace");
+                "namespace = " + obj.sqlLiteral(namespace), "namespace", expected);
             if n == 0
                 error("CarasLabDB:tagNamespaceNotFound", "No tag namespace %s.", namespace);
             end
@@ -1647,7 +1662,9 @@ classdef CarasLabDB < handle
             %   changes, and the value type and units are fixed once the
             %   variable has a value: for other units, define another
             %   variable. A name that is not defined raises
-            %   CarasLabDB:variableNotFound.
+            %   CarasLabDB:variableNotFound. Expect= (a struct, column = the
+            %   value loaded) writes only if the row still holds it, else
+            %   CarasLabDB:rowChanged (see UPDATESUBJECT).
             %
             %   See also DEFINEVARIABLE, GETVARIABLEDEFINITIONS, RETIREVARIABLE.
             arguments
@@ -1655,12 +1672,17 @@ classdef CarasLabDB < handle
                 name (1,1) string
                 opts.Label (1,1) string = string(missing)
                 opts.Description (1,1) string = string(missing)
+                opts.Expect (1,1) struct = struct()
             end
             name = CarasLabDB.normalizeVariableName(name);
             s = struct();
             s = obj.pSet(s, "label", opts.Label);
             s = obj.pSet(s, "description", opts.Description);
-            n = obj.pUpdate(obj.pT("variable"), s, "name = " + obj.sqlLiteral(name), "name");
+            expected = obj.pExpect(opts.Expect, struct( ...
+                "name", "text", "label", "text", "description", "text", "units", "text", ...
+                "value_type", "text", "applies_to", "kinds", "retired_at", "time", ...
+                "created_at", "time", "created_by", "uuid"));
+            n = obj.pUpdate(obj.pT("variable"), s, "name = " + obj.sqlLiteral(name), "name", expected);
             if n == 0
                 error("CarasLabDB:variableNotFound", "No variable named %s.", name);
             end
@@ -2101,6 +2123,14 @@ classdef CarasLabDB < handle
             %   GETPROTOCOLUSAGE compares the numbers with the animals
             %   assigned.
             %
+            %   Expect= (a struct of approved_n, note, ... as loaded) writes
+            %   only if the row still holds it, else CarasLabDB:rowChanged
+            %   with nothing written. approved_n is never NULL in a row, so
+            %   Expect=struct("approved_n", missing) says "there is no number
+            %   yet": it adds one, and raises rowChanged when somebody has
+            %   added one first. Any other Expect= changes a row that exists
+            %   and never adds one.
+            %
             %   See also GETPROTOCOLUSAGE, ADDPROTOCOL.
             arguments
                 obj (1,1) CarasLabDB
@@ -2110,6 +2140,7 @@ classdef CarasLabDB < handle
                 opts.Note (1,1) string = string(missing)
                 opts.Clear (1,:) string = strings(1, 0)
                 opts.CreatedBy (1,1) string = string(missing)
+                opts.Expect (1,1) struct = struct()
             end
             if ismissing(protocolCode) || ismissing(speciesCode)
                 error("CarasLabDB:invalidValue", "protocolCode and speciesCode are required.");
@@ -2119,6 +2150,35 @@ classdef CarasLabDB < handle
             s = obj.pSet(s, "note", opts.Note);
             s = obj.pApplyClear(s, opts.Clear, "note");
             s = obj.pSet(s, "created_by", obj.pCreatedBy(opts.CreatedBy));
+            expected = obj.pExpect(opts.Expect, struct( ...
+                "protocol_code", "text", "species_code", "text", "approved_n", "int", ...
+                "note", "text", "created_at", "time", "created_by", "uuid"));
+            tbl = obj.pT("protocol_species_limit");
+            key = "protocol_code = " + obj.sqlLiteral(protocolCode) + ...
+                " AND species_code = " + obj.sqlLiteral(speciesCode);
+            % Expecting no number yet: only an insert, and none over another's.
+            adds = any(expected(:, 1) == "approved_n") && all(endsWith(expected(:, 2), " FROM NULL"));
+            if adds
+                T = obj.pWrite(CarasLabDB.pInsertSql(tbl, s) + ...
+                    " ON CONFLICT (protocol_code, species_code) DO NOTHING RETURNING protocol_code;");
+                changed = height(T) == 0;
+            elseif ~isempty(expected)
+                % Only a row that exists; created_by is never changed on one.
+                v = struct("approved_n", approvedN);
+                if isfield(s, "note")
+                    v.note = s.note;
+                end
+                changed = obj.pUpdate(tbl, v, key, "protocol_code", expected) == 0;
+            end
+            if ~isempty(expected)
+                if changed
+                    obj.pRowChanged(tbl, key, expected);
+                    error("CarasLabDB:rowChanged", "%s", tbl + " was not changed: there is no " + ...
+                        "approved number for this protocol and species, so what was expected " + ...
+                        "cannot hold. Nothing was written.");
+                end
+                return
+            end
             % On a pair that has a number already: the number, and the note
             % when it was given or cleared. The column names are this
             % method's own.
@@ -2429,19 +2489,23 @@ classdef CarasLabDB < handle
             litterId = ids(1);
         end
 
-        function n = pUpdate(obj, tableRef, s, whereClause, keyCol)
+        function n = pUpdate(obj, tableRef, s, whereClause, keyCol, expected)
             %PUPDATE Build and execute an UPDATE from a column->value struct.
             %   Returns the number of rows updated (via RETURNING KEYCOL, so
             %   callers can detect a key that matched nothing without a
             %   separate existence query), or NaN when S has no fields and
             %   nothing was sent. WHERECLAUSE is built by the caller from
             %   internal identifiers plus sqlLiteral-escaped key values.
+            %   EXPECTED (from PEXPECT) adds the caller's Expect= conditions to
+            %   the same statement; when then nothing is updated and the key
+            %   does match a row, PROWCHANGED raises CarasLabDB:rowChanged.
             arguments
                 obj (1,1) CarasLabDB
                 tableRef (1,1) string
                 s (1,1) struct
                 whereClause (1,1) string
                 keyCol (1,1) string
+                expected (:,2) string = strings(0, 2)
             end
             [cols, vals] = obj.pColsVals(s);
             if isempty(cols)
@@ -2453,9 +2517,55 @@ classdef CarasLabDB < handle
                 return
             end
             assignments = cols + " = " + vals;
+            conditions = whereClause;
+            if ~isempty(expected)
+                conditions = strjoin([whereClause, expected(:, 2)'], " AND ");
+            end
             sql = "UPDATE " + tableRef + " SET " + strjoin(assignments, ", ") + ...
-                " WHERE " + whereClause + " RETURNING " + keyCol + ";";
+                " WHERE " + conditions + " RETURNING " + keyCol + ";";
             n = height(obj.pWrite(sql));
+            if n == 0 && ~isempty(expected)
+                obj.pRowChanged(tableRef, whereClause, expected);
+            end
+        end
+
+        function pRowChanged(obj, tableRef, keyWhere, expected)
+            %PROWCHANGED CarasLabDB:rowChanged when the row KEYWHERE names exists; else return.
+            %   Called after an UPDATE that carried Expect= conditions changed
+            %   nothing. One read says, by the same conditions, which columns
+            %   differ and what each holds, as the text PostgreSQL prints. A
+            %   key that matches no row returns, and the caller raises its
+            %   own "not found". Nothing is written here.
+            cols = expected(:, 1);
+            parts = strings(1, numel(cols));
+            for k = 1:numel(cols)
+                parts(k) = "(" + expected(k, 2) + ") AS same_" + k + ", " + cols(k) + "::text AS held_" + ...
+                    k + ", (" + cols(k) + " IS NULL) AS null_" + k;
+            end
+            R = obj.pSelect("SELECT " + strjoin(parts, ", ") + " FROM " + tableRef + ...
+                " WHERE " + keyWhere + ";");
+            if height(R) == 0
+                return
+            end
+            held = strings(1, numel(cols));
+            differs = false(1, numel(cols));
+            for k = 1:numel(cols)
+                differs(k) = ~logical(R.("same_" + k)(1));
+                if logical(R.("null_" + k)(1))
+                    held(k) = cols(k) + " holds no value (NULL)";
+                else
+                    held(k) = cols(k) + " holds """ + CarasLabDB.pColText(R.("held_" + k)(1)) + """";
+                end
+            end
+            if any(differs)
+                why = "the row no longer holds what was expected. " + strjoin(held(differs), "; ") + ...
+                    " (as the database holds it now; it may have changed again since).";
+            else
+                why = "the row did not hold what was expected when it was to be written, though it " + ...
+                    "does now: it has changed again since. " + strjoin(held, "; ") + ".";
+            end
+            error("CarasLabDB:rowChanged", "%s", tableRef + " was not changed: " + why + ...
+                " Nothing was written; read the row again.");
         end
 
         function eventId = pInsertEvent(obj, base, detailTable, detail, opts)
@@ -2860,6 +2970,21 @@ classdef CarasLabDB < handle
                 obj.sqlLiteral(relativePath) + ")";
         end
 
+        function w = pPrefixWhere(obj, column, prefix)
+            %PPREFIXWHERE The rows whose COLUMN, a stored path, begins with PREFIX.
+            %   starts_with is the definition of the answer (never LIKE: '_'
+            %   and '%' are ordinary characters in a path). The range beside it
+            %   is what a text_pattern_ops index can use on PostgreSQL 14 too.
+            %   It is exact because every stored path is printable ASCII (the
+            %   server's path CHECKs allow nothing above '~'): every text that
+            %   begins with PREFIX sorts, bytewise, below PREFIX || chr(127),
+            %   and nothing else lies between. A prefix that is not printable
+            %   ASCII still matches nothing, by starts_with.
+            p = obj.sqlLiteral(prefix);
+            w = "starts_with(" + column + ", " + p + ") AND " + column + " ~>=~ " + p + ...
+                " AND " + column + " ~<~ (" + p + " || chr(127))";
+        end
+
         function T = pSelectFrom(obj, tableRef, filters, opts)
             %PSELECTFROM SELECT * FROM tableRef with equality filters, ORDER BY and LIMIT.
             %   OrderBy and Where (extra ANDed clauses) are built internally,
@@ -3192,6 +3317,95 @@ classdef CarasLabDB < handle
                 error("CarasLabDB:invalidVariableValue", ...
                     "Variable '%s' takes one number or one string, not a %s of size %s.", ...
                     name, class(value), mat2str(size(value)));
+            end
+        end
+
+        function expected = pExpect(expect, kinds)
+            %PEXPECT The conditions of Expect=, an N-by-2 string: column, "column IS NOT DISTINCT FROM <literal>".
+            %   EXPECT is the caller's struct, column = the value loaded for
+            %   it. KINDS is the calling method's fixed struct, column = kind,
+            %   so a caller's text can only select one of those identifiers,
+            %   never become one (CarasLabDB:invalidValue). Each value is
+            %   written as the method writes that column; "no value" (missing,
+            %   NaN, NaT, []) expects NULL.
+            names = reshape(string(fieldnames(expect)), 1, []);
+            allowed = reshape(string(fieldnames(kinds)), 1, []);
+            if ~all(ismember(names, allowed))
+                error("CarasLabDB:invalidValue", ...
+                    "Expect must name columns from: %s.", strjoin(allowed, ", "));
+            end
+            expected = strings(numel(names), 2);
+            for k = 1:numel(names)
+                literal = CarasLabDB.pExpectLiteral(names(k), kinds.(names(k)), expect.(names(k)));
+                expected(k, :) = [names(k), names(k) + " IS NOT DISTINCT FROM " + literal];
+            end
+        end
+
+        function lit = pExpectLiteral(name, kind, v)
+            %PEXPECTLITERAL One Expect= value of column NAME, of kind KIND, as the SQL literal to compare with.
+            label = "Expect." + name;
+            if ischar(v)
+                v = string(v);      % as an arguments block reads it
+            end
+            if kind == "kinds"
+                v = reshape(string(v), 1, []);
+                absent = isempty(v) || all(ismissing(v));
+            else
+                if numel(v) > 1
+                    error("CarasLabDB:scalarExpected", "%s must be one value.", label);
+                end
+                absent = ~CarasLabDB.pIsProvided(v);
+            end
+            if absent
+                lit = "NULL";
+                return
+            end
+            switch kind
+                case "text"
+                    if ~isstring(v)
+                        error("CarasLabDB:invalidValue", "%s must be text, not a %s.", label, class(v));
+                    end
+                    lit = CarasLabDB.sqlLiteral(v);
+                case "date"
+                    % As written: the date part, in the datetime's own zone.
+                    if isdatetime(v)
+                        v = string(v, "yyyy-MM-dd");
+                    end
+                    if ~(isstring(v) && ~isempty(regexp(char(v), '^\d{4}-\d{2}-\d{2}$', 'once')))
+                        error("CarasLabDB:invalidValue", "%s must be a date (a datetime, or yyyy-MM-dd).", label);
+                    end
+                    lit = CarasLabDB.sqlLiteral(v);
+                case "time"
+                    % Every time column ends in _at: zoned, or unzonedTime.
+                    lit = CarasLabDB.sqlLiteral(CarasLabDB.pColumnValue(name, v, "Expect"));
+                case "int"
+                    if ~(isnumeric(v) && isreal(v) && isfinite(v) && v == round(v))
+                        error("CarasLabDB:invalidValue", "%s must be a whole number.", label);
+                    end
+                    lit = CarasLabDB.sqlLiteral(v);
+                case "flag"
+                    if ~(islogical(v) || (isnumeric(v) && (v == 0 || v == 1)))
+                        error("CarasLabDB:invalidValue", "%s must be true or false.", label);
+                    end
+                    lit = CarasLabDB.sqlLiteral(logical(v));
+                case "window"
+                    if ~(isstring(v) && ~isempty(regexp(char(strtrim(v)), '^([01]\d|2[0-3]):[0-5]\d$', 'once')))
+                        error("CarasLabDB:invalidWindow", ...
+                            "%s must be a time of day written HH:mm, 00:00 to 23:59.", label);
+                    end
+                    lit = CarasLabDB.sqlLiteral(strtrim(v));
+                case "kinds"
+                    % applies_to, compared as stored: the order is kept as given.
+                    % A getter returns it as one text, "event,artifact".
+                    if isscalar(v) && contains(v, ",")
+                        v = reshape(strtrim(split(v, ",")), 1, []);
+                    end
+                    known = ["event", "artifact", "subject", "session", "project"];
+                    if any(ismissing(v)) || ~all(ismember(v, known))
+                        error("CarasLabDB:invalidValue", "%s must be a list of: %s.", ...
+                            label, strjoin(known, ", "));
+                    end
+                    lit = CarasLabDB.sqlLiteral("{" + strjoin(v, ",") + "}");
             end
         end
 

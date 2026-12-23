@@ -21,6 +21,11 @@ function updateBreederPair(obj, pairCode, opts)
 %                       "sire_subject_id", "arrived_on", "retired_on",
 %                       "notes". A column cannot be both cleared and set
 %                       (CarasLabDB:clearAndSet).
+%       Expect      - a struct, column = the value you loaded for it: the row
+%                     is written only if each still holds it, decided in the
+%                     UPDATE itself; else CarasLabDB:rowChanged and nothing is
+%                     written (see UPDATESUBJECT). missing, NaN, NaT or []
+%                     expects NULL; a time needs its zone.
 %
 %   A pair_code that matches no pair is CarasLabDB:breederPairNotFound.
 %
@@ -39,6 +44,7 @@ function updateBreederPair(obj, pairCode, opts)
         opts.RetiredOn (1,1) datetime = NaT
         opts.Notes (1,1) string = string(missing)
         opts.Clear (1,:) string = strings(1, 0)
+        opts.Expect (1,1) struct = struct()
     end
 
     s = struct();
@@ -52,8 +58,14 @@ function updateBreederPair(obj, pairCode, opts)
     s = obj.pApplyClear(s, opts.Clear, ...
         ["dam_subject_id", "sire_subject_id", "arrived_on", "retired_on", "notes"]);
 
+    expected = obj.pExpect(opts.Expect, struct( ...
+        "pair_code", "text", "dam_subject_id", "text", "sire_subject_id", "text", ...
+        "arrived_on", "date", "retired_on", "date", "notes", "text", "created_at", "time", ...
+        "created_by", "uuid"));
+
     % A mistyped code would otherwise update zero rows and report success.
-    n = obj.pUpdate(obj.pT("breeder_pair"), s, "pair_code = " + obj.sqlLiteral(pairCode), "pair_code");
+    n = obj.pUpdate(obj.pT("breeder_pair"), s, "pair_code = " + obj.sqlLiteral(pairCode), "pair_code", ...
+        expected);
     if n == 0
         error("CarasLabDB:breederPairNotFound", "No breeder pair with code %s.", pairCode);
     end

@@ -22,6 +22,12 @@ function updateScanDirectory(obj, scanDirectoryId, opts)
 %                 "rig", "pair_with", "notes"
 %               (the other columns cannot be NULL). A column cannot be both
 %               cleared and set (CarasLabDB:clearAndSet).
+%       Expect  a struct, column of lab.scan_directory = the value you loaded:
+%               the row is written only if each still holds it, else
+%               CarasLabDB:rowChanged and nothing is written (see
+%               UPDATESUBJECT). The window's columns are window_start and
+%               window_end, "HH:mm" text (getScanDirectories returns them as
+%               window_start_text and window_end_text).
 %   WindowStart and WindowEnd are given together, as on ADDSCANDIRECTORY;
 %   each is "HH:mm" text (CarasLabDB:invalidWindow otherwise).
 %
@@ -52,6 +58,7 @@ function updateScanDirectory(obj, scanDirectoryId, opts)
         opts.PairWith double {mustBeInteger, mustBeScalarOrEmpty} = []
         opts.Notes (1,1) string = string(missing)
         opts.Clear (1,:) string = strings(1, 0)
+        opts.Expect (1,1) struct = struct()
     end
 
     obj.pCheckMember(opts.Mode, ["off", "report", "register"], "Mode");
@@ -90,10 +97,17 @@ function updateScanDirectory(obj, scanDirectoryId, opts)
     s = obj.pSet(s, "notes", opts.Notes);
     s = obj.pApplyClear(s, cols, ["window_start", "window_end", "rig", "pair_with", "notes"]);
 
+    expected = obj.pExpect(opts.Expect, struct( ...
+        "scan_directory_id", "int", "storage_root_id", "int", "relative_path", "text", ...
+        "layout", "text", "rig", "text", "pair_with", "int", "time_zone", "text", ...
+        "scan_interval_min", "int", "window_start", "window", "window_end", "window", ...
+        "min_age_min", "int", "mode", "text", "mode_changed_at", "time", "notes", "text", ...
+        "created_at", "time", "created_by", "uuid", "created_login", "text"));
+
     % A wrong id would otherwise update zero rows and report success;
     % RETURNING reports the row count.
     n = obj.pUpdate(obj.pT("scan_directory"), s, ...
-        "scan_directory_id = " + obj.sqlLiteral(scanDirectoryId), "scan_directory_id");
+        "scan_directory_id = " + obj.sqlLiteral(scanDirectoryId), "scan_directory_id", expected);
     if n == 0
         error("CarasLabDB:scanDirectoryNotFound", "No scan directory with id %d.", scanDirectoryId);
     end
