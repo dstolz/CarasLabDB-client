@@ -30,6 +30,11 @@ classdef HelpTests < matlab.unittest.TestCase
             status = tc.Status;
         end
 
+        function status = broken(~, ~)
+            status = 0;
+            error("HelpTests:noBrowser", "none here");
+        end
+
         function cleanUp(tc)
             delete(findall(groot, "Tag", "LabClientPanel"));
             delete(findall(groot, "Tag", "LabClientCachePanel"));
@@ -110,7 +115,7 @@ classdef HelpTests < matlab.unittest.TestCase
             [ok, message] = labclient.Help.open("lamp");
             tc.verifyFalse(ok);
             tc.verifySubstring(message, labclient.Help.url("lamp"));
-            restore = labclient.Help.useBrowser(@(u) error("test:noBrowser", "none here")); %#ok<NASGU>
+            restore = labclient.Help.useBrowser(@(u) tc.broken(u)); %#ok<NASGU>
             [ok, message] = labclient.Help.open("lamp");
             tc.verifyFalse(ok);
             tc.verifySubstring(message, "none here");

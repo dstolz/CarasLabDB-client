@@ -19,6 +19,7 @@ refused.
 | A name the database does not take (a character outside printable ASCII, one of `< > : " | ? *`, a name ending in a period or a space) | Rename the file or folder by hand, record the work again, discard this record |
 | Its files are another event's, which says something else (another time or value) | Compare both. If the database is wrong, correct that event and **Release**. If this record is wrong, **File as copy** (its files become that event's, whose values stay) or discard it |
 | Its files are another subject's, or an event that was retracted | Decide which is right. The client does not guess |
+| No lab person could be found for it | Your login is not linked to you: ask the database administrator, or give **Your email (optional)** in the Database window and press **Test connection**, then **Release** |
 | Conflict: the same id with other content | The database already has a different record under this id. Raise it with whoever looks after the program |
 | Colony records are entered in the master log until cut-over | [New animals](#new-animals-before-the-change-over) |
 | It has waited more than 14 days for its input files | **Release** to wait again, or discard it if they will never be recorded |
@@ -69,8 +70,8 @@ records held.
 ## New animals before the change over
 
 Until the lab has cut over from its master log, new animals are entered in the
-master log, not in the database. The subject window says so and offers no
-**Create subject**; the record stays held. Enter the animal in the master log,
+master log, not in the database. The subject window says so and **Create
+subject** is greyed out; the record stays held. Enter the animal in the master log,
 and after the next copy of it into the database, assign or release the record.
 Sessions, weights and files are not affected. What to enter where is in the
 server wiki:
