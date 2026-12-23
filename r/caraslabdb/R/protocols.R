@@ -76,7 +76,7 @@ CarasLabDB$set("public", "add_breeder_pair", function(pair_code, dam_subject_id 
 # CarasLabDB_breederPairNotFound when the code matches no pair.
 CarasLabDB$set("public", "update_breeder_pair", function(
     pair_code, dam_subject_id = NULL, sire_subject_id = NULL, arrived_on = NULL,
-    retired_on = NULL, notes = NULL, clear = NULL) {
+    retired_on = NULL, notes = NULL, clear = NULL, expect = NULL) {
   values <- list()
   values <- set_if(values, "dam_subject_id", as_text(dam_subject_id, "dam_subject_id"))
   values <- set_if(values, "sire_subject_id", as_text(sire_subject_id, "sire_subject_id"))
@@ -85,8 +85,11 @@ CarasLabDB$set("public", "update_breeder_pair", function(
   values <- set_if(values, "notes", as_text(notes, "notes"))
   values <- apply_clear(values, clear, c("dam_subject_id", "sire_subject_id", "arrived_on",
                                          "retired_on", "notes"))
+  expected <- expected_columns(expect, c(
+    pair_code = "text", dam_subject_id = "text", sire_subject_id = "text", arrived_on = "date",
+    retired_on = "date", notes = "text", created_at = "time", created_by = "uuid"))
   changed <- private$update("breeder_pair", values, "pair_code",
-                            required(as_text(pair_code, "pair_code"), "pair_code"))
+                            required(as_text(pair_code, "pair_code"), "pair_code"), expected)
   if (identical(as.integer(changed), 0L)) {
     caras_stop("breederPairNotFound", "No breeder pair with code ", pair_code, ".")
   }
@@ -225,7 +228,7 @@ litter_pups_json <- function(pups) {
 # changed. CarasLabDB_litterNotFound when the id matches no litter.
 CarasLabDB$set("public", "update_litter", function(
     litter_id, pair_code = NULL, litter_number = NULL, born_on = NULL, n_pups = NULL,
-    scheduled_wean_on = NULL, claimed_by = NULL, notes = NULL, clear = NULL) {
+    scheduled_wean_on = NULL, claimed_by = NULL, notes = NULL, clear = NULL, expect = NULL) {
   values <- list()
   values <- set_if(values, "pair_code", as_text(pair_code, "pair_code"))
   values <- set_if(values, "litter_number", as_integer(litter_number, "litter_number", 1))
@@ -236,8 +239,12 @@ CarasLabDB$set("public", "update_litter", function(
   values <- set_if(values, "notes", as_text(notes, "notes"))
   values <- apply_clear(values, clear, c("pair_code", "litter_number", "born_on", "n_pups",
                                          "scheduled_wean_on", "claimed_by", "notes"))
+  expected <- expected_columns(expect, c(
+    litter_id = "text", pair_code = "text", litter_number = "int", born_on = "date",
+    n_pups = "int", scheduled_wean_on = "date", claimed_by = "uuid", notes = "text",
+    created_at = "time", created_by = "uuid"))
   changed <- private$update("litter", values, "litter_id",
-                            required(as_text(litter_id, "litter_id"), "litter_id"))
+                            required(as_text(litter_id, "litter_id"), "litter_id"), expected)
   if (identical(as.integer(changed), 0L)) {
     caras_stop("litterNotFound", "No litter with id ", litter_id, ".")
   }
@@ -267,14 +274,18 @@ CarasLabDB$set("public", "add_protocol", function(code, title = NULL, descriptio
 # code matches no protocol.
 CarasLabDB$set("public", "update_protocol", function(code, title = NULL, description = NULL,
                                                      approved_on = NULL, expires_on = NULL,
-                                                     clear = NULL) {
+                                                     clear = NULL, expect = NULL) {
   values <- list()
   values <- set_if(values, "title", as_text(title, "title"))
   values <- set_if(values, "description", as_text(description, "description"))
   values <- set_if(values, "approved_on", as_date(approved_on, "approved_on"))
   values <- set_if(values, "expires_on", as_date(expires_on, "expires_on"))
   values <- apply_clear(values, clear, c("title", "description", "approved_on", "expires_on"))
-  changed <- private$update("protocol", values, "code", required(as_text(code, "code"), "code"))
+  expected <- expected_columns(expect, c(
+    code = "text", title = "text", description = "text", approved_on = "date",
+    expires_on = "date", created_at = "time", created_by = "uuid"))
+  changed <- private$update("protocol", values, "code", required(as_text(code, "code"), "code"),
+                            expected)
   if (identical(as.integer(changed), 0L)) {
     caras_stop("protocolNotFound", "No protocol with code ", code, ".")
   }
@@ -288,9 +299,16 @@ CarasLabDB$set("public", "update_protocol", function(code, title = NULL, descrip
 # and is left as it is when not; clear = "note" removes it. created_by names
 # who entered a new row (default: the current person) and is never changed on
 # an existing one. A number is not removed: set it to 0.
+#
+# expect = (approved_n, note, ... as loaded) writes only if the row still holds
+# it, else CarasLabDB_rowChanged with nothing written. approved_n is never
+# NULL in a row, so expect = list(approved_n = NA) says "there is no number
+# yet": it adds one, and raises rowChanged when somebody has added one first.
+# Any other expect = changes a row that exists and never adds one.
 CarasLabDB$set("public", "set_protocol_species_limit", function(protocol_code, species_code,
                                                                 approved_n, note = NULL,
-                                                                clear = NULL, created_by = NULL) {
+                                                                clear = NULL, created_by = NULL,
+                                                                expect = NULL) {
   values <- list(
     protocol_code = required(as_text(protocol_code, "protocol_code"), "protocol_code"),
     species_code = required(as_text(species_code, "species_code"), "species_code"),
@@ -298,6 +316,39 @@ CarasLabDB$set("public", "set_protocol_species_limit", function(protocol_code, s
   values <- set_if(values, "note", as_text(note, "note"))
   values <- apply_clear(values, clear, "note")
   values <- set_if(values, "created_by", private$by(created_by, "created_by"))
+  expected <- expected_columns(expect, c(
+    protocol_code = "text", species_code = "text", approved_n = "int", note = "text",
+    created_at = "time", created_by = "uuid"))
+  if (length(expected)) {
+    key <- function(b) {
+      paste0("protocol_code = ", b$add(values$protocol_code, "protocol_code"),
+             " AND species_code = ", b$add(values$species_code, "species_code"))
+    }
+    # Expecting no number yet: only an insert, and none over another's.
+    adds <- any(vapply(expected, function(e) e$column == "approved_n", logical(1))) &&
+      all(vapply(expected, function(e) is.null(e$value), logical(1)))
+    if (adds) {
+      changed <- is.null(private$insert(
+        "protocol_species_limit", values, returning = "protocol_code",
+        suffix = " ON CONFLICT (protocol_code, species_code) DO NOTHING"))
+    } else {
+      # Only a row that exists; created_by is never changed on one.
+      bound <- binder()
+      cols <- private$columns(values[intersect(c("approved_n", "note"), names(values))], bound)
+      assignments <- paste(paste0(cols$names, " = ", cols$placeholders), collapse = ", ")
+      where <- paste(c(key(bound), expected_clauses(expected, bound)), collapse = " AND ")
+      changed <- !nrow(private$fetch(paste0(
+        "UPDATE ", private$t("protocol_species_limit"), " SET ", assignments, " WHERE ", where,
+        " RETURNING protocol_code"), bound$values()))
+    }
+    if (changed) {
+      private$row_changed("protocol_species_limit", key, expected)
+      caras_stop("rowChanged", private$t("protocol_species_limit"), " was not changed: there ",
+                 "is no approved number for this protocol and species, so what was expected ",
+                 "cannot hold. Nothing was written.")
+    }
+    return(invisible(NULL))
+  }
   update <- "approved_n = EXCLUDED.approved_n"
   if ("note" %in% names(values)) update <- paste0(update, ", note = EXCLUDED.note")
   private$insert("protocol_species_limit", values,

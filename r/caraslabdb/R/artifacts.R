@@ -236,9 +236,8 @@ CarasLabDB$set("public", "get_artifacts", function(
   relative_path <- as_text(relative_path, "relative_path")
   if (!is.null(relative_path)) extra <- c(extra, private$path_where(relative_path, bound))
   if (is_provided(path_prefix)) {
-    # starts_with, never LIKE: '_' and '%' are ordinary characters in a path.
-    extra <- c(extra, paste0("starts_with(relative_path, ",
-                             bound$text(as_text(path_prefix, "path_prefix")), ")"))
+    extra <- c(extra, starting_with("relative_path",
+                                    as_text(path_prefix, "path_prefix"), bound))
   }
   private$select_from(table, filters, order_by = "created_at DESC, artifact_id",
                       limit = limit, bound = bound, extra = extra)
