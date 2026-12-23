@@ -127,6 +127,7 @@ class Raised(Exception):
     class diag:                                           # noqa: N801
         message_primary = "the reason"
         message_detail = '[{"field": "detail.status", "problem": "bad"}]'
+        message_hint = "what to do"
 
     def __init__(self, sqlstate):
         super().__init__("the reason")
@@ -136,12 +137,14 @@ class Raised(Exception):
 @pytest.mark.parametrize("sqlstate, identifier", [
     ("CLB01", "idConflict"), ("CLB02", "invalidValue"), ("CLB04", "fileWithdrawn"),
     ("CLB05", "eventNotFound"), ("CLB06", "artifactNotFound"), ("CLB07", "checksumMismatch"),
-    ("CLB08", "fileRecordedGone"), ("CLB09", "detailNotFound")])
+    ("CLB08", "fileRecordedGone"), ("CLB09", "detailNotFound"),
+    ("CLB10", "entryWithdrawn"), ("CLB11", "colonyInMasterLog")])
 def test_the_functions_own_errors_become_the_clients(sqlstate, identifier):
     error = _errors.own_error(Raised(sqlstate))
     assert error.identifier == identifier
     assert "the reason" in str(error)
     assert "detail.status" in str(error)                  # the database's DETAIL is kept
+    assert ("what to do" in str(error)) == (sqlstate in ("CLB10", "CLB11"))
 
 
 @pytest.mark.parametrize("sqlstate", ["23503", "40P01", "42501", None])

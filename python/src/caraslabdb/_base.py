@@ -14,7 +14,7 @@ from psycopg.rows import dict_row
 from psycopg.types.string import TextLoader
 
 from . import _values as V
-from ._errors import CarasLabDBError, own_error, warn
+from ._errors import COLONY_IN_MASTER_LOG, CarasLabDBError, own_error, warn
 from ._rows import Rows
 
 _SCHEMA_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
@@ -225,16 +225,31 @@ class Base:
                 + ", ".join(repeated) + "; give each a name of its own (AS ...).")
         return Rows(cursor.fetchall() if cursor.description else (), columns)
 
+    @staticmethod
+    def _send(cursor, sql: str, params: Any) -> None:
+        """Execute one statement: every one but run_read_only_query's goes through here.
+
+        So this is the one place that names the refusal every colony write
+        can meet, whichever method sent it ("colonyInMasterLog"). Any other
+        database error passes as it is.
+        """
+        try:
+            cursor.execute(sql, params)
+        except psycopg.Error as exc:
+            if exc.sqlstate != COLONY_IN_MASTER_LOG:
+                raise
+            raise own_error(exc) from None
+
     def _fetch(self, sql: str, params: Any = None) -> Rows:
         """One statement that returns rows (a read, or a write with RETURNING)."""
         with self._cursor() as cursor:
-            cursor.execute(sql, params)
+            self._send(cursor, sql, params)
             return self._rows(cursor)
 
     def _exec(self, sql: str, params: Any = None) -> int:
         """One statement that returns nothing; the number of rows it affected."""
         with self._cursor() as cursor:
-            cursor.execute(sql, params)
+            self._send(cursor, sql, params)
             return cursor.rowcount
 
     def _answer(self, function: str, placeholders: str, params: Sequence) -> dict:

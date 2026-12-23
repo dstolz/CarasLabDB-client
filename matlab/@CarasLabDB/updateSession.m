@@ -46,8 +46,8 @@ function updateSession(obj, sessionId, opts)
     s = obj.pSet(s, "label", opts.Label);
     s = obj.pSet(s, "storage_root_id", opts.StorageRootId);
     s = obj.pSet(s, "relative_path", opts.RelativePath);
-    s = obj.pSet(s, "started_at", opts.StartedAt);
-    s = obj.pSet(s, "ended_at", opts.EndedAt);
+    s = obj.pSet(s, "started_at", CarasLabDB.pZoned(opts.StartedAt, "StartedAt"));
+    s = obj.pSet(s, "ended_at", CarasLabDB.pZoned(opts.EndedAt, "EndedAt"));
     s = obj.pSet(s, "rig", opts.Rig);
     s = obj.pSet(s, "notes", opts.Notes);
     % Clear= names columns; pApplyClear admits only this fixed list of the

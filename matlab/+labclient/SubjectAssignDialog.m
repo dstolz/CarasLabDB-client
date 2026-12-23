@@ -18,6 +18,11 @@ classdef SubjectAssignDialog < handle
     %   has chosen. When records wait for several subjects, Next subject
     %   shows the window for the next of them; this one's stay held.
     %
+    %   Until the lab has cut over from its master log, new animals are
+    %   entered there (Backend.colonyEntry): the window says so and does not
+    %   offer "Create subject". The animal is in the database after the next
+    %   copy of the master log, and the held record is then released.
+    %
     %   "Also for the other datasets ..." applies the choice to every dataset
     %   waiting with the same folder subject id. The choice is noted in each
     %   dataset's session file by the toolbox that owns it (its assignSubject
@@ -45,6 +50,13 @@ classdef SubjectAssignDialog < handle
         Backend = []
         Parent = []
         Visible (1,1) logical = true
+        InMasterLog (1,1) logical = false   % new animals are entered in the master log
+    end
+
+    properties (Constant, Access = private)
+        MasterLogText = "New animals are entered in the master log until cut-over, and appear here after its " + ...
+            "next copy. Enter this one there, then release its record in the Database window; or assign the " + ...
+            "session to a subject that is here."
     end
 
     methods (Static)
@@ -86,6 +98,10 @@ classdef SubjectAssignDialog < handle
             arguments
                 obj
                 how (1,1) string {mustBeMember(how, ["create" "existing"])}
+            end
+            if how == "create" && obj.InMasterLog
+                obj.say(obj.MasterLogText);
+                how = "existing";
             end
             obj.Ctl.Create.Value = how == "create";
             obj.Ctl.Existing.Value = how == "existing";
@@ -131,7 +147,11 @@ classdef SubjectAssignDialog < handle
                 if ~c.All.Value; D = D(1, :); end
                 labclient.Sync.release(obj.FolderId, id, D);
             catch ME
-                obj.say(string(ME.message));
+                if string(ME.identifier) == "CarasLabDB:colonyInMasterLog"
+                    obj.say(obj.MasterLogText);   % the lab said so since this window opened
+                else
+                    obj.say(string(ME.message));
+                end
                 return
             end
             obj.Result = id;
@@ -178,6 +198,7 @@ classdef SubjectAssignDialog < handle
             S = b.subjects(struct());
             P = b.projects();
             Sp = b.species();
+            obj.InMasterLog = b.colonyEntry() == "master_log";
             pos = [100 100 560 460];
             if ~isempty(parent) && isvalid(parent)
                 pp = parent.Position;
@@ -193,11 +214,12 @@ classdef SubjectAssignDialog < handle
             n = height(obj.Datasets);
             namedBy = "the folder of";
             if all(obj.Datasets.folder == ""); namedBy = "the record of"; end
-            head = uilabel(g, "WordWrap", "on", "Text", sprintf( ...
-                'Subject %s, named by %s %s, is not in the lab database.', folderId, namedBy, ...
-                labclient.SubjectAssignDialog.listText(obj.Datasets.name)));
-            head.Layout.Column = [1 2];
-            c.Create = uicheckbox(g, "Text", "Create subject", "Value", false, ...
+            says = sprintf('Subject %s, named by %s %s, is not in the lab database.', folderId, namedBy, ...
+                labclient.SubjectAssignDialog.listText(obj.Datasets.name));
+            if obj.InMasterLog; says = says + " " + obj.MasterLogText; end
+            c.Head = uilabel(g, "WordWrap", "on", "Text", says);
+            c.Head.Layout.Column = [1 2];
+            c.Create = uicheckbox(g, "Text", "Create subject", "Value", false, "Enable", ~obj.InMasterLog, ...
                 "ValueChangedFcn", @(~, ~) obj.choose("create"));
             c.NewId = uieditfield(g, "text", "Value", char(folderId));
             uilabel(g, "Text", "Project");

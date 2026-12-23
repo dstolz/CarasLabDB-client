@@ -5,7 +5,7 @@ function eventId = addHusbandryEvent(obj, opts)
 %                   Measure="weight", WeightG=72.4)
 %
 %   Required:
-%       OccurredAt   - datetime the measurement/check occurred (timestamptz)
+%       OccurredAt   - datetime the measurement/check occurred, with its time zone
 %       Measure      - what was measured ('weight','health_check',
 %                      'water_restriction', ...); NOT NULL in the schema
 %   Common event Name=Value:

@@ -520,6 +520,27 @@ CarasLabDB$set("public", "supersede_event", function(
 # the server's does: one that quotes such words from a value is not taken for
 # another.
 record_event_failure <- function(error) {
+  refusal <- server_refusal(error)
+  if (is.null(refusal)) stop(error)
+  caras_stop(refusal$identifier, refusal$message)
+}
+
+# The one refusal that a plain statement can meet as well as a function
+# (SQLSTATE CLB11: colony records are entered in the master log until
+# cut-over), named; for any other error this returns, and the caller's
+# handler lets the error go on. private$named calls it for every statement.
+colony_refusal <- function(error) {
+  # (A message this cannot read, of bytes in no encoding, is no such refusal.)
+  refusal <- tryCatch(server_refusal(error), error = function(e) NULL)
+  if (identical(refusal$identifier, "colonyInMasterLog")) {
+    caras_stop(refusal$identifier, refusal$message)
+  }
+  invisible(NULL)
+}
+
+# ERROR as one of the server's own refusals, a list of its identifier and
+# message; NULL when it is none of them.
+server_refusal <- function(error) {
   lines <- strsplit(conditionMessage(error), "\n", fixed = TRUE)[[1]]
   reason <- sub("^(Failed to [a-z ]+|RPost?greSQL error: could not [A-Za-z ]+): +", "", lines[1])
   reason <- sub("^ERROR: +", "", reason)
@@ -530,16 +551,24 @@ record_event_failure <- function(error) {
               CLB06 = "^no (active )?artifact with id ",
               CLB07 = "^the file at ",
               CLB08 = "^the file is recorded as gone: ",
-              CLB09 = "^no detail row for event ")
+              CLB09 = "^no detail row for event ",
+              CLB10 = "^entry [0-9a-f-]{36} has been withdrawn, so ",
+              CLB11 = "^colony records are entered in the master log until cut-over: ")
   state <- sub("^RPostgres_error_", "", grep("^RPostgres_error_[0-9A-Z]{5}$", class(error), value = TRUE))
   if (!length(state)) state <- names(starts)[vapply(starts, grepl, logical(1), x = reason)]
   identifier <- c(CLB01 = "idConflict", CLB02 = "invalidValue", CLB04 = "fileWithdrawn",
                   CLB05 = "eventNotFound", CLB06 = "artifactNotFound", CLB07 = "checksumMismatch",
-                  CLB08 = "fileRecordedGone", CLB09 = "detailNotFound")[state[1]]
-  if (is.na(identifier)) stop(error)
+                  CLB08 = "fileRecordedGone", CLB09 = "detailNotFound",
+                  CLB10 = "entryWithdrawn", CLB11 = "colonyInMasterLog")[state[1]]
+  if (is.na(identifier)) return(NULL)
   detail <- grep("^(\\S )?(DETAIL|Detail): ", lines, value = TRUE)
   if (length(detail)) reason <- paste(reason, sub("^(\\S )?(DETAIL|Detail): +", "", detail[1]))
-  caras_stop(unname(identifier), trimws(reason))
+  # Of these two the HINT says what a person does instead: it is kept.
+  if (state[1] %in% c("CLB10", "CLB11")) {
+    hint <- grep("^(\\S )?(HINT|Hint): ", lines, value = TRUE)
+    if (length(hint)) reason <- paste(reason, sub("^(\\S )?(HINT|Hint): +", "", hint[1]))
+  }
+  list(identifier = unname(identifier), message = trimws(reason))
 }
 
 # Write an event, its input edges and its output files once, as one transaction.

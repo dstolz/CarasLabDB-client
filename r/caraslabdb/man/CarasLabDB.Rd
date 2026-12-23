@@ -89,7 +89,7 @@ CarasLabDB$new(user = NULL, password = NULL, host = NULL, port = NULL,
 \item{Breeding colony and protocols}{\code{get_breeder_pairs},
   \code{get_litters}, \code{get_protocols}, \code{assign_protocol},
   \code{withdraw_protocol_assignment}, \code{get_protocol_assignments},
-  \code{get_protocol_usage}.}
+  \code{get_protocol_usage}, \code{get_colony_entry}, \code{next_pup_ids}.}
 }
 }
 \section{Values}{
@@ -106,7 +106,9 @@ whole-number column.
 The client's own errors are conditions of class \code{CarasLabDBError} and
 \code{CarasLabDB_<identifier>}, e.g. \code{CarasLabDB_eventNotFound}. What the
 database refuses reaches the caller as the driver's error with the database's
-message.
+message, except the refusals the server gives a code of its own
+(\code{CarasLabDB_colonyInMasterLog}: colony records are entered in the
+master log until cut-over; see \code{get_colony_entry}).
 }
 \examples{
 \dontrun{

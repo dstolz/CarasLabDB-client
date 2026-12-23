@@ -139,6 +139,26 @@ classdef Api
     %            the database, and a files record that meets this is sent
     %            to the version in force; FakeBackend refuses the same and
     %            has Meanwhile, for a test of such a race.
+    %     22   The transition from the lab's master log, times, and copies:
+    %          - until cut-over (CarasLabDB.getColonyEntry is "master_log")
+    %            every write of a colony record, a new subject among them,
+    %            is CarasLabDB:colonyInMasterLog whichever method sends it;
+    %            the subject window says where new animals are entered and
+    %            does not offer to create one, and Backend.colonyEntry reads
+    %            the switch (FakeBackend.ColonyEntry sets it for a test);
+    %          - CarasLabDB.nextPupIds(n): the subject ids the next pups get;
+    %          - the correction of a form entry that was withdrawn is
+    %            CarasLabDB:entryWithdrawn;
+    %          - every datetime given to CarasLabDB for a moment must carry
+    %            its time zone (CarasLabDB:unzonedTime): OccurredAt and
+    %            RecordedAt of an add*Event, supersedeEvent, addSession,
+    %            updateSession, addHusbandryBatch, addArtifactVerification,
+    %            addArtifactDisposition (it was read as local time);
+    %          - a recording or behavior record whose raw files are an
+    %            event's already is filed as a copy only when its time, and
+    %            each Detail column both give, are that event's; otherwise it
+    %            is held (Sync.CopyDiffers) with both values, for a person,
+    %            who may choose "File as copy" in the Database window.
     %
     %   The version is about what programs call. The format of a record
     %   (labclient.Bundles.Format) and the schema of the database
@@ -149,7 +169,7 @@ classdef Api
     %   See also labclient.Bundles, labclient.Sync, labclient.CarasBackend.
 
     properties (Constant)
-        Version = 21   % see the list above when this changes, and add to it
+        Version = 22   % see the list above when this changes, and add to it
     end
 
     methods (Static)

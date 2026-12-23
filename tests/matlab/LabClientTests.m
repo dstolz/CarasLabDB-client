@@ -46,6 +46,7 @@ classdef LabClientTests < matlab.unittest.TestCase
 
     properties (Constant)
         Tool = "tstool"            % the tool of the records most tests make (registered, with no hooks)
+        At = "2026-07-02T10:00:00.000000-04:00"   % when the sessions of most tests happened: records of the same bytes agree on it
         DatasetTool = "tool_x"     % the tool of the records about a dataset folder (registered with hooks by registerTool)
     end
 
@@ -148,6 +149,8 @@ classdef LabClientTests < matlab.unittest.TestCase
                 opts.Type (1,1) string = "behavior"
                 opts.Id (1,1) string = ""
                 opts.Notes (1,1) string = ""
+                opts.At (1,1) string = LabClientTests.At
+                opts.Detail (1,1) struct = struct("task", "detect", "trials_completed", 12)
                 opts.Tool (1,1) string = ""     % default: the tool of datasets for a dataset record, else Tool
             end %#ok<INUSL>
             tool = opts.Tool;
@@ -159,8 +162,8 @@ classdef LabClientTests < matlab.unittest.TestCase
             if id == ""; id = labclient.Bundles.newId(); end
             it = labclient.Bundles.item(f, Role="raw", Kind="session", ArtifactId=labclient.Bundles.newId(), ...
                 Sha256=labclient.fileSha256(f), Root="nas", Rel=string(strrep(extractAfter(f, strlength(tc.Top) + 1), "\", "/")));
-            b = labclient.Bundles.event(Tool=tool, EventId=id, EventType=opts.Type, OccurredAt=labclient.Bundles.now(), ...
-                Detail=struct("task", "detect", "trials_completed", 12), Attributes=struct("rig", "r1"), ...
+            b = labclient.Bundles.event(Tool=tool, EventId=id, EventType=opts.Type, OccurredAt=opts.At, ...
+                Detail=opts.Detail, Attributes=struct("rig", "r1"), ...
                 Outputs=it, SubjectId=opts.Subject, Dataset=opts.Dataset, Notes=opts.Notes);
             b = labclient.Bundles.seal(b);
         end
@@ -172,7 +175,7 @@ classdef LabClientTests < matlab.unittest.TestCase
             it = labclient.Bundles.item(f, Role="raw", Kind="raw", ArtifactId=labclient.Bundles.newId(), ...
                 Sha256=labclient.fileSha256(f), Root="nas", Rel=string(strrep(extractAfter(f, strlength(tc.Top) + 1), "\", "/")));
             b = labclient.Bundles.seal(labclient.Bundles.event(Tool=LabClientTests.DatasetTool, EventId=labclient.Bundles.newId(), ...
-                EventType="recording", OccurredAt=labclient.Bundles.now(), ...
+                EventType="recording", OccurredAt=LabClientTests.At, ...
                 Detail=struct("modality", "ephys", "n_channels", 64), Dataset=tc.datasetBlock(name, subject), Outputs=it));
         end
 
@@ -1385,6 +1388,41 @@ classdef LabClientTests < matlab.unittest.TestCase
             tc.verifyTrue(any(tc.Fake.Subjects.subject_id == "SUBJ-10"), "created once a person chose it");
         end
 
+        function untilCutOverTheSubjectWindowCreatesNoSubject(tc)
+            % new animals are entered in the master log: the window says so and does not offer to
+            % create one, also when that became so after it was opened; the record stays held
+            a = tc.record(tc.file("rig/cut.mat", 1:64), Subject="SUBJ-30");
+            labclient.Outbox.put(a);
+            labclient.Sync.flush(Budget=10);
+            open_ = labclient.SubjectAssignDialog.open(FolderId="SUBJ-30", Visible=false);
+            tc.addTeardown(@() open_.cancel());
+            tc.verifyFalse(contains(string(open_.Ctl.Head.Text), "master log"));
+            open_.choose("create");
+            open_.Ctl.Project.Value = 'P1';
+            tc.Fake.ColonyEntry = "master_log";
+            open_.ok();
+            tc.verifyEqual(open_.Result, "");
+            tc.verifySubstring(string(open_.Ctl.Message.Text), "entered in the master log until cut-over");
+
+            dlg = labclient.SubjectAssignDialog.open(FolderId="SUBJ-30", Visible=false);
+            tc.addTeardown(@() dlg.cancel());
+            tc.verifySubstring(string(dlg.Ctl.Head.Text), "entered in the master log until cut-over");
+            tc.verifyFalse(logical(dlg.Ctl.Create.Enable));
+            dlg.choose("create");
+            tc.verifyFalse(dlg.Ctl.Create.Value);
+            tc.verifyTrue(dlg.Ctl.Existing.Value, "assigning to a subject there is still offered");
+            tc.verifyEqual(height(tc.Fake.Subjects), 2, "nothing was created");
+            tc.verifyEqual(labclient.Outbox.stateOf(a.bundle_id), "held");
+            tc.verifyTrue(any(labclient.Outbox.note(a.bundle_id, "held").flags == labclient.Sync.NeedsSubject));
+
+            % the next copy of the master log brings the animal: released, the record is sent
+            tc.Fake.Subjects = [tc.Fake.Subjects; table("SUBJ-30", "P1", "meriones_unguiculatus", "F", ...
+                'VariableNames', tc.Fake.Subjects.Properties.VariableNames)];
+            labclient.Outbox.move(a.bundle_id, "pending", Reason="released");
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(labclient.Outbox.stateOf(a.bundle_id), "done");
+        end
+
         function theTimerOpensNoWindow(tc)
             % a record held for its subject shows on the lamp; no window is put over the program's
             tc.Restore(4) = [];                       % this test's own useManual ends, so the window can be given
@@ -1965,7 +2003,7 @@ classdef LabClientTests < matlab.unittest.TestCase
                     Sha256=labclient.fileSha256(summary), Root="nas", Rel="copy/k_summary.csv")];
             in = labclient.Bundles.item(fullfile(tc.Top, "rig", "protocol.mat"), Role="protocol", ArtifactId=pid);
             b2 = labclient.Bundles.seal(labclient.Bundles.event(Tool=LabClientTests.Tool, EventId=labclient.Bundles.newId(), EventType="behavior", ...
-                OccurredAt=labclient.Bundles.now(), SubjectId="SUBJ-1", Detail=struct("task", "detect"), ...
+                OccurredAt=LabClientTests.At, SubjectId="SUBJ-1", Detail=struct("task", "detect"), ...
                 Outputs=outs, Inputs=in));
             labclient.Outbox.put(b2);
             labclient.Sync.flush(Budget=10);
@@ -2049,6 +2087,91 @@ classdef LabClientTests < matlab.unittest.TestCase
             tc.verifyEqual(height(tc.Fake.Artifacts), 1);
         end
 
+        function aCopyThatSaysSomethingElseIsHeldForAPerson(tc)
+            % byte for byte the file of an event, with another time or another value of a column both
+            % give: the database would keep the first sender's and the second's would be lost to it.
+            % Nothing is sent, the reason has both values, and a person decides.
+            first = tc.record(tc.file("rig/d.mat", 1:55), Subject="SUBJ-1");
+            labclient.Outbox.put(first);
+            labclient.Sync.flush(Budget=10);
+            other = tc.record(tc.file("server/d.mat", 1:55), Subject="SUBJ-1", At="2026-07-02T10:05:00.000000-04:00", ...
+                Detail=struct("task", "detect", "trials_completed", 14, "stage", "3"));
+            labclient.Outbox.put(other);
+            labclient.Sync.flush(Budget=10);
+            id = other.bundle_id;
+            tc.assertEqual(labclient.Outbox.stateOf(id), "held");
+            n = labclient.Outbox.note(id, "held");
+            tc.verifyEqual(n.flags, labclient.Sync.CopyDiffers);
+            tc.verifySubstring(n.reason, "behavior event " + first.bundle_id);
+            tc.verifySubstring(n.reason, "time 2026-07-02T");
+            tc.verifySubstring(n.reason, "trials_completed 14 in this record, 12 in the database");
+            tc.verifyFalse(contains(n.reason, "stage"), "a column only one of them gives is no disagreement");
+            tc.verifyFalse(contains(n.reason, "task"), "nor is one with the same value");
+            tc.verifyEqual(height(tc.Fake.Artifacts), 1, "nothing of it was sent");
+            tc.verifyEqual(labclient.Outbox.counts().held, 1, "it needs a person: the lamp counts it");
+
+            % released as it is, it is compared again, and held again
+            p = labclient.Panel.open(Visible=false);
+            tc.addTeardown(@() p.close());
+            p.release(id);
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(labclient.Outbox.stateOf(id), "held");
+            tc.verifyEqual(height(tc.Fake.Artifacts), 1);
+
+            % "File as copy" is for such a record only
+            nobody = tc.record(tc.file("rig/nobody.mat", 1:56), Subject="SUBJ-9");
+            labclient.Outbox.put(nobody);
+            labclient.Sync.flush(Budget=10);
+            p.release([nobody.bundle_id, id], AsCopy=true);
+            tc.verifyEqual(labclient.Outbox.stateOf(nobody.bundle_id), "held", "held for its subject: left");
+            tc.verifySubstring(string(p.Ctl.Message.Text), "1 record(s) left held");
+            tc.verifyEqual(labclient.Outbox.stateOf(id), "pending");
+            labclient.Sync.flush(Budget=10);
+            tc.assertEqual(labclient.Outbox.stateOf(id), "done");
+            n = labclient.Outbox.note(id, "done");
+            tc.verifySubstring(n.reason, "a copy of the behavior " + first.bundle_id);
+            tc.verifySubstring(n.reason, "trials_completed 14 in this record, 12 in the database", ...
+                "the note says which values the database does not hold");
+            tc.verifyEqual(tc.Fake.Artifacts.produced_by_event_id, [first.bundle_id; first.bundle_id]);
+            tc.verifyEqual(tc.Fake.Events(1).detail.trials_completed, 12, "the event keeps its own values");
+            tc.verifyEqual(numel(tc.Fake.Events), 1);
+        end
+
+        function aLaterRecordWaitsWhileItsFoldersRecordingIsUndecided(tc)
+            % the folder's recording has another recording's files and says something else: a later record
+            % of the folder neither takes that session nor makes one before a person decided
+            tc.registerTool("tool_x");
+            r1 = tc.recording(tc.file("SUBJ-1/u1/rec.dat", 1:61), "u1", "SUBJ-1");
+            labclient.Outbox.put(r1);
+            labclient.Sync.flush(Budget=10);
+            tc.assertEqual(labclient.Outbox.stateOf(r1.bundle_id), "done");
+            r2 = tc.recording(tc.file("SUBJ-1/u2/rec.dat", 1:61), "u2", "SUBJ-1");
+            r2.record.event.detail.n_channels = 32;
+            r2.digest = "";
+            r2 = labclient.Bundles.seal(r2);
+            ds2 = r2.record.dataset;
+            tc.Sessions(char(ds2.folder + "|" + ds2.name)) = struct("session_id", "", "subject_id", "", ...
+                "recording_event_id", r2.bundle_id);
+            later = tc.record(tc.file("SUBJ-1/u2/beh.mat", 1:62), Dataset=ds2);
+            labclient.Outbox.put(r2);
+            labclient.Outbox.put(later);
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(labclient.Outbox.stateOf(r2.bundle_id), "held");
+            tc.assertEqual(labclient.Outbox.stateOf(later.bundle_id), "pending");
+            tc.verifySubstring(labclient.Outbox.note(later.bundle_id, "pending").reason, "waiting: the folder's recording");
+            tc.verifyEqual(tc.called("copyOfSession"), 0);
+            tc.verifyEqual(height(tc.Fake.Sessions), 1);
+
+            % decided: the folder takes the recording's session, and the record that waited goes to it
+            labclient.Outbox.move(r2.bundle_id, "pending", Reason="decided", Flags=labclient.Sync.FileAsCopy);
+            labclient.Sync.flush(Budget=10);
+            tc.assertEqual(labclient.Outbox.stateOf(r2.bundle_id), "done");
+            labclient.Sync.flush(Budget=10);
+            st = labclient.Outbox.stateOf(later.bundle_id);
+            tc.assertEqual(st, "done", labclient.Outbox.note(later.bundle_id, st).reason);
+            tc.verifyEqual(tc.Fake.Events(end).session_id, tc.Fake.Sessions.session_id(1));
+        end
+
         function aBehaviorRecordOfARecordingsFileIsAnEventOfItsOwn(tc)
             % one file that a recording and a behavior session both name: the behavior record is no
             % copy of the recording, and its detail reaches the database
@@ -2091,7 +2214,7 @@ classdef LabClientTests < matlab.unittest.TestCase
             two = @(folder) [tc.record(tc.file(folder + "/x.dat", 1:71), Subject="SUBJ-1").record.outputs, ...
                 tc.record(tc.file(folder + "/log.txt", []), Subject="SUBJ-1").record.outputs];
             made = @(items) labclient.Bundles.seal(labclient.Bundles.event(Tool=LabClientTests.Tool, ...
-                EventId=labclient.Bundles.newId(), EventType="behavior", OccurredAt=labclient.Bundles.now(), ...
+                EventId=labclient.Bundles.newId(), EventType="behavior", OccurredAt=LabClientTests.At, ...
                 Detail=struct("task", "detect"), Outputs=items, SubjectId="SUBJ-1"));
             c = made(two("one"));
             d = made(two("two"));
@@ -2507,6 +2630,25 @@ classdef LabClientTests < matlab.unittest.TestCase
                 "AfterWrite", false, "EventId", c.bundle_id);
             labclient.Sync.flush(Budget=10);
             tc.verifyEqual(labclient.Outbox.stateOf(c.bundle_id), "held");
+
+            % and a colony record refused until cut-over is held with the database's reason: not
+            % tried again for ever, the connection kept, the record behind it sent
+            cuts = ["CarasLabDB:colonyInMasterLog" "fake:database:CLB11"];
+            states = ["held" "failed"];   % the database's code alone is a refusal like any other
+            for k = 1:2
+                d = tc.record(tc.file("rig/echo-d" + k + ".mat", [k 1:33]), Subject="SUBJ-1");
+                e = tc.record(tc.file("rig/echo-e" + k + ".mat", [k 1:34]), Subject="SUBJ-1");
+                labclient.Outbox.put(d);
+                labclient.Outbox.put(e);
+                tc.Fake.Fail = struct("Method", "recordEvent", "Identifier", cuts(k), "Message", ...
+                    "colony records are entered in the master log until cut-over: connection timeout", ...
+                    "AfterWrite", false, "EventId", d.bundle_id);
+                labclient.Sync.flush(Budget=10);
+                tc.verifyEqual(labclient.Outbox.stateOf(d.bundle_id), states(k), cuts(k));
+                tc.verifyEqual(labclient.Outbox.stateOf(e.bundle_id), "done", cuts(k));
+                tc.verifyEqual(labclient.DB.status().State, "connected", cuts(k));
+                tc.verifySubstring(labclient.Outbox.note(d.bundle_id, states(k)).reason, "until cut-over: ");
+            end
         end
 
         function anOutageIsToldByWhatItIsAndElseByItsWords(tc)

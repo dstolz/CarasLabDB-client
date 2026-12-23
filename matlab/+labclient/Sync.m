@@ -68,7 +68,10 @@ classdef Sync
     %   files of that event, and its inputs that event's inputs. It is held
     %   when that event is not in force (retracted, or corrected while its
     %   files stayed with it), or is another subject's than the one the
-    %   record names or its dataset gives.
+    %   record names or its dataset gives, or says something else: another
+    %   time, or another value of a Detail column both give (disagreements).
+    %   A person decides about such a record (flag CopyDiffers; "File as copy"
+    %   in the Database window).
     %
     %   Tools and their hooks. Every record names its tool (the name of the
     %   program that recorded it: labclient.Bundles.event(Tool=...)), and
@@ -117,6 +120,8 @@ classdef Sync
         NeedsSubject = "needs_subject"
         NeedsLogin = "needs_login"       % captured under another login: a person must say "send as me"
         OnBehalf = "on_behalf"
+        CopyDiffers = "copy_differs"     % held: a copy of an event that says something else (disagreements)
+        FileAsCopy = "file_as_copy"      % a person's word: file it as a copy all the same
         Transient = ["CarasLabDB:transactionInterrupted" "CarasLabDB:connectionFailed"]
     end
 
@@ -475,7 +480,7 @@ classdef Sync
             % What a person decided (send as me) stays; what the last try
             % found missing is found again by the next.
             keep = reshape(setdiff(note.flags, [labclient.Sync.NeedsSubject, labclient.Sync.NeedsLogin, ...
-                labclient.Outbox.NotSendable], "stable"), 1, []);
+                labclient.Sync.CopyDiffers, labclient.Outbox.NotSendable], "stable"), 1, []);
             flags = strings(1, 0);
             st = labclient.Sync.state();
             st.Claim = claim;
@@ -693,7 +698,8 @@ classdef Sync
                     reason = why;
                     return
                 elseif cs == "copy"
-                    [state, reason] = labclient.Sync.sendCopy(be, b, S, E, Er, from, roots, s);
+                    [state, reason, flags] = labclient.Sync.sendCopy(be, b, S, E, Er, from, roots, s, ...
+                        any(note.flags == labclient.Sync.FileAsCopy));
                     return
                 end
             end
@@ -995,7 +1001,26 @@ classdef Sync
             also = strings(1, 0);
         end
 
-        function [state, reason] = sendCopy(be, b, S, E, Er, from, roots, s)
+        function d = disagreements(be, b, E)
+            %disagreements  Where event record B says something else than event E of the same raw files: a row of texts, empty when they agree.
+            %   The time it happened (as an instant) and each Detail column
+            %   that both give, compared as the database stores them
+            %   (Backend.differences). A column only one of them gives is no
+            %   disagreement, and notes are not compared.
+            ev = b.record.event;
+            detail = ev.detail;
+            for f = reshape(string(fieldnames(detail)), 1, [])
+                if labclient.Bundles.notMeasured(detail.(f)); detail = rmfield(detail, f); end   % not given
+            end
+            T = be.differences(E, struct("EventType", ev.event_type, ...
+                "OccurredAt", labclient.Sync.parseTime(ev.occurred_at), "Detail", detail));
+            d = strings(1, 0);
+            for k = 1:height(T)
+                d(end + 1) = T.field(k) + " " + T.given(k) + " in this record, " + T.stored(k) + " in the database"; %#ok<AGROW>
+            end
+        end
+
+        function [state, reason, flags] = sendCopy(be, b, S, E, Er, from, roots, s, decided)
             %sendCopy  Record B as a copy of event E (session S, ER its row): B's files become E's, and its folder takes that session.
             %   B's raw files are byte for byte E's (FROM: the artifact each
             %   of them copies), so B is the same recording and nothing it
@@ -1003,12 +1028,17 @@ classdef Sync
             %   (a raw one with copied_from, any other with copied_from when
             %   E has a file of its bytes), and its inputs become inputs of E
             %   (an edges record, sent once their files are in the
-            %   database). Its own time, notes and Detail are not E's and
-            %   change nothing there: they stay in the record kept here, and
-            %   its note says so. Held, nothing written, when an output is not
-            %   under a storage root the database has, or when the subject B
+            %   database). Its notes, and what its Detail has that E's has
+            %   not, change nothing there: they stay in the record kept here,
+            %   and its note says so. Held, nothing written, when an output is not
+            %   under a storage root the database has, when the subject B
             %   is about -- the one it names, or the one its dataset's
-            %   session, session file or folder name gives -- is not E's.
+            %   session, session file or folder name gives -- is not E's, or
+            %   (FLAGS CopyDiffers) when B and E disagree (disagreements): the
+            %   database would keep E's values and B's would be lost to it.
+            %   With DECIDED, a person's word (FileAsCopy), that does not hold
+            %   it, and its note says which values the database does not have.
+            flags = strings(1, 0);
             ev = b.record.event;
             items = b.record.outputs;
             [outs, why] = labclient.Sync.outputs(items, roots, s);
@@ -1035,6 +1065,16 @@ classdef Sync
                 state = "held";
                 reason = "Its files are, byte for byte, files of " + ev.event_type + " event " + E + ...
                     ", " + of + ", not " + want + "'s (" + whose + "). Check both.";
+                return
+            end
+            differs = labclient.Sync.disagreements(be, b, E);
+            if ~isempty(differs) && ~decided
+                state = "held";
+                flags = labclient.Sync.CopyDiffers;
+                reason = "Its files are, byte for byte, files of " + ev.event_type + " event " + E + ...
+                    ", which says something else: " + strjoin(differs, "; ") + ". Nothing of it was sent. If the " + ...
+                    "database is wrong, correct that event and release this record; if this record is, choose " + ...
+                    "File as copy (its files become that event's, whose values stay) or discard it.";
                 return
             end
             [ins, unresolved] = labclient.Sync.inputs(be, b.record.inputs, roots, s);
@@ -1087,7 +1127,10 @@ classdef Sync
                 where = "session " + S;
             end
             reason = sprintf("a copy of the %s %s (%s), already in the database: %d file(s) registered as its files", ...
-                ev.event_type, E, where, n) + "; the time, notes and detail of this record are kept here only";
+                ev.event_type, E, where, n) + "; its notes, and any detail that event does not give, are kept here only";
+            if ~isempty(differs)
+                reason = reason + "; filed so by a person, the database keeping its own values: " + strjoin(differs, "; ");
+            end
             if ~isempty(ins)
                 reason = reason + sprintf("; %d input(s) to be added to it (an edges record)", numel(ins));
             end
@@ -1603,7 +1646,9 @@ classdef Sync
             %   subject the folder is about (datasetSubject) is not that
             %   event's: the record is then held (WHY), as sendCopy holds
             %   the recording's own record, so no later record of the folder
-            %   is filed under another animal's session.
+            %   is filed under another animal's session. While that recording
+            %   says something else than the event (disagreements), and no
+            %   person has decided about it, a later record waits (NEED "wait").
             %
             %   A session of the folder that another MATLAB made between this
             %   one's look and its own try (two records of one new dataset
@@ -1705,6 +1750,15 @@ classdef Sync
                             why = "The raw files of its folder's recording are, byte for byte, files of " + ...
                                 string(rb.record.event.event_type) + " event " + E + ", " + of + ", not " + ...
                                 want + "'s (" + whose + "). Check both.";
+                            return
+                        end
+                        if rst ~= "done" && ~isempty(labclient.Sync.disagreements(be, rb, E))
+                            % whether the folder is that recording's is a person's to say, on the
+                            % recording's own record (sendCopy holds it): this one waits for that
+                            why = "waiting: the folder's recording has the raw files of " + ...
+                                string(rb.record.event.event_type) + " event " + E + ", which says something " + ...
+                                "else: decide about its record (" + rb.bundle_id + ") first";
+                            need = "wait";
                             return
                         end
                         T = table();
@@ -1845,6 +1899,9 @@ classdef Sync
             elseif id == "CarasLabDB:idConflict"
                 state = "held";
                 reason = "Conflict: " + msg;
+            elseif id == "CarasLabDB:colonyInMasterLog"
+                state = "held";   % nothing a program records is; until cut-over, a person's to enter elsewhere
+                reason = msg;
             else
                 state = "failed";
                 reason = msg;
@@ -1883,7 +1940,8 @@ classdef Sync
             %        the database's refusal of a statement, "refused";
             %     3. any other CarasLabDB: identifier (the class's own check,
             %        or its name for a refusal of the database's:
-            %        CarasLabDB:invalidValue, idConflict, fileWithdrawn) and
+            %        CarasLabDB:invalidValue, idConflict, fileWithdrawn,
+            %        colonyInMasterLog) and
             %        labclient:Refused: "refused";
             %     4. the severity the server's message carries: FATAL or PANIC
             %        ended the session, an "outage"; ERROR answered a

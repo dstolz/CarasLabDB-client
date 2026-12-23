@@ -398,3 +398,29 @@ CarasLabDB$set("public", "get_protocol_usage", function(protocol_code = NULL,
                            species_code = as_text(species_code, "species_code")),
                       order_by = "protocol_code, species_code")
 })
+
+# Where colony records are entered now (lab.colony_entry), as text.
+# "database": here, as always once the lab has cut over. "master_log": in the
+# lab's master log, whose scheduled copy brings them here; until cut-over
+# every write of one raises CarasLabDB_colonyInMasterLog with nothing
+# written: a new subject (also a pup) and a change of its project, sex, date
+# of birth or notes, a breeder pair, a litter, a protocol, a protocol
+# assignment or its withdrawal, a birth or an endpoint, and the variables the
+# master log holds. Sessions, recordings, behavior, weights, files, tags and
+# everything else are recorded as usual. Only the database administrator
+# changes it.
+CarasLabDB$set("public", "get_colony_entry", function() {
+  private$fetch(paste0("SELECT entered_in FROM ", private$t("colony_entry")))$entered_in[1]
+})
+
+# The n subject ids the next pups get (lab.fn_next_pup_ids): a data frame of
+# ordinal and subject_id. They count on from the highest SUBJ-ID-<number> in
+# the database and never fill a gap. Nothing is reserved: another person can
+# take one first, and add_litter_pups is then refused; ask again.
+CarasLabDB$set("public", "next_pup_ids", function(n) {
+  n <- required(as_integer(n, "n", minimum = 1), "n")
+  bound <- binder()
+  sql <- paste0("SELECT ordinal, subject_id FROM ", private$t("fn_next_pup_ids"), "(",
+                bound$text(number_text(n), "::integer"), ") ORDER BY ordinal")
+  private$fetch(sql, bound$values())
+})

@@ -25,7 +25,8 @@ function eventIds = addHusbandryBatch(obj, T, opts)
 %
 %   Name=Value:
 %       OccurredAt - when the readings were taken, for every row (default:
-%                    now). Pass it for readings entered after the fact.
+%                    now), with its time zone (CarasLabDB:unzonedTime
+%                    without). Pass it for readings entered after the fact.
 %       Measure    - what was measured, stored on every event (default
 %                    "weight"; e.g. "health_check", "water_restriction")
 %       Notes      - note for the rows that have none of their own
@@ -42,8 +43,7 @@ function eventIds = addHusbandryBatch(obj, T, opts)
 %   and returns the same ids. Another sheet under those ids -- a value
 %   changed, a row more or a row less -- is refused with nothing written
 %   (CarasLabDB:idConflict): correct a stored reading with SUPERSEDEEVENT,
-%   and send new readings under ids of their own. As in RECORDEVENT,
-%   OccurredAt must then carry a time zone (CarasLabDB:unzonedTime).
+%   and send new readings under ids of their own.
 %
 %   Returns the new event ids as a string column with one element per row of
 %   T, in row order; the element of a skipped row is missing.
@@ -76,6 +76,7 @@ function eventIds = addHusbandryBatch(obj, T, opts)
     if isnat(opts.OccurredAt)
         error("CarasLabDB:invalidValue", "OccurredAt must be a date and time, not NaT.");
     end
+    CarasLabDB.pZoned(opts.OccurredAt, "OccurredAt");
 
     nRows = height(T);
     eventIds = repmat(string(missing), nRows, 1);
@@ -98,11 +99,6 @@ function eventIds = addHusbandryBatch(obj, T, opts)
         if numel(unique(named)) < numel(named)
             error("CarasLabDB:invalidValue", ...
                 "EventIds names an id more than once. Nothing was written.");
-        end
-        if isempty(opts.OccurredAt.TimeZone)
-            error("CarasLabDB:unzonedTime", ...
-                "OccurredAt has no time zone. Give the zone it was read in, e.g. " + ...
-                "datetime(..., ""TimeZone"", ""America/New_York"").");
         end
     end
     if nRows == 0

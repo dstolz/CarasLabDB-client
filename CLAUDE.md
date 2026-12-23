@@ -155,7 +155,21 @@ Key behaviors baked into the class:
   commit, and the functions' own errors under this class's identifiers by
   `pRecordError`, the one map (SQLSTATE `CLB05` `eventNotFound`, `CLB06`
   `artifactNotFound`, `CLB07` `checksumMismatch`, `CLB08` `fileRecordedGone`,
-  `CLB09` `detailNotFound`, and those of `recordEvent`).
+  `CLB09` `detailNotFound`, `CLB10` `entryWithdrawn`, `CLB11`
+  `colonyInMasterLog`, and those of `recordEvent`).
+- **`CLB11` is named for every statement, and nothing else is.** Until cut-over
+  (`lab.colony_entry`) any colony write is refused, a plain INSERT too, so
+  `pSelect`, `pWrite` and `pExec` hand every error to `pRethrow`, the one
+  place that names it (Python `_base._send`, R `private$named`): by its
+  SQLSTATE or by how the server's message begins, never by words further on.
+  Every other error passes as it was raised. Only `runReadOnlyQuery`, which
+  cannot write, sends its statement past these. `getColonyEntry()` reads the switch and `nextPupIds(n)`
+  `lab.fn_next_pup_ids`; no client works an id out.
+- **A datetime for a moment carries its zone** in every typed argument
+  (`pZoned`: `OccurredAt`, `RecordedAt`, `StartedAt`, `EndedAt`, `FinishedAt`,
+  `VerifiedAt`; `CarasLabDB:unzonedTime` before anything is sent, NaT is "not
+  given"), as in Python; a new such argument goes through it. Dates (`BornOn`,
+  ...) need none, and what is read back is still unzoned local time.
 - Variables: `setVariable(kind, id, name, value, Units=, Label=,
   Description=, Note=)`, `getVariables(kind, id, History=)` and
   `defineVariable` (own files); `unsetVariable`, `getVariableValues(name,
@@ -261,7 +275,8 @@ Key behaviors baked into the class:
   `protocolNotFound`), `assignProtocol(subjectId,
   protocolCode, AssignedOn=, Note=, Attributes=, AssignedBy=)`,
   `withdrawProtocolAssignment(id, reason)`, `getProtocolAssignments(SubjectId=,
-  ProtocolCode=, CurrentOnly=true)`, `getProtocolUsage`.
+  ProtocolCode=, CurrentOnly=true)`, `getProtocolUsage`, `getColonyEntry()`,
+  `nextPupIds(n)`.
 - NAS directory searches: `getScanLayouts`, `getScanDirectories` (reads
   `lab.scan_directory_status`, so the schedule is the database's),
   `getScanRuns`, `getScanFiles(Status=, StorageRootId=, PathPrefix=,
@@ -325,7 +340,9 @@ Rules a change must keep:
   that has waited `WaitLimit` (14) days is held with its reason.
 - **The timer opens no window.** `SubjectAssignDialog` is opened from the
   Database window only, with nothing chosen in it: Enter neither creates nor
-  assigns a subject until a person has chosen.
+  assigns a subject until a person has chosen. While `Backend.colonyEntry()`
+  is `master_log` it does not offer to create one and says where new animals
+  are entered.
 - **A record whose transaction fails for now steps aside.** `Sync.stepsAside`
   (a deadlock, a serialization failure, a statement cancelled -- SQLSTATE
   40P01 / 40001 / 57014, and 55P03 for a lock timeout) puts it
@@ -423,8 +440,18 @@ Rules a change must keep:
   a file of an event of the same type already in the database (`Sync.copyOf`)
   is recorded as a
   copy of that event, whichever program sent it first: every output becomes a
-  file of that event and its inputs that event's (an edges record); its own
-  time, notes and Detail stay in the record kept here, as its note says. An
+  file of that event and its inputs that event's (an edges record); its
+  notes, and the Detail that event does not give, stay in the record kept
+  here, as its note says. **Only when it agrees with that event**: the same
+  instant, and the same value of every Detail column both give
+  (`Sync.disagreements`, `Backend.differences`: the database compares, as it
+  stores them, never through a double; a column one side has not, or has
+  blank, is no difference; notes are not compared). Otherwise it is held with
+  both values (`CopyDiffers`), nothing of it sent, and a person decides:
+  "File as copy" in the Database window (`FileAsCopy`, `Panel.release(ids,
+  AsCopy=true)`; the note then says what the database does not hold), a
+  correction of the event, or discard. A later record of the folder waits
+  meanwhile. An
   event of another type with the same bytes makes nothing a copy (a behavior
   session whose file is a recording's is an event of its own), nor does a
   file with no bytes. It is held when that event is not in force (read with
@@ -645,8 +672,8 @@ must keep:
   `private$run`, never straight to DBI.
 - **Errors.** What a client refuses itself carries the MATLAB identifier
   without the `CarasLabDB:` prefix (`CarasLabDBError.identifier`; an R
-  condition of class `CarasLabDB_<identifier>`), as do the errors the server's
-  write functions raise themselves (SQLSTATE `CLB0x`): Python `own_error`, R
+  condition of class `CarasLabDB_<identifier>`), as do the errors the server
+  gives a SQLSTATE of its own (`CLB01` to `CLB11`): Python `own_error`, R
   `record_event_failure`, which without a SQLSTATE goes by how the server's
   message begins, after each driver's own words, never by words anywhere in
   it. Any other database error is never wrapped, and none is caught and

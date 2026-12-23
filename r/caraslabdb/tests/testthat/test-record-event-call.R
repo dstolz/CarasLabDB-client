@@ -180,6 +180,12 @@ test_that("a driver that gives the SQLSTATE is believed, whatever the words", {
   expect_caras(record_event_failure(coded("CLB07", "worded otherwise")), "checksumMismatch")
   expect_caras(record_event_failure(coded("CLB08", "worded otherwise")), "fileRecordedGone")
   expect_caras(record_event_failure(coded("CLB09", "worded otherwise")), "detailNotFound")
+  withdrawn <- expect_caras(record_event_failure(coded(
+    "CLB10", "worded otherwise\n", "i SQLSTATE: CLB10\n", "i Hint: enter it again\n",
+    "i Context: PL/pgSQL function")), "entryWithdrawn")
+  expect_equal(conditionMessage(withdrawn),
+               "CarasLabDB:entryWithdrawn: worded otherwise enter it again")
+  expect_caras(colony_refusal(coded("CLB11", "worded otherwise")), "colonyInMasterLog")
   other <- coded("23503", "the record cannot be stored: not the function's")
   expect_identical(tryCatch(record_event_failure(other), error = function(e) e), other)
 })
@@ -210,7 +216,10 @@ test_that("each function's error is recognised by how the server's message begin
     artifactNotFound = paste("no active artifact with id", ARTIFACT, ": a move is recorded"),
     checksumMismatch = "the file at a/b.dat has checksum c, not the d of artifact x",
     fileRecordedGone = "the file is recorded as gone: artifact x describes these bytes",
-    detailNotFound = paste("no detail row for event", EVENT, "(type birth)"))
+    detailNotFound = paste("no detail row for event", EVENT, "(type birth)"),
+    entryWithdrawn = paste("entry", EVENT, "has been withdrawn, so it cannot be corrected"),
+    colonyInMasterLog = paste("colony records are entered in the master log until cut-over:",
+                              "subject SUBJ-ID-0123 was not added"))
   for (driver in DRIVERS) {
     for (i in seq_along(messages)) {
       error <- simpleError(paste0(driver, "ERROR:  ", messages[[i]], "\nDETAIL:  why\n",
@@ -226,6 +235,13 @@ test_that("each function's error is recognised by how the server's message begin
                      paste0("could not take: ERROR:  ", messages[[i]]))) {
         other <- simpleError(paste0(driver, "ERROR:  ", text, "\n"))
         expect_identical(tryCatch(record_event_failure(other), error = function(e) e), other)
+        expect_null(colony_refusal(other))
+      }
+      # Of all of them, a plain statement's error is named for one only.
+      if (names(messages)[i] == "colonyInMasterLog") {
+        expect_caras(colony_refusal(error), "colonyInMasterLog")
+      } else {
+        expect_null(colony_refusal(error))
       }
     }
   }

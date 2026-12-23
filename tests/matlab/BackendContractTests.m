@@ -19,13 +19,14 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
     %       recording, which makes its session; a deletion (no successor)
     %       sent again, recorded once; a files record and a copy whose
     %       items carry no ids, sent and sent again; a behavior session
-    %       whose file is a recording's, and sessions with empty files,
+    %       whose file is a recording's, a copy that agrees with its event
+    %       (filed) and one that does not (held), and sessions with empty files,
     %       each an event of its own; an input that comes late, of an
     %       event corrected since or under an id the database never has;
     %     - what a backend refuses: a Detail field that is not a column, an
     %       id sent again with another digest, a disposition the policy does
     %       not allow, two outputs that are one file, a new file of an
-    %       event that was corrected;
+    %       event that was corrected, a new subject until cut-over;
     %     - what the reads give: the columns the client reads, converted the
     %       way the client converts them, and an empty answer that still has
     %       its columns.
@@ -47,6 +48,10 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
 
     properties (TestParameter)
         Kind = {'fake', 'real'}
+    end
+
+    properties (Constant)
+        At = "2026-11-18T09:00:00.000000-05:00"   % when the sessions happened: records of the same bytes agree on it
     end
 
     properties
@@ -147,6 +152,8 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
                 name (1,1) string
                 k (1,1) double
                 opts.Subject (1,1) string = string(missing)
+                opts.At (1,1) string = BackendContractTests.At
+                opts.Detail (1,1) struct = struct("task", "detect", "trials_completed", 12)
             end
             f = tc.file(name, k);
             artifactId = labclient.Bundles.newId();
@@ -155,7 +162,7 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
             it = labclient.Bundles.item(f, Role="raw", Kind="session", ArtifactId=artifactId, ...
                 Sha256=labclient.fileSha256(f), Root=tc.Root, Rel=tc.rel(name));
             b = labclient.Bundles.event(Tool="contract", EventId=labclient.Bundles.newId(), EventType="behavior", ...
-                OccurredAt=labclient.Bundles.now(), Detail=struct("task", "detect", "trials_completed", 12), ...
+                OccurredAt=opts.At, Detail=opts.Detail, ...
                 Attributes=struct("made_by", "BackendContractTests"), Outputs=it, SubjectId=subject);
             b = labclient.Bundles.seal(b);
         end
@@ -186,6 +193,17 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
             b = labclient.Bundles.seal(labclient.Bundles.event(Tool="contract", EventId=labclient.Bundles.newId(), ...
                 EventType=type, OccurredAt=labclient.Bundles.now(), Detail=detail, Outputs=outputs, Inputs=inputs, ...
                 SubjectId=tc.Subject));
+        end
+
+        function b = recordingOf(tc, name, detail)
+            %recordingOf  A sealed recording record of dataset NAME of this test, with DETAIL; the same bytes whatever NAME.
+            f = tc.file(name + "/raw.dat", 77);
+            ds = struct("name", name, "folder", string(fileparts(f)), "session_id", "", ...
+                "subject_folder_id", tc.Subject, "recording_start", "");
+            it = labclient.Bundles.item(f, Role="raw", Kind="raw", ArtifactId=labclient.Bundles.newId(), ...
+                Sha256=labclient.fileSha256(f), Root=tc.Root, Rel=tc.rel(name + "/raw.dat"));
+            b = labclient.Bundles.seal(labclient.Bundles.event(Tool="contract", EventId=labclient.Bundles.newId(), ...
+                EventType="recording", OccurredAt=BackendContractTests.At, Detail=detail, Dataset=ds, Outputs=it));
         end
 
         function it = item(tc, name, f, id)
@@ -464,6 +482,105 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
             tc.verifyEqual(tc.presentAt("rig/s.mat"), a0);
         end
 
+        function aCopyIsFiledOnlyWhenItAgreesWithTheEvent(tc, Kind)
+            % the same bytes recorded again: filed as a copy when the time and every Detail column both
+            % give are the same as the database stores them, else held with both values, nothing sent
+            tc.start(Kind);
+            [ev, ~] = tc.behavior("one/s.mat", 1, Detail=struct("task", "detect", "trials_completed", 12, ...
+                "performance", 0.1 + 0.2, "reward", ""));
+            tc.send(ev);
+            tc.assertEqual(labclient.Outbox.stateOf(ev.bundle_id), "done", tc.said(ev.bundle_id));
+            same = {   % the same instant in another zone; a column only the event has; one only the record has
+                "2026-11-18T14:00:00.000000+00:00", struct("task", "detect", "performance", 0.1 + 0.2)
+                BackendContractTests.At, struct("trials_completed", 12, "stage", "3", "reward", "water")};
+            for k = 1:size(same, 1)
+                [b, a] = tc.behavior("same" + k + "/s.mat", 1, At=same{k, 1}, Detail=same{k, 2});
+                tc.send(b);
+                tc.assertEqual(labclient.Outbox.stateOf(b.bundle_id), "done", tc.said(b.bundle_id));
+                tc.verifySubstring(labclient.Outbox.note(b.bundle_id, "done").reason, "a copy of the behavior");
+                A = tc.Be.artifacts(struct("ArtifactId", a));
+                tc.assertEqual(height(A), 1);
+                tc.verifyEqual(string(A.produced_by_event_id(1)), string(ev.bundle_id));
+            end
+            other = {   % what differs, and the two values as they are told
+                "2026-11-18T09:00:00.000001-05:00", struct("task", "detect"), "time ", " in the database"
+                BackendContractTests.At, struct("trials_completed", 13), "trials_completed 13", ", 12 in the database"
+                BackendContractTests.At, struct("task", "Detect"), "task Detect", ", detect in the database"
+                BackendContractTests.At, struct("performance", 0.3), "performance 0.3 ", ", 0.30000000000000004 in the database"};
+            for k = 1:size(other, 1)
+                [b, a] = tc.behavior("other" + k + "/s.mat", 1, At=other{k, 1}, Detail=other{k, 2});
+                tc.send(b);
+                tc.assertEqual(labclient.Outbox.stateOf(b.bundle_id), "held", tc.said(b.bundle_id));
+                n = labclient.Outbox.note(b.bundle_id, "held");
+                tc.verifyEqual(n.flags, labclient.Sync.CopyDiffers);
+                tc.verifySubstring(n.reason, other{k, 3});
+                tc.verifySubstring(n.reason, other{k, 4});
+                tc.verifyEqual(height(tc.Be.artifacts(struct("ArtifactId", a))), 0, "nothing of it was sent");
+                tc.verifyEqual(height(tc.Be.eventRows(struct("EventId", b.bundle_id))), 0);
+            end
+            % a person files the last one as a copy all the same
+            labclient.Outbox.move(b.bundle_id, "pending", Reason="decided", Flags=labclient.Sync.FileAsCopy);
+            labclient.Sync.flush(Budget=30);
+            tc.verifyEqual(labclient.Outbox.stateOf(b.bundle_id), "done", tc.said(b.bundle_id));
+            tc.verifySubstring(labclient.Outbox.note(b.bundle_id, "done").reason, "performance 0.3 in this record");
+            tc.verifyEqual(height(tc.Be.artifacts(struct("ArtifactId", a))), 1);
+            tc.verifyEqual(tc.trialsOf(ev.bundle_id), 12);
+        end
+
+        function aRecordingsConfigurationIsComparedAsAValue(tc, Kind)
+            % hardware_config is jsonb: the order and the spacing of its text are no difference, and the
+            % modality an event did not give is the database's default
+            tc.start(Kind);
+            labclient.Sync.registerTool("contract", struct( ...
+                "readSession", @(folder, name) struct("session_id", "", "subject_id", "", "recording_event_id", ""), ...
+                "copyOfSession", @(folder, name, sessionId, kind, eventId) [], ...
+                "assignSubject", @(folder, name, subjectId) []));
+            made = @(name, detail) tc.recordingOf(name, detail);
+            first = made("cfg1", struct("n_channels", 64, "hardware_config_json", "{""gain"": 192.0, ""adc"": [1, 2]}"));
+            tc.send(first);
+            tc.assertEqual(labclient.Outbox.stateOf(first.bundle_id), "done", tc.said(first.bundle_id));
+            again = made("cfg2", struct("modality", "ephys", "hardware_config_json", "{""adc"":[1,2],""gain"":192}"));
+            tc.send(again);
+            tc.assertEqual(labclient.Outbox.stateOf(again.bundle_id), "done", tc.said(again.bundle_id));
+            tc.verifySubstring(labclient.Outbox.note(again.bundle_id, "done").reason, "a copy of the recording");
+            for detail = {struct("modality", "video"), struct("hardware_config_json", "{""gain"": 193, ""adc"": [1, 2]}")}
+                b = made("cfg3", detail{1});
+                tc.send(b);
+                tc.verifyEqual(labclient.Outbox.stateOf(b.bundle_id), "held", tc.said(b.bundle_id));
+                tc.verifyEqual(labclient.Outbox.note(b.bundle_id, "held").flags, labclient.Sync.CopyDiffers);
+            end
+        end
+
+        function untilCutOverNoSubjectIsAdded(tc, Kind)
+            % lab.colony_entry: both backends say where colony records are entered, and refuse a new subject
+            tc.start(Kind);
+            tc.verifyEqual(tc.Be.colonyEntry(), "database");
+            if string(Kind) == "fake"
+                tc.Be.ColonyEntry = "master_log";
+            else
+                tc.Fx.Admin.runCommand("UPDATE lab.colony_entry SET entered_in = 'master_log'");
+                tc.addTeardown(@() tc.Fx.Admin.runCommand("UPDATE lab.colony_entry SET entered_in = 'database'"));
+            end
+            tc.verifyEqual(tc.Be.colonyEntry(), "master_log");
+            S = tc.Be.subjects(struct("SubjectId", tc.Subject));
+            a = struct("SubjectId", "CUT-" + tc.Key, "ProjectId", string(S.project_id(1)), "Sex", "F");
+            err = [];
+            try
+                tc.Be.addSubject(a);
+            catch err
+            end
+            tc.assertNotEmpty(err, "a new subject until cut-over");
+            tc.verifyEqual(string(err.identifier), "CarasLabDB:colonyInMasterLog");
+            tc.verifySubstring(string(err.message), "colony records are entered in the master log until cut-over: subject " + ...
+                a.SubjectId + " was not added");
+            tc.verifySubstring(string(err.message), "Enter it in the master log");
+            tc.verifyEqual(height(tc.Be.subjects(struct("SubjectId", a.SubjectId))), 0);
+            % what programs record goes on
+            b = tc.behavior("cut/s.mat", 1);
+            tc.send(b);
+            tc.verifyEqual(labclient.Outbox.stateOf(b.bundle_id), "done", tc.said(b.bundle_id));
+        end
+
         function aBehaviorRecordOfARecordingsFileIsAnEventOfItsOwn(tc, Kind)
             % the database takes both events, and keeps one row for the one file
             % (a recording is a dataset's: the database refuses one without a session)
@@ -735,7 +852,7 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
                 Rel=tc.rel("noid/elsewhere/s.mat"), Sha256=labclient.fileSha256(f3));
             tc.assertEqual(it.artifact_id, "");
             again = labclient.Bundles.seal(labclient.Bundles.event(Tool="contract", EventId=labclient.Bundles.newId(), ...
-                EventType="behavior", OccurredAt=labclient.Bundles.now(), ...
+                EventType="behavior", OccurredAt=BackendContractTests.At, ...
                 Detail=struct("task", "detect", "trials_completed", 12), Outputs=it, SubjectId=tc.Subject));
             tc.send(again);
             tc.assertEqual(labclient.Outbox.stateOf(again.bundle_id), "done", tc.said(again.bundle_id));

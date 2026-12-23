@@ -269,7 +269,7 @@ formats a value into SQL text, and the names that do go into the text
   offset. Python refuses a `datetime` without a time zone (`unzonedTime`)
   rather than guessing one, also inside a JSON value, and a numpy
   `datetime64`, which names no zone: use `datetime.now().astimezone()` or
-  give a `tzinfo`. (The MATLAB class reads an unzoned datetime as local time; an R
+  give a `tzinfo`. (The MATLAB class refuses an unzoned datetime too; an R
   `POSIXct` is always an instant, and a `POSIXlt` is taken as the `POSIXct`
   it stands for.) Text is not accepted for a timestamp.
 - **A column named by the caller is held to its kind.** The overrides of a
@@ -360,7 +360,13 @@ tryCatch(db$get_event_detail(event_id = eid),
 
 What the database refuses — a constraint, a trigger, a missing privilege —
 is not wrapped: it reaches the caller as the driver's error (`psycopg.Error`
-in Python, an ordinary R error) with the database's own message. Warnings
+in Python, an ordinary R error) with the database's own message. The
+exceptions are the refusals the server gives a code of its own, which carry
+an identifier in all three clients. One of them any write of a colony record
+can meet: `colonyInMasterLog`, while colony records are entered in the lab's
+master log (`get_colony_entry()` is then `"master_log"`, and `"database"` once
+the lab has cut over); its message says what was not written and what to do.
+`next_pup_ids(n)` gives the subject ids the next pups get. Warnings
 are `CarasLabDBWarning` (Python) and conditions of class
 `CarasLabDBWarning` / `CarasLabDB_<identifier>` (R).
 
@@ -370,7 +376,7 @@ are `CarasLabDBWarning` (Python) and conditions of class
 |---|---|---|---|
 | Values in SQL | formatted by `sqlLiteral` | bound parameters; no `sql_literal` | bound parameters; no `sql_literal` |
 | `run_query`, `run_command`, `run_read_only_query` | SQL text | SQL text and `params` (`%s`) | SQL text and `params` (`$1`) |
-| A time without a zone | read as local time | refused (`unzonedTime`) | cannot occur |
+| A time without a zone | refused (`unzonedTime`) | refused (`unzonedTime`) | cannot occur |
 | Session time zone | set to the workstation's | left as it is; `time_zone=` | UTC, shown in this computer's zone; `time_zone =` |
 | `numeric` and `jsonb` columns read | as the Database Toolbox returns them | `Decimal`; parsed JSON | double; JSON text |
 | Several outputs (`setTag`, `addArtifactFromFile`) | `[id, changed] = ...` | one dict | one list |

@@ -37,6 +37,7 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
         OutputId = "0f8a2a5e-6c1b-4c1e-9d0e-3a1b2c3d4e03"
         Digest   = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
         Hash     = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        ColonyRefusal = "colony records are entered in the master log until cut-over: subject SUBJ-ID-0123 was not added"
     end
 
     methods (TestClassSetup)
@@ -783,6 +784,9 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
                 event, "fn_supersede_event", "CLB05", "CarasLabDB:eventNotFound", "no event with id " + id
                 event, "fn_supersede_event", "CLB09", "CarasLabDB:detailNotFound", ...
                     "no detail row for event " + id + " (type husbandry): it cannot be corrected"
+                event, "fn_supersede_event", "CLB10", "CarasLabDB:entryWithdrawn", ...
+                    "entry " + id + " has been withdrawn, so it cannot be corrected"
+                event, "fn_supersede_event", "CLB11", "CarasLabDB:colonyInMasterLog", ClientApiTests.ColonyRefusal
                 file, "fn_supersede_artifact", "CLB06", "CarasLabDB:artifactNotFound", "no artifact with id " + id
                 move, "fn_record_artifact_move", "CLB06", "CarasLabDB:artifactNotFound", ...
                     "no active artifact with id " + id + ": a move is recorded against the current row"
@@ -814,6 +818,142 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             conn.Errors("fn_supersede_event") = MException("MATLAB:database:error", "%s", ...
                 'ERROR: duplicate key value violates unique constraint "uq_event_supersedes"');
             tc.verifyError(@() db.supersedeEvent(id), "MATLAB:database:error");
+        end
+
+        function aRefusedColonyWriteHasOneNameWhateverSentIt(tc)
+            % While colony records are entered in the master log the database refuses any write of
+            % one, a plain INSERT or UPDATE as well as a function: every method that meets the
+            % refusal raises CarasLabDB:colonyInMasterLog, with the database's sentence and its hint
+            id = ClientApiTests.EventId;
+            t = datetime(2026, 7, 2, 10, 0, 0, "TimeZone", "UTC");
+            calls = {
+                "INSERT INTO lab.subject", @(db) db.addSubject(SubjectId="SUBJ-ID-0123", ProjectId=id)
+                "UPDATE lab.subject", @(db) db.updateSubject("SUBJ-ID-0123", Sex="F")
+                "INSERT INTO lab.breeder_pair", @(db) db.addBreederPair(PairCode="GG")
+                "UPDATE lab.breeder_pair", @(db) db.updateBreederPair("GG", Notes="x")
+                "INSERT INTO lab.litter", @(db) db.addLitter(LitterId="L-1")
+                "WITH new_litter", @(db) db.addLitter(LitterId="L-1", Pups="SUBJ-ID-0124", ProjectId=id)
+                "UPDATE lab.litter", @(db) db.updateLitter("L-1", NPups=3)
+                "fn_add_litter_pups", @(db) db.addLitterPups("L-1", "SUBJ-ID-0124", ProjectId=id)
+                "INSERT INTO lab.protocol", @(db) db.addProtocol(Code="R-1")
+                "UPDATE lab.protocol", @(db) db.updateProtocol("R-1", Title="x")
+                "fn_assign_protocol", @(db) db.assignProtocol("SUBJ-ID-0123", "R-1")
+                "fn_withdraw_protocol_assignment", @(db) db.withdrawProtocolAssignment(4, "wrong")
+                "INSERT INTO lab.event", @(db) db.addBirthEvent(OccurredAt=t, SubjectId="SUBJ-ID-0123")
+                "fn_supersede_event", @(db) db.addEndpointEvent(OccurredAt=t, SubjectId="SUBJ-ID-0123", Supersedes=id)
+                "fn_supersede_event", @(db) db.supersedeEvent(id)
+                "fn_retract", @(db) db.retractEvent(id, "wrong")
+                "fn_set_variable", @(db) db.setVariable("subject", "SUBJ-ID-0123", "marking", "L1")
+                "fn_unset_variable", @(db) db.unsetVariable("subject", "SUBJ-ID-0123", "marking")
+                "INSERT INTO lab.litter", @(db) db.runCommand("INSERT INTO lab.litter (litter_id) VALUES ('L-1')")
+                "fn_assign_protocol", @(db) db.runQuery("SELECT lab.fn_assign_protocol('SUBJ-ID-0123', 'R-1')")
+                };
+            nl = string(newline);
+            hint = "Enter it in the master log; the scheduled copy brings it into the database.";
+            for k = 1:size(calls, 1)
+                label = func2str(calls{k, 2});
+                for withCode = [true false]
+                    [db, conn] = ClientApiTests.recordingDb();
+                    code = "";
+                    if withCode; code = ":CLB11"; end
+                    conn.Errors(char(calls{k, 1})) = MException("MATLAB:database:error" + code, "%s", ...
+                        "Driver Error: ERROR:  " + ClientApiTests.ColonyRefusal + nl + "HINT:  " + hint);
+                    err = ClientApiTests.caught(@() calls{k, 2}(db));
+                    tc.assertNotEmpty(err, label);
+                    tc.verifyEqual(string(err.identifier), "CarasLabDB:colonyInMasterLog", label);
+                    tc.verifySubstring(string(err.message), ClientApiTests.ColonyRefusal, label);
+                    tc.verifySubstring(string(err.message), hint, label);
+                    tc.verifyEqual(conn.Commits, 0, label);
+                    tc.verifyEqual(string(conn.AutoCommit), "on", label);
+                end
+            end
+        end
+
+        function anyOtherDatabaseErrorIsPassedOnAsItIs(tc)
+            % ... also one that quotes the refusal, or its code, from a value
+            nl = string(newline);
+            messages = [ ...
+                "Driver Error: ERROR:  duplicate key value violates unique constraint ""subject_pkey"""
+                "Driver Error: ERROR:  new row for relation ""subject"" violates check constraint ""subject_time_range_ck""" + ...
+                    nl + "DETAIL:  Failing row contains (SUBJ-ID-0123, " + ClientApiTests.ColonyRefusal + ")."
+                "Driver Error: ERROR:  value too long: ERROR:  " + ClientApiTests.ColonyRefusal
+                "Driver Error: ERROR:  permission denied for table subject (CLB11, CLB10)"
+                "Driver Error: ERROR:  no event with id " + ClientApiTests.EventId
+                "server closed the connection unexpectedly"];
+            for m = reshape(messages, 1, [])
+                for call = {@(db) db.addSubject(SubjectId="SUBJ-ID-0123", ProjectId=ClientApiTests.EventId), ...
+                        @(db) db.updateSubject("SUBJ-ID-0123", Sex="F"), @(db) db.getSubjects()}
+                    [db, conn] = ClientApiTests.recordingDb();
+                    conn.Errors("lab.subject") = MException("MATLAB:database:error", "%s", m);
+                    err = ClientApiTests.caught(@() call{1}(db));
+                    tc.assertNotEmpty(err, m);
+                    tc.verifyEqual(string(err.identifier), "MATLAB:database:error", m);
+                    tc.verifyEqual(string(err.message), m);
+                end
+            end
+        end
+
+        function theColonySwitchAndTheNextPupIdsAreRead(tc)
+            [db, conn] = ClientApiTests.recordingDb();
+            conn.Results("lab.colony_entry") = table("master_log", 'VariableNames', {'entered_in'});
+            tc.verifyEqual(db.getColonyEntry(), "master_log");
+            tc.verifyEqual(conn.Log, "SELECT entered_in FROM lab.colony_entry");
+            conn.clearLog();
+            conn.Results("fn_next_pup_ids") = table([1; 2], ["SUBJ-ID-0502"; "SUBJ-ID-0503"], ...
+                'VariableNames', {'ordinal', 'subject_id'});
+            tc.verifyEqual(db.nextPupIds(2), ["SUBJ-ID-0502"; "SUBJ-ID-0503"]);
+            tc.verifyEqual(conn.Log, ...
+                "SELECT ordinal, subject_id FROM lab.fn_next_pup_ids(2::integer) ORDER BY ordinal");
+            conn.clearLog();
+            for n = {0, -1, 1.5, NaN}
+                tc.verifyError(@() db.nextPupIds(n{1}), ?MException);
+            end
+            tc.verifyEmpty(conn.Log, "nothing was sent for a number of ids that is none");
+        end
+
+        function aTimeWithoutItsZoneSendsNothing(tc)
+            % every argument that is a moment, as the Python client: an unzoned one is not taken for
+            % this computer's local time
+            [db, conn] = ClientApiTests.recordingDb();
+            id = ClientApiTests.EventId;
+            t = datetime(2026, 7, 2, 10, 0, 0, "TimeZone", "America/New_York");
+            bare = datetime(2026, 7, 2, 10, 0, 0);
+            calls = {};
+            for type = ["Birth" "Surgery" "Recording" "Behavior" "Husbandry" "Endpoint" "Histology" "Analysis"]
+                f = @(varargin) db.("add" + type + "Event")(varargin{:});
+                more = {"SubjectId", "S-1"};
+                if type == "Husbandry"; more = [more, {"Measure", "weight"}]; end %#ok<AGROW>
+                calls{end + 1} = @() f("OccurredAt", bare, more{:}); %#ok<AGROW>
+                calls{end + 1} = @() f("OccurredAt", t, "RecordedAt", bare, more{:}); %#ok<AGROW>
+                calls{end + 1} = @() f("OccurredAt", bare, "Supersedes", id, more{:}); %#ok<AGROW>
+            end
+            calls = [calls, { ...
+                @() db.addAnalysisEvent(OccurredAt=t, StartedAt=bare), ...
+                @() db.addAnalysisEvent(OccurredAt=t, FinishedAt=bare), ...
+                @() db.supersedeEvent(id, OccurredAt=bare), ...
+                @() db.addHusbandryBatch(table("S-1", 70, 'VariableNames', {'subject_id', 'weight_g'}), OccurredAt=bare), ...
+                @() db.addSession(SubjectId="S-1", Label="s", StorageRootId=1, RelativePath="a", StartedAt=bare), ...
+                @() db.addSession(SubjectId="S-1", Label="s", StorageRootId=1, RelativePath="a", EndedAt=bare), ...
+                @() db.updateSession(id, StartedAt=bare), ...
+                @() db.updateSession(id, EndedAt=bare), ...
+                @() db.addArtifactVerification(ArtifactId=id, Status="ok", VerifiedAt=bare), ...
+                @() db.addArtifactDisposition(ArtifactId=id, Disposition="deleted", OccurredAt=bare)}];
+            for k = 1:numel(calls)
+                err = ClientApiTests.caught(calls{k});
+                tc.assertNotEmpty(err, "call " + k);
+                tc.verifyEqual(string(err.identifier), "CarasLabDB:unzonedTime", "call " + k);
+                tc.verifySubstring(string(err.message), "TimeZone=""America/New_York""", "it says how to give one");
+            end
+            tc.verifyEmpty(conn.Log, "nothing was sent");
+
+            % NaT is still "not given", and a zoned time is sent as its instant
+            conn.Results("fn_supersede_event") = ClientApiTests.jsonAnswer( ...
+                "{""event_id"": """ + id + """, ""retired_tags"": [], ""artifacts"": []}");
+            db.supersedeEvent(id, OccurredAt=NaT);
+            tc.verifyFalse(contains(conn.Log(end), "occurred_at"));
+            db.supersedeEvent(id, OccurredAt=t);
+            tc.verifySubstring(conn.Log(end), "2026-07-02T10:00:00");
+            tc.verifySubstring(conn.Log(end), "-04:00");
         end
 
         function presentOnlyReadsArtifactPresent(tc)
@@ -1424,6 +1564,15 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             conn = RecordingConnection();
             db = CarasLabDB(Connection=conn, PersonId=ClientApiTests.PersonId);
             conn.clearLog();
+        end
+
+        function err = caught(call)
+            %CAUGHT The error CALL() raises ([] when it raises none).
+            err = [];
+            try
+                call();
+            catch err
+            end
         end
 
         function out = send(db, a)
