@@ -88,13 +88,18 @@ class Tags:
     def update_tag_namespace(self, namespace: str, *, description: str | None = None,
                              open_vocabulary: bool | None = None, applies_to: Any = None,
                              mutability: str | None = None,
-                             cardinality: str | None = None) -> None:
+                             cardinality: str | None = None, expect: dict | None = None) -> None:
         """Edit a tag namespace in place (lab.row_history records the change).
 
         Only the arguments supplied are changed; applies_to is the complete
         new list of kinds. Once any tag of the namespace has been assigned
         the database freezes its policy: mutability and cardinality can no
         longer change and applies_to may only grow.
+
+        expect= (column -> the value loaded) writes only if the row still
+        holds it, else "rowChanged" (see update_subject); applies_to is
+        compared as stored and may be given as get_tag_namespaces returns it
+        ("event,artifact").
         """
         V.check_member(mutability, ("mutable", "immutable"), "mutability")
         V.check_member(cardinality, ("single", "multi"), "cardinality")
@@ -109,14 +114,22 @@ class Tags:
             if value is not None:
                 assignments.append(f"{name} = %s{cast}")
                 params.append(value)
+        expected = V.expected(expect, {
+            "namespace": "text", "description": "text", "mutability": "text",
+            "cardinality": "text", "open_vocabulary": "flag", "applies_to": "kinds",
+            "created_at": "time", "created_by": "uuid"})
         if not assignments:
             warn("nothingToUpdate",
                  f"No columns were supplied; {self._t('tag_namespace')} was not changed.")
             return
+        conditions, expect_params = self._still(expected)
+        key = [V.as_text(namespace, "namespace")]
         found = self._fetch(
             f"UPDATE {self._t('tag_namespace')} SET {', '.join(assignments)} "
-            "WHERE namespace = %s RETURNING namespace",
-            params + [V.as_text(namespace, "namespace")])
+            f"WHERE namespace = %s{conditions} RETURNING namespace",
+            params + key + expect_params)
+        if not found and expected:
+            self._row_changed("tag_namespace", "namespace = %s", key, expected)
         if not found:
             raise CarasLabDBError("tagNamespaceNotFound", f"No tag namespace {namespace}.")
 

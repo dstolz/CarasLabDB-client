@@ -793,3 +793,67 @@ def unique_in_order(values: Iterable) -> list:
             seen.add(value)
             out.append(value)
     return out
+
+
+# ---------------------------------------------------------------------------
+# expect=: what the caller loaded, which the row must still hold
+# ---------------------------------------------------------------------------
+
+# A time of day as the window of a scan directory is written.
+WINDOW_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+def _window_time(value: Any, what: str) -> str | None:
+    text = as_text(value, what)
+    if text is None:
+        return None
+    if not WINDOW_RE.fullmatch(text.strip()):
+        raise CarasLabDBError(
+            "invalidWindow",
+            f"{what} must be a time of day written HH:mm, 00:00 to 23:59 (got '{text}').")
+    return text.strip()
+
+
+def _expected_kinds(value: Any, what: str) -> list | None:
+    """applies_to as stored (the order is compared too): a list, or "event,artifact"."""
+    if isinstance(value, str):
+        value = [v.strip() for v in value.split(",")]
+    elif value is None or not is_provided(plain(value)):
+        return None
+    kinds = as_list(value)
+    if not kinds:
+        return None
+    if any(k not in ENTITY_KINDS for k in kinds):
+        raise invalid(f"{what} must be a list of: {', '.join(ENTITY_KINDS)}.")
+    return kinds
+
+
+# Each kind of column as the method that writes it takes its value.
+_EXPECT_AS = {"text": as_text, "uuid": check_uuid, "date": as_date, "time": as_time,
+              "int": as_integer, "flag": as_bool, "window": _window_time,
+              "kinds": _expected_kinds}
+
+
+def expected(expect: Any, kinds: Mapping[str, str]) -> list[tuple[str, str, list]]:
+    """The expect= of an update as (column, placeholder, bound parameters).
+
+    EXPECT is the caller's dict, column -> the value loaded for it. KINDS is
+    the calling method's fixed list, column -> kind, so a caller's text can
+    only select one of those identifiers ("invalidValue" for another). Each
+    value is sent as the method writes that column; one that is not provided
+    (None, NaN, NaT) expects NULL.
+    """
+    if expect is None:
+        return []
+    if not isinstance(expect, Mapping):
+        raise invalid("expect must be a dict: column name -> the value loaded for it.")
+    if any(name not in kinds for name in expect):
+        raise invalid("expect must name columns from: " + ", ".join(kinds) + ".")
+    out = []
+    for name, value in expect.items():
+        converted = _EXPECT_AS[kinds[name]](value, f"expect[{name!r}]")
+        if kinds[name] == "kinds" and converted is not None:
+            out.append((name, "%s::text[]", [converted]))
+        else:
+            out.append((name, *bind(converted, name)))
+    return out

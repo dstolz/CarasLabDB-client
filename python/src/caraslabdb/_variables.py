@@ -205,11 +205,14 @@ class Variables:
         return name
 
     def update_variable_definition(self, name: str, *, label: str | None = None,
-                                   description: str | None = None) -> None:
+                                   description: str | None = None,
+                                   expect: dict | None = None) -> None:
         """Edit a variable's label or description (lab.row_history records the change).
 
         The name never changes, and the value type and units are fixed once
         the variable has a value: for other units, define another variable.
+        expect= (column -> the value loaded) writes only if the row still
+        holds it, else "rowChanged" (see update_subject).
         """
         name = V.normalize_variable_name(name)
         values = {}
@@ -217,7 +220,11 @@ class Variables:
             values["label"] = V.as_text(label, "label")
         if V.is_provided(description):
             values["description"] = V.as_text(description, "description")
-        if self._update("variable", values, "name", name) == 0:
+        expected = V.expected(expect, {
+            "name": "text", "label": "text", "description": "text", "units": "text",
+            "value_type": "text", "applies_to": "kinds", "retired_at": "time",
+            "created_at": "time", "created_by": "uuid"})
+        if self._update("variable", values, "name", name, expected) == 0:
             raise CarasLabDBError("variableNotFound", f"No variable named {name}.")
 
     def retire_variable(self, name: str, *, retired: bool = True) -> None:

@@ -132,7 +132,8 @@ class Reference:
     def update_project(self, project_id: str, *, name: str | None = None,
                        description: str | None = None, protocol_ids: str | None = None,
                        started_on: Any = None, is_active: bool | None = None,
-                       notes: str | None = None, clear: Any = None) -> None:
+                       notes: str | None = None, clear: Any = None,
+                       expect: dict | None = None) -> None:
         """In-place update of a project row (lab.row_history records the change).
 
         Only the arguments supplied are changed. clear= names columns to set
@@ -142,6 +143,12 @@ class Reference:
         and who created the project are never changed. Who works on it and
         its documents are rows of their own (update_project_member,
         update_project_artifact and the remove_* methods).
+
+        expect= is {column: the value loaded for it}: the row is written only
+        if each still holds it, decided in the UPDATE itself, so nobody's
+        change between your read and your write is overwritten; otherwise
+        "rowChanged", naming what each holds now, and nothing is written.
+        None expects NULL; a time needs its zone.
         """
         name = V.as_text(name, "name")
         if name is not None and not name.strip():
@@ -154,9 +161,13 @@ class Reference:
         _set(values, "is_active", V.as_bool(is_active, "is_active"))
         _set(values, "notes", V.as_text(notes, "notes"))
         _apply_clear(values, clear, ("description", "protocol_ids", "started_on", "notes"))
+        expected = V.expected(expect, {
+            "project_id": "uuid", "name": "text", "description": "text", "started_on": "date",
+            "is_active": "flag", "created_at": "time", "created_by": "uuid",
+            "protocol_ids": "text", "notes": "text"})
         # A wrong project_id would otherwise update zero rows and report success.
         if self._update("project", values, "project_id",
-                        V.check_uuid(project_id, "project_id")) == 0:
+                        V.check_uuid(project_id, "project_id"), expected) == 0:
             raise CarasLabDBError("projectNotFound", f"No project with id {project_id}.")
 
     def add_project_member(self, *, project_id: str, person_id: str,
@@ -178,21 +189,29 @@ class Reference:
         return key
 
     def update_project_member(self, *, project_id: str, person_id: str,
-                              role: str | None = None) -> None:
+                              role: str | None = None, expect: dict | None = None) -> None:
         """Change the role of a person in a project.
 
         Without role= (or with a blank one) the role is cleared: the role is
         the only thing a membership row holds besides its key. The previous
         row is kept in lab.row_history. Raises projectMemberNotFound when
-        the person is not a member of the project.
+        the person is not a member of the project. expect= (column -> the
+        value loaded, e.g. {"role": "analyst"}) writes only if the row still
+        holds it, else "rowChanged" (see update_subject).
         """
         role = V.as_text(role, "role")
         if role is not None and not role.strip():
             role = None                     # a blank role is no role
         key = self._project_member_key(project_id, person_id)
+        expected = V.expected(expect, {
+            "project_id": "uuid", "person_id": "uuid", "role": "text", "added_at": "time"})
+        conditions, expect_params = self._still(expected)
+        key_sql = "project_id = %s AND person_id = %s"
         rows = self._fetch(
             f"UPDATE {self._t('project_member')} SET role = %s "
-            "WHERE project_id = %s AND person_id = %s RETURNING project_id", [role] + key)
+            f"WHERE {key_sql}{conditions} RETURNING project_id", [role] + key + expect_params)
+        if not rows and expected:
+            self._row_changed("project_member", key_sql, key, expected)
         if not rows:
             raise CarasLabDBError(
                 "projectMemberNotFound",
@@ -242,7 +261,8 @@ class Reference:
                                 kind: str | None = None, content_type: str | None = None,
                                 uri: str | None = None, storage_root_id: int | None = None,
                                 relative_path: str | None = None,
-                                description: str | None = None, clear: Any = None) -> None:
+                                description: str | None = None, clear: Any = None,
+                                expect: dict | None = None) -> None:
         """In-place update of a project document or link (lab.row_history records the change).
 
         Only the arguments supplied are changed. clear= names columns to set
@@ -255,6 +275,12 @@ class Reference:
 
             db.update_project_artifact(aid, kind="url", uri="https://...",
                                        clear=["storage_root_id", "relative_path"])
+
+        expect= is {column: the value loaded for it}: the row is written only
+        if each still holds it, decided in the UPDATE itself, so nobody's
+        change between your read and your write is overwritten; otherwise
+        "rowChanged", naming what each holds now, and nothing is written.
+        None expects NULL; a time needs its zone.
         """
         V.check_member(kind, ("file", "google_doc", "google_sheet", "url", "other"), "kind")
         title = V.as_text(title, "title")
@@ -270,8 +296,13 @@ class Reference:
         _set(values, "description", V.as_text(description, "description"))
         _apply_clear(values, clear, ("content_type", "uri", "storage_root_id",
                                      "relative_path", "description"))
+        expected = V.expected(expect, {
+            "project_artifact_id": "uuid", "project_id": "uuid", "title": "text", "kind": "text",
+            "content_type": "text", "uri": "text", "storage_root_id": "int",
+            "relative_path": "text", "description": "text", "created_at": "time",
+            "created_by": "uuid"})
         if self._update("project_artifact", values, "project_artifact_id",
-                        V.check_uuid(project_artifact_id, "project_artifact_id")) == 0:
+                        V.check_uuid(project_artifact_id, "project_artifact_id"), expected) == 0:
             raise CarasLabDBError("projectArtifactNotFound",
                                   f"No project document with id {project_artifact_id}.")
 
@@ -340,13 +371,26 @@ class Reference:
                        species_code: str | None = None, sex: str | None = None,
                        strain: str | None = None, genotype: str | None = None,
                        source: str | None = None, date_of_birth: Any = None,
-                       notes: str | None = None, clear: Any = None) -> None:
+                       notes: str | None = None, clear: Any = None,
+                       expect: dict | None = None) -> None:
         """In-place update of a subject row (lab.row_history records the change).
 
         Only the arguments supplied are changed. clear= names columns to set
         to NULL, any of species_code, strain, genotype, source,
         date_of_birth, notes. The natural key subject_id is never changed
         here: renaming an animal is an administrator's lab.fn_rename_subject.
+
+        expect= is {column of lab.subject: the value loaded for it}. The row
+        is written only if each column named still holds that value: the
+        comparison is the database's, in the UPDATE itself, so nobody's
+        change between your read and your write is overwritten; otherwise
+        "rowChanged", naming what each holds now, and nothing is written.
+        Name only the columns to compare (one may or may not be written
+        too); None expects NULL; a date is a date (or YYYY-MM-DD), a time a
+        datetime with its zone ("unzonedTime"):
+
+            row = db.get_subjects(subject_id="SUBJ-ID-0421")[0]
+            db.update_subject("SUBJ-ID-0421", sex="M", expect={"sex": row["sex"]})
         """
         V.check_member(sex, ("M", "F", "U"), "sex")
         values: dict = {}
@@ -360,21 +404,32 @@ class Reference:
         _set(values, "notes", V.as_text(notes, "notes"))
         _apply_clear(values, clear, ("species_code", "strain", "genotype", "source",
                                      "date_of_birth", "notes"))
+        expected = V.expected(expect, {
+            "subject_id": "text", "project_id": "uuid", "species_code": "text", "sex": "text",
+            "strain": "text", "genotype": "text", "source": "text", "date_of_birth": "date",
+            "notes": "text", "created_at": "time", "created_by": "uuid", "created_login": "text"})
         # subject_id is a hand-typed natural key, so a typo would otherwise
         # update zero rows and report success.
         if self._update("subject", values, "subject_id",
-                        V.as_text(subject_id, "subject_id")) == 0:
+                        V.as_text(subject_id, "subject_id"), expected) == 0:
             raise CarasLabDBError("subjectNotFound", f"No subject with id {subject_id}.")
 
     def update_session(self, session_id: str, *, label: str | None = None,
                        storage_root_id: int | None = None, relative_path: str | None = None,
                        started_at: Any = None, ended_at: Any = None, rig: str | None = None,
-                       notes: str | None = None, clear: Any = None) -> None:
+                       notes: str | None = None, clear: Any = None,
+                       expect: dict | None = None) -> None:
         """In-place update of a session row (lab.row_history records the change).
 
         Only the arguments supplied are changed. clear= names columns to set
         to NULL, any of started_at, ended_at, rig, notes. The session_id and
         the owning subject_id are never changed.
+
+        expect= is {column: the value loaded for it}: the row is written only
+        if each still holds it, decided in the UPDATE itself, so nobody's
+        change between your read and your write is overwritten; otherwise
+        "rowChanged", naming what each holds now, and nothing is written.
+        None expects NULL; a time needs its zone.
         """
         values: dict = {}
         _set(values, "label", V.as_text(label, "label"))
@@ -385,8 +440,12 @@ class Reference:
         _set(values, "rig", V.as_text(rig, "rig"))
         _set(values, "notes", V.as_text(notes, "notes"))
         _apply_clear(values, clear, ("started_at", "ended_at", "rig", "notes"))
+        expected = V.expected(expect, {
+            "session_id": "uuid", "subject_id": "text", "label": "text", "storage_root_id": "int",
+            "relative_path": "text", "started_at": "time", "ended_at": "time", "rig": "text",
+            "notes": "text", "created_at": "time", "created_by": "uuid", "created_login": "text"})
         if self._update("session", values, "session_id",
-                        V.check_uuid(session_id, "session_id")) == 0:
+                        V.check_uuid(session_id, "session_id"), expected) == 0:
             raise CarasLabDBError("sessionNotFound", f"No session with id {session_id}.")
 
     # ------------------------------------------------------------------

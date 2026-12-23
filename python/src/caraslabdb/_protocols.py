@@ -135,13 +135,19 @@ class Protocols:
     def update_breeder_pair(self, pair_code: str, *, dam_subject_id: str | None = None,
                             sire_subject_id: str | None = None, arrived_on: Any = None,
                             retired_on: Any = None, notes: str | None = None,
-                            clear: Any = None) -> None:
+                            clear: Any = None, expect: dict | None = None) -> None:
         """In-place update of a breeder pair (lab.row_history records the change).
 
         Only the arguments supplied are changed. clear= names columns to set
         to NULL, any of dam_subject_id, sire_subject_id, arrived_on,
         retired_on, notes. The pair_code and who created the pair are never
         changed. A code that matches no pair is "breederPairNotFound".
+
+        expect= is {column: the value loaded for it}: the row is written only
+        if each still holds it, decided in the UPDATE itself, so nobody's
+        change between your read and your write is overwritten; otherwise
+        "rowChanged", naming what each holds now, and nothing is written.
+        None expects NULL; a time needs its zone.
         """
         values: dict = {}
         _set(values, "dam_subject_id", V.as_text(dam_subject_id, "dam_subject_id"))
@@ -151,8 +157,12 @@ class Protocols:
         _set(values, "notes", V.as_text(notes, "notes"))
         _apply_clear(values, clear, ("dam_subject_id", "sire_subject_id", "arrived_on",
                                      "retired_on", "notes"))
+        expected = V.expected(expect, {
+            "pair_code": "text", "dam_subject_id": "text", "sire_subject_id": "text",
+            "arrived_on": "date", "retired_on": "date", "notes": "text", "created_at": "time",
+            "created_by": "uuid"})
         if self._update("breeder_pair", values, "pair_code",
-                        V.as_text(pair_code, "pair_code")) == 0:
+                        V.as_text(pair_code, "pair_code"), expected) == 0:
             raise CarasLabDBError("breederPairNotFound", f"No breeder pair with code {pair_code}.")
 
     def add_litter(self, *, litter_id: str, pair_code: str | None = None,
@@ -238,7 +248,7 @@ class Protocols:
                       litter_number: int | None = None, born_on: Any = None,
                       n_pups: int | None = None, scheduled_wean_on: Any = None,
                       claimed_by: str | None = None, notes: str | None = None,
-                      clear: Any = None) -> None:
+                      clear: Any = None, expect: dict | None = None) -> None:
         """In-place update of a litter (lab.row_history records the change).
 
         Only the arguments supplied are changed. clear= names columns to set
@@ -246,6 +256,12 @@ class Protocols:
         scheduled_wean_on, claimed_by, notes. The litter_id and who created
         the litter are never changed. An id that matches no litter is
         "litterNotFound".
+
+        expect= is {column: the value loaded for it}: the row is written only
+        if each still holds it, decided in the UPDATE itself, so nobody's
+        change between your read and your write is overwritten; otherwise
+        "rowChanged", naming what each holds now, and nothing is written.
+        None expects NULL; a time needs its zone.
         """
         values: dict = {}
         _set(values, "pair_code", V.as_text(pair_code, "pair_code"))
@@ -257,8 +273,12 @@ class Protocols:
         _set(values, "notes", V.as_text(notes, "notes"))
         _apply_clear(values, clear, ("pair_code", "litter_number", "born_on", "n_pups",
                                      "scheduled_wean_on", "claimed_by", "notes"))
+        expected = V.expected(expect, {
+            "litter_id": "text", "pair_code": "text", "litter_number": "int", "born_on": "date",
+            "n_pups": "int", "scheduled_wean_on": "date", "claimed_by": "uuid", "notes": "text",
+            "created_at": "time", "created_by": "uuid"})
         if self._update("litter", values, "litter_id",
-                        V.as_text(litter_id, "litter_id")) == 0:
+                        V.as_text(litter_id, "litter_id"), expected) == 0:
             raise CarasLabDBError("litterNotFound", f"No litter with id {litter_id}.")
 
     def add_protocol(self, *, code: str, title: str | None = None,
@@ -281,13 +301,20 @@ class Protocols:
 
     def update_protocol(self, code: str, *, title: str | None = None,
                         description: str | None = None, approved_on: Any = None,
-                        expires_on: Any = None, clear: Any = None) -> None:
+                        expires_on: Any = None, clear: Any = None,
+                        expect: dict | None = None) -> None:
         """In-place update of a protocol (lab.row_history records the change).
 
         Only the arguments supplied are changed. clear= names columns to set
         to NULL, any of title, description, approved_on, expires_on. The code
         and who created the protocol are never changed. A code that matches
         no protocol is "protocolNotFound".
+
+        expect= is {column: the value loaded for it}: the row is written only
+        if each still holds it, decided in the UPDATE itself, so nobody's
+        change between your read and your write is overwritten; otherwise
+        "rowChanged", naming what each holds now, and nothing is written.
+        None expects NULL; a time needs its zone.
         """
         values: dict = {}
         _set(values, "title", V.as_text(title, "title"))
@@ -295,12 +322,16 @@ class Protocols:
         _set(values, "approved_on", V.as_date(approved_on, "approved_on"))
         _set(values, "expires_on", V.as_date(expires_on, "expires_on"))
         _apply_clear(values, clear, ("title", "description", "approved_on", "expires_on"))
-        if self._update("protocol", values, "code", V.as_text(code, "code")) == 0:
+        expected = V.expected(expect, {
+            "code": "text", "title": "text", "description": "text", "approved_on": "date",
+            "expires_on": "date", "created_at": "time", "created_by": "uuid"})
+        if self._update("protocol", values, "code", V.as_text(code, "code"), expected) == 0:
             raise CarasLabDBError("protocolNotFound", f"No protocol with code {code}.")
 
     def set_protocol_species_limit(self, protocol_code: str, species_code: str,
                                    approved_n: int, *, note: str | None = None,
-                                   clear: Any = None, created_by: str | None = None) -> None:
+                                   clear: Any = None, created_by: str | None = None,
+                                   expect: dict | None = None) -> None:
         """Set how many animals of a species a protocol is approved for.
 
         The approved number as the approval letter states it
@@ -310,6 +341,13 @@ class Protocols:
         is when not; clear="note" removes it. created_by names who entered a
         new row (default: the current person) and is never changed on an
         existing one. A number is not removed: set it to 0.
+
+        expect= (approved_n, note, ... as loaded) writes only if the row
+        still holds it, else "rowChanged" with nothing written. approved_n is
+        never NULL in a row, so expect={"approved_n": None} says "there is no
+        number yet": it adds one, and raises "rowChanged" when somebody has
+        added one first. Any other expect= changes a row that exists and
+        never adds one.
         """
         protocol_code = V.as_text(protocol_code, "protocol_code")
         species_code = V.as_text(species_code, "species_code")
@@ -321,11 +359,53 @@ class Protocols:
         _set(values, "note", V.as_text(note, "note"))
         _apply_clear(values, clear, ("note",))
         _set(values, "created_by", self._by(created_by, "created_by"))
+        expected = V.expected(expect, {
+            "protocol_code": "text", "species_code": "text", "approved_n": "int", "note": "text",
+            "created_at": "time", "created_by": "uuid"})
+        if expected:
+            self._limit_as_expected(values, expected)
+            return
         update = "approved_n = EXCLUDED.approved_n"
         if "note" in values:
             update += ", note = EXCLUDED.note"
         self._insert("protocol_species_limit", values,
                      suffix=" ON CONFLICT (protocol_code, species_code) DO UPDATE SET " + update)
+
+    def _limit_as_expected(self, values: dict, expected: list) -> None:
+        """set_protocol_species_limit with expect=: "rowChanged" unless the row is as expected."""
+        key_sql = "protocol_code = %s AND species_code = %s"
+        key = [values["protocol_code"], values["species_code"]]
+        # Expecting no number yet: only an insert, and none over another's.
+        adds = (any(column == "approved_n" for column, _, _ in expected)
+                and all(placeholder == "NULL" for _, placeholder, _ in expected))
+        if adds:
+            changed = self._insert(
+                "protocol_species_limit", values, returning="protocol_code",
+                suffix=" ON CONFLICT (protocol_code, species_code) DO NOTHING") is None
+            if changed:
+                self._row_changed("protocol_species_limit", key_sql, key, expected)
+        else:
+            # Only a row that exists; created_by is never changed on one.
+            changed = self._update_key(values, key_sql, key, expected) == 0
+        if changed:
+            raise CarasLabDBError(
+                "rowChanged",
+                f"{self._t('protocol_species_limit')} was not changed: there is no approved "
+                "number for this protocol and species, so what was expected cannot hold. "
+                "Nothing was written.")
+
+    def _update_key(self, values: dict, key_sql: str, key: list, expected: list) -> int:
+        """UPDATE of the approved number (and note, when given) as expected; rows changed."""
+        names, placeholders, params = self._columns(
+            {name: values[name] for name in ("approved_n", "note") if name in values})
+        assignments = ", ".join(f"{n} = {p}" for n, p in zip(names, placeholders))
+        conditions, expect_params = self._still(expected)
+        rows = self._fetch(
+            f"UPDATE {self._t('protocol_species_limit')} SET {assignments} WHERE {key_sql}"
+            f"{conditions} RETURNING protocol_code", params + key + expect_params)
+        if not rows:
+            self._row_changed("protocol_species_limit", key_sql, key, expected)
+        return len(rows)
 
     def assign_protocol(self, subject_id: str, protocol_code: str, *, assigned_on: Any = None,
                         note: str | None = None, attributes: Any = None,
