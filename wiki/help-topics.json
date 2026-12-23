@@ -1,0 +1,14 @@
+{
+  "format": "caraslabdb-help-topics/1",
+  "base_url": "https://github.com/dstolz/CarasLabDB-client/wiki",
+  "topics": {
+    "database_window": {"page": "Setting-Up-a-Computer", "anchor": "the-database-window", "label": "Help: the Database window"},
+    "lamp": {"page": "Recording-and-the-Outbox", "anchor": "the-lamp", "label": "Help: the lamp"},
+    "outbox_states": {"page": "Recording-and-the-Outbox", "anchor": "outbox-states", "label": "Help: outbox states"},
+    "records_that_need_you": {"page": "Records-That-Need-You", "anchor": null, "label": "Help: records that need you"},
+    "record_details": {"page": "Records-That-Need-You", "anchor": "record-details", "label": "Help: record details"},
+    "assign_subjects": {"page": "Records-That-Need-You", "anchor": "assign-subjects", "label": "Help: assigning subjects"},
+    "local_cache": {"page": "Local-File-Cache", "anchor": "the-local-cache-window", "label": "Help: the Local cache window"},
+    "fetch_folder": {"page": "Local-File-Cache", "anchor": "fetch-a-folder", "label": "Help: fetching a folder"}
+  }
+}

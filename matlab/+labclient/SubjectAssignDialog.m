@@ -30,7 +30,8 @@ classdef SubjectAssignDialog < handle
     %   never changed. The records held for them are then sent again
     %   (labclient.Sync.release).
     %
-    %   Keys (Cmd in place of Ctrl on macOS): Enter OK · Ctrl+N next subject · Esc cancel · Ctrl+? list the keys.
+    %   Keys (Cmd in place of Ctrl on macOS): Enter OK · Ctrl+N next subject · F1 help (labclient.Help) ·
+    %   Esc cancel · Ctrl+? list the keys.
     %
     %   Methods, the same paths as the controls (tests): choose("create" |
     %   "existing"), pick(subjectId), ok(), next(), cancel(). Result is ""
@@ -199,7 +200,7 @@ classdef SubjectAssignDialog < handle
             P = b.projects();
             Sp = b.species();
             obj.InMasterLog = b.colonyEntry() == "master_log";
-            pos = [100 100 560 460];
+            pos = [100 100 640 460];
             if ~isempty(parent) && isvalid(parent)
                 pp = parent.Position;
                 pos(1:2) = pp(1:2) + max(0, (pp(3:4) - pos(3:4)) / 2);
@@ -245,11 +246,13 @@ classdef SubjectAssignDialog < handle
             c.All.Layout.Column = [1 2];
             others = labclient.SubjectAssignDialog.waitedFor();
             others = others(others ~= folderId);
-            bg = uigridlayout(g, [1 4]);
+            bg = uigridlayout(g, [1 5]);
             bg.Layout.Column = [1 2];
-            bg.ColumnWidth = {'1x', 110, 90, 90};
+            bg.ColumnWidth = {'1x', 70, 110, 90, 90};
             bg.Padding = [0 0 0 0];
             c.Message = uilabel(bg, "Text", "", "FontColor", [0.75 0.10 0.10], "WordWrap", "on");
+            uibutton(bg, "Text", "Help", "Tooltip", "This window on the client's wiki (F1)", ...
+                "ButtonPushedFcn", @(~, ~) labclient.Help.open("assign_subjects", obj.Fig));
             c.Next = uibutton(bg, "Text", "Next subject", "Enable", ~isempty(others), "Tooltip", ...
                 keyText(sprintf("Records wait for %d other subject(s): show the next, leaving this one held (Ctrl+N)", ...
                 numel(others))), "ButtonPushedFcn", @(~, ~) obj.next());
@@ -278,9 +281,12 @@ classdef SubjectAssignDialog < handle
                 uialert(obj.Fig, keyText(sprintf(['Enter    OK: create or assign\n' ...
                     'Ctrl+N   Next subject records wait for (these stay held)\n' ...
                     'Esc      Cancel (the records stay held)\n' ...
+                    'F1       Help: this window on the client''s wiki\n' ...
                     'Ctrl+?   This list'])), "Keyboard shortcuts", "Icon", "info");
             elseif ctrl && key == "n"
                 obj.next();
+            elseif key == "f1"
+                labclient.Help.open("assign_subjects", obj.Fig);
             elseif key == "return"
                 obj.ok();
             elseif key == "escape"

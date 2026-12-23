@@ -20,7 +20,7 @@ classdef CachePanel < handle
     %
     %   Keys (Cmd in place of Ctrl on macOS): Ctrl+S save · Ctrl+P pin or unpin · Delete remove · Ctrl+E verify ·
     %   F5 check the database · Ctrl+T tidy · Ctrl+F fetch a folder ·
-    %   Esc or Ctrl+W close · Ctrl+? list the keys.
+    %   F1 help (labclient.Help) · Esc or Ctrl+W close · Ctrl+? list the keys.
     %
     %   The Database window opens it from its Local cache... button (Ctrl+L).
     %
@@ -324,7 +324,7 @@ classdef CachePanel < handle
         function obj = CachePanel(parent, visible)
             s = labclient.Settings.load();
             c0 = s.Cache;
-            pos = [120 80 840 780];
+            pos = [120 80 880 780];
             if ~isempty(parent) && isvalid(parent)
                 pp = parent.Position;
                 pos(1:2) = pp(1:2) + max(0, (pp(3:4) - pos(3:4)) / 2);
@@ -406,8 +406,8 @@ classdef CachePanel < handle
                 "Multiselect", "on");
 
             % buttons
-            bg = uigridlayout(g, [1 10]);
-            bg.ColumnWidth = {'fit', 'fit', 'fit', 'fit', 'fit', 'fit', 'fit', 'fit', '1x', 'fit'};
+            bg = uigridlayout(g, [1 11]);
+            bg.ColumnWidth = {'fit', 'fit', 'fit', 'fit', 'fit', 'fit', 'fit', 'fit', '1x', 'fit', 'fit'};
             bg.Padding = [0 0 0 0];
             uibutton(bg, "Text", "Save", "Tooltip", keyText("Save the settings (Ctrl+S)"), ...
                 "ButtonPushedFcn", @(~, ~) obj.save());
@@ -429,6 +429,8 @@ classdef CachePanel < handle
                 "ButtonPushedFcn", @(~, ~) obj.fetchFolder());
             uibutton(bg, "Text", "Remove all...", "Tooltip", "Empty the local cache, pinned files too (asks first)", ...
                 "ButtonPushedFcn", @(~, ~) obj.removeAll());
+            uibutton(bg, "Text", "Help", "Tooltip", "This window on the client's wiki (F1)", ...
+                "ButtonPushedFcn", @(~, ~) labclient.Help.open("local_cache", obj.Fig));
             uibutton(bg, "Text", "Close", "Tooltip", "Close (Esc)", ...
                 "ButtonPushedFcn", @(~, ~) obj.close());
 
@@ -452,6 +454,7 @@ classdef CachePanel < handle
                     'F5       Check the lab database\n' ...
                     'Ctrl+T   Tidy: apply the limits now\n' ...
                     'Ctrl+F   Fetch a folder of a storage root\n' ...
+                    'F1       Help: this window on the client''s wiki\n' ...
                     'Esc      Close (also Ctrl+W)\n' ...
                     'Ctrl+?   This list'])), "Keyboard shortcuts", "Icon", "info");
             elseif ctrl && key == "s"
@@ -466,6 +469,8 @@ classdef CachePanel < handle
                 obj.fetchFolder();
             elseif key == "f5"
                 obj.checkDatabase();
+            elseif key == "f1"
+                labclient.Help.open("local_cache", obj.Fig);
             elseif key == "delete"
                 obj.removeSelected();
             elseif key == "escape" || (ctrl && key == "w")
@@ -562,10 +567,12 @@ classdef CachePanel < handle
             dd = uidropdown(g, "Items", cellstr(names), "Value", char(names(1)));
             uilabel(g, "Text", "Folder");
             ed = uieditfield(g, "text", "Placeholder", "folder below the root, e.g. subject1/session2");
-            bg = uigridlayout(g, [1 3]);
+            bg = uigridlayout(g, [1 4]);
             bg.Layout.Column = [1 2];
-            bg.ColumnWidth = {'1x', 90, 90};
+            bg.ColumnWidth = {70, '1x', 90, 90};
             bg.Padding = [0 0 0 0];
+            uibutton(bg, "Text", "Help", "Tooltip", "Fetching a folder, on the client's wiki (F1)", ...
+                "ButtonPushedFcn", @(~, ~) labclient.Help.open("fetch_folder", d));
             uilabel(bg, "Text", "");
             uibutton(bg, "Text", "Fetch", "ButtonPushedFcn", @(~, ~) answer(true));
             uibutton(bg, "Text", "Cancel", "ButtonPushedFcn", @(~, ~) answer(false));
@@ -594,9 +601,19 @@ classdef CachePanel < handle
             end
 
             function keyed(e)
-                if string(e.Key) == "return"
+                mods = string(e.Modifier);
+                ctrl = any(mods == "control") || any(mods == "command");
+                key = string(e.Key);
+                if ctrl && (ismember(key, ["slash", "questionmark"]) || string(e.Character) == "?")
+                    uialert(d, keyText(sprintf(['Enter    Fetch\n' ...
+                        'Esc      Cancel\n' ...
+                        'F1       Help: fetching a folder, on the client''s wiki\n' ...
+                        'Ctrl+?   This list'])), "Keyboard shortcuts", "Icon", "info");
+                elseif key == "f1"
+                    labclient.Help.open("fetch_folder", d);
+                elseif key == "return"
                     answer(true);
-                elseif string(e.Key) == "escape"
+                elseif key == "escape"
                     answer(false);
                 end
             end
