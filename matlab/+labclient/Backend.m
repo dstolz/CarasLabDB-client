@@ -21,6 +21,8 @@ classdef (Abstract) Backend < handle
     %     T = b.projects()           % project_id, name, ...
     %     T = b.species()            % code, common_name
     %     T = b.persons(filters)     % filters: PersonId, Email
+    %     w = b.colonyEntry()        % where colony records are entered: "database", or "master_log" until
+    %                                %   cut-over, when addSubject is refused (CarasLabDB:colonyInMasterLog)
     %     id = b.addSubject(a)       % a: SubjectId, ProjectId, SpeciesCode, Sex
     %     id = b.addSession(a)       % a: SessionId, SubjectId, Label, StorageRootId,
     %                                %   RelativePath, StartedAt (zoned or NaT)
@@ -29,6 +31,12 @@ classdef (Abstract) Backend < handle
     %     T = b.eventRows(filters)   % filters: EventId, SessionId (event_id, event_type, occurred_at, ...): the
     %                                %   events in force; ActiveOnly=false every version, with superseded_by,
     %                                %   is_current and is_retracted (lab.event_version)
+    %     T = b.differences(id, ev)  % what ev says and event ID says otherwise: field ("time", or a Detail
+    %                                %   column), given and stored (text). EV: EventType ("recording" or
+    %                                %   "behavior", ID's own), OccurredAt (zoned or NaT), Detail (as
+    %                                %   recordEvent's). A column only one of the two gives, or gives
+    %                                %   blank, is no difference; values are compared as the database
+    %                                %   stores them (12.5 is 12.50, one time is one instant)
     %     T = b.verifications(id)    % the checks of artifact ID, newest first (status, verified_at, ...)
     %     T = b.dispositions(id)     % what became of artifact ID's file, newest first: the rows recorded
     %                                %   against that artifact (disposition, successor_artifact_id --
@@ -89,11 +97,13 @@ classdef (Abstract) Backend < handle
         T = projects(obj)
         T = species(obj)
         T = persons(obj, filters)
+        where = colonyEntry(obj)
         id = addSubject(obj, a)
         id = addSession(obj, a)
         out = recordEvent(obj, req)
         tf = addEventInput(obj, eventId, artifactId, role)
         T = eventRows(obj, filters)   % ("events" is a classdef keyword)
+        T = differences(obj, eventId, ev)
         T = verifications(obj, artifactId)
         T = dispositions(obj, artifactId)
         T = fileDisposition(obj, artifactId)

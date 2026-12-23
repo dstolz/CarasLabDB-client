@@ -15,7 +15,8 @@ classdef Panel < handle
     %   The outbox (labclient.Outbox) lists what waits to be sent, or waits for
     %   you, with the reason: Send now (labclient.Sync.flush), Retry a failed
     %   record, Hold one, Release a held one (Send as me for one captured
-    %   under another login), Discard (asks first; the record is kept,
+    %   under another login, File as copy for one whose files an event has that
+    %   says something else), Discard (asks first; the record is kept,
     %   marked discarded, with who and why), Details (the record as
     %   written) and Assign subjects... (labclient.SubjectAssignDialog; the
     %   one place it is opened from). A file that cannot be read as a record
@@ -234,19 +235,32 @@ classdef Panel < handle
 
         function release(obj, ids, opts)
             %release  Let held records IDS be sent; OnBehalf=true sends one captured under another login as yours.
+            %   AsCopy=true files one held because it disagrees with the event
+            %   whose files it has (labclient.Sync.CopyDiffers) as a copy of that
+            %   event all the same; any other record it leaves held.
             arguments
                 obj
                 ids (1,:) string
                 opts.OnBehalf (1,1) logical = false
+                opts.AsCopy (1,1) logical = false
             end
+            left = 0;
             for id = ids
                 if labclient.Panel.isFile(id); continue; end   % an unreadable file: there is no record to release
                 [~, st] = labclient.Outbox.read(id);
                 if st ~= "held"; continue; end
                 n = labclient.Outbox.note(id, "held");
                 f = n.flags;
+                if opts.AsCopy
+                    if ~any(f == labclient.Sync.CopyDiffers); left = left + 1; continue; end
+                    f = unique([f, labclient.Sync.FileAsCopy], "stable");
+                end
                 if opts.OnBehalf; f = unique([f, labclient.Sync.OnBehalf], "stable"); end
                 labclient.Outbox.move(id, "pending", Reason="released by " + labclient.Bundles.osUser(), Flags=f);
+            end
+            if left > 0
+                obj.say(left + " record(s) left held: File as copy is for a record whose note says that the " + ...
+                    "event with its files says something else.", true);
             end
             obj.refreshOutbox();
             labclient.DB.outboxChanged();
@@ -425,7 +439,7 @@ classdef Panel < handle
         function obj = Panel(parent, visible)
             s = labclient.Settings.load();
             obj.Roots = s.Roots;
-            pos = [100 100 760 760];
+            pos = [100 100 850 760];
             if ~isempty(parent) && isvalid(parent)
                 pp = parent.Position;
                 pos(1:2) = pp(1:2) + max(0, (pp(3:4) - pos(3:4)) / 2);
@@ -499,13 +513,13 @@ classdef Panel < handle
 
             % the outbox
             c.OutboxPanel = uipanel(g, "Title", "Outbox");
-            og = uigridlayout(c.OutboxPanel, [2 8]);
+            og = uigridlayout(c.OutboxPanel, [2 9]);
             og.RowHeight = {'1x', 26};
-            og.ColumnWidth = {'fit', 'fit', 'fit', 'fit', 'fit', 'fit', 'fit', '1x'};
+            og.ColumnWidth = {'fit', 'fit', 'fit', 'fit', 'fit', 'fit', 'fit', 'fit', '1x'};
             c.Outbox = uitable(og, "ColumnName", {'State', 'Captured', 'What', 'Dataset', 'Note'}, ...
                 "ColumnWidth", {70, 170, 130, 150, 'auto'}, "RowName", {}, "SelectionType", "row", ...
                 "Multiselect", "on");
-            c.Outbox.Layout.Column = [1 8];
+            c.Outbox.Layout.Column = [1 9];
             uibutton(og, "Text", "Send now", "Tooltip", keyText("Send what can be sent now (Ctrl+R)"), ...
                 "ButtonPushedFcn", @(~, ~) obj.sendNow());
             uibutton(og, "Text", "Retry", "Tooltip", "Send the selected failed records again", ...
@@ -517,6 +531,10 @@ classdef Panel < handle
             uibutton(og, "Text", "Send as me", "Tooltip", ...
                 "Send the selected records captured under another login as yours (the database stamps your login)", ...
                 "ButtonPushedFcn", @(~, ~) obj.release(obj.selectedIds(), OnBehalf=true));
+            uibutton(og, "Text", "File as copy", "Tooltip", ...
+                "For a held record whose files are those of an event that says something else (its note): " + ...
+                "file them as that event's, whose values stay", ...
+                "ButtonPushedFcn", @(~, ~) obj.release(obj.selectedIds(), AsCopy=true));
             uibutton(og, "Text", "Discard...", "Tooltip", "Never send the selected records (asks first)", ...
                 "ButtonPushedFcn", @(~, ~) obj.discard(obj.selectedIds()));
             uibutton(og, "Text", "Details", "Tooltip", "The selected record as it is written", ...

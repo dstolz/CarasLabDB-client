@@ -129,6 +129,11 @@ classdef CarasBackend < labclient.Backend
             T = obj.Db.getPersons(args{:});
         end
 
+        function where = colonyEntry(obj)
+            obj.requireOpen();
+            where = string(obj.Db.getColonyEntry());
+        end
+
         function id = addSubject(obj, a)
             obj.requireOpen();
             args = {"SubjectId", a.SubjectId, "ProjectId", a.ProjectId, "Sex", a.Sex};
@@ -151,13 +156,7 @@ classdef CarasBackend < labclient.Backend
         function out = recordEvent(obj, req)
             %recordEvent  CarasLabDB.recordEvent, with the JSON text sent as written (CarasLabDB.jsonText).
             obj.requireOpen();
-            d = req.Detail;
-            for f = labclient.Bundles.JsonDetail
-                if isfield(d, f + "_json")
-                    d.(f) = CarasLabDB.jsonText(d.(f + "_json"));
-                    d = rmfield(d, f + "_json");
-                end
-            end
+            d = labclient.CarasBackend.jsonColumns(req.Detail);
             O = struct("artifact_id", {}, "storage_root_id", {}, "relative_path", {}, ...
                 "checksum", {}, "size_bytes", {}, "role", {}, "format", {}, "attributes", {}, ...
                 "replaces", {});
@@ -198,6 +197,35 @@ classdef CarasBackend < labclient.Backend
             obj.requireOpen();
             args = namedargs2cell(filters);
             T = obj.Db.getEvents(args{:});
+        end
+
+        function T = differences(obj, eventId, ev)
+            %differences  What EV says and event EVENTID says otherwise (labclient.Backend).
+            %   The database compares: EV's values are read as the columns of
+            %   the event's detail table (jsonb_populate_record), so each is
+            %   what storing it would give, and no number goes through a
+            %   double. Both sides come back as text.
+            obj.requireOpen();
+            type = string(ev.EventType);
+            if ~any(type == ["recording" "behavior"])   % part of a table's name below
+                error("labclient:CarasBackend:EventType", "No %s event is compared.", type);
+            end
+            schema = obj.Db.Schema;
+            detail = schema + "." + type + "_event";
+            id = CarasLabDB.sqlLiteral(string(eventId)) + "::uuid";
+            at = "(" + CarasLabDB.sqlLiteral(ev.OccurredAt) + ")::timestamptz";
+            R = obj.Db.runQuery("SELECT field, given, stored FROM (" + ...
+                "SELECT 0 AS n, 'time' AS field, " + at + "::text AS given, e.occurred_at::text AS stored " + ...
+                "FROM " + schema + ".event e WHERE e.event_id = " + id + " AND e.occurred_at <> " + at + ...
+                " UNION ALL SELECT 1, s.key, g.value #>> '{}', s.value #>> '{}' FROM " + detail + " t " + ...
+                "CROSS JOIN LATERAL jsonb_each(to_jsonb(t)) s " + ...
+                "JOIN jsonb_each(to_jsonb(jsonb_populate_record(NULL::" + detail + ", " + ...
+                CarasLabDB.sqlLiteral(labclient.CarasBackend.jsonColumns(ev.Detail)) + "))) g ON g.key = s.key " + ...
+                "WHERE t.event_id = " + id + " AND g.value <> s.value " + ...
+                "AND btrim(g.value #>> '{}') <> '' AND btrim(s.value #>> '{}') <> ''" + ...
+                ") d ORDER BY n, field");
+            T = table(labclient.CarasBackend.textColumn(R, "field"), labclient.CarasBackend.textColumn(R, "given"), ...
+                labclient.CarasBackend.textColumn(R, "stored"), 'VariableNames', {'field', 'given', 'stored'});
         end
 
         function T = verifications(obj, artifactId)
@@ -369,6 +397,16 @@ classdef CarasBackend < labclient.Backend
     end
 
     methods (Static, Access = private)
+        function d = jsonColumns(d)
+            %jsonColumns  Detail D with each JSON column, carried as text under <name>_json, under its own name (CarasLabDB.jsonText).
+            for f = labclient.Bundles.JsonDetail
+                if isfield(d, f + "_json")
+                    d.(f) = CarasLabDB.jsonText(d.(f + "_json"));
+                    d = rmfield(d, f + "_json");
+                end
+            end
+        end
+
         function c = textColumn(R, name)
             %textColumn  Column NAME of an answer as a string column ("" for NULL, and when the answer has no such column).
             n = height(R);

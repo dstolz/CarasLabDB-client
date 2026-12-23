@@ -59,6 +59,12 @@ classdef FakeBackend < labclient.Backend
     %   computer does at that moment: struct("Method", "addArtifact", "Do",
     %   @() ...).
     %
+    %   ColonyEntry says where colony records are entered; set it to
+    %   "master_log" and addSubject refuses as the database does until
+    %   cut-over (CarasLabDB:colonyInMasterLog); nothing else here is held.
+    %   differences compares a record with an event of Events as the database
+    %   does.
+    %
     %   Event types: analysis, recording, behavior and husbandry (Detail
     %   measure, weight_g, water_ml, health_status). Every type but analysis
     %   needs a subject, as the database's event_subject_required_ck does.
@@ -82,6 +88,7 @@ classdef FakeBackend < labclient.Backend
         Password (1,1) string = "pw"        % the one open accepts
         PersonId (1,1) string = "00000000-0000-4000-8000-0000000000a1"
         Login (1,1) string = "jdoe"
+        ColonyEntry (1,1) string {mustBeMember(ColonyEntry, ["database" "master_log"])} = "database"   % lab.colony_entry
         Roots table = table(zeros(0, 1), strings(0, 1), strings(0, 1), ...
             'VariableNames', {'root_id', 'name', 'description'})
         Sessions table = table(strings(0, 1), strings(0, 1), strings(0, 1), zeros(0, 1), strings(0, 1), ...
@@ -254,9 +261,19 @@ classdef FakeBackend < labclient.Backend
             T = labclient.FakeBackend.filterRows(T, filters);
         end
 
+        function where = colonyEntry(obj)
+            obj.requireOpen("colonyEntry");
+            where = obj.ColonyEntry;
+        end
+
         function id = addSubject(obj, a)
             obj.requireOpen("addSubject");
             obj.maybeFail("addSubject", false);
+            if obj.ColonyEntry == "master_log"
+                error("CarasLabDB:colonyInMasterLog", "colony records are entered in the master log until " + ...
+                    "cut-over: subject %s was not added" + newline + "HINT:  Enter it in the master log; the " + ...
+                    "scheduled copy brings it into the database. (fake)", a.SubjectId);
+            end
             if any(obj.Subjects.subject_id == a.SubjectId)
                 error("labclient:Refused", "duplicate key value violates unique constraint subject_pkey (fake)");
             end
@@ -543,6 +560,34 @@ classdef FakeBackend < labclient.Backend
                 T.is_retracted = ret;
             end
             T = labclient.FakeBackend.filterRows(T, filters);
+        end
+
+        function T = differences(obj, eventId, ev)
+            %differences  As labclient.CarasBackend: what EV says and event EVENTID says otherwise.
+            obj.requireOpen("differences");
+            T = table(strings(0, 1), strings(0, 1), strings(0, 1), 'VariableNames', {'field', 'given', 'stored'});
+            k = find(string({obj.Events.event_id}) == string(eventId), 1);
+            if isempty(k); return; end
+            e = obj.Events(k);
+            if ~isnat(ev.OccurredAt) && ev.OccurredAt ~= e.occurred_at
+                T = [T; table("time", labclient.Bundles.timeText(ev.OccurredAt), ...
+                    labclient.Bundles.timeText(e.occurred_at), 'VariableNames', T.Properties.VariableNames)];
+            end
+            has = e.detail;
+            if e.event_type == "recording" && ~isfield(has, "modality"); has.modality = "ephys"; end   % the column's default
+            for f = sort(reshape(string(fieldnames(ev.Detail)), 1, []))
+                if ~isfield(has, f); continue; end
+                g = labclient.FakeBackend.storedText(ev.Detail.(f));
+                s = labclient.FakeBackend.storedText(has.(f));
+                if g == "" || s == ""; continue; end   % only one of the two gives it
+                same = g == s;
+                name = f;
+                if endsWith(f, "_json")
+                    same = isequal(jsondecode(char(g)), jsondecode(char(s)));   % jsonb: the value, not its text
+                    name = extractBefore(f, strlength(f) - 4);
+                end
+                if ~same; T = [T; table(name, g, s, 'VariableNames', T.Properties.VariableNames)]; end %#ok<AGROW>
+            end
         end
 
         function T = verifications(obj, artifactId)
@@ -862,6 +907,21 @@ classdef FakeBackend < labclient.Backend
             p = regexprep(p, '^(\./)+', '');
             p = regexprep(p, '/\.(?=/|$)', '');
             p = regexprep(p, '/$', '');
+        end
+
+        function t = storedText(v)
+            %storedText  Value V as the database prints it: a number with every digit it has; "" for none, and for blank text.
+            t = "";
+            if ~labclient.FakeBackend.isGiven(v); return; end
+            if isnumeric(v)
+                for n = 15:17
+                    t = string(sprintf("%.*g", n, double(v)));
+                    if str2double(t) == double(v); return; end
+                end
+                return
+            end
+            t = string(v);
+            if strlength(strtrim(t)) == 0; t = ""; end
         end
 
         function tf = isGiven(v)
