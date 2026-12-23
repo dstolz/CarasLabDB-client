@@ -27,7 +27,10 @@ classdef Panel < handle
     %   copies of registered files on this computer.
     %
     %   Keys (Cmd in place of Ctrl on macOS): Ctrl+S save · F5 test the connection · Ctrl+R send now ·
-    %   Ctrl+L local cache · Esc or Ctrl+W close · Ctrl+? list the keys.
+    %   Ctrl+L local cache · F1 help · Esc or Ctrl+W close · Ctrl+? list the keys.
+    %
+    %   Help (F1) opens this window's section of the client's wiki
+    %   (labclient.Help), as in every window of the package.
     %
     %   The toolboxes open it from their File > Database... menu and from the Database lamp
     %   in their status bar (labclient.Lamp).
@@ -67,7 +70,7 @@ classdef Panel < handle
         end
 
         function fig = showText(title, text, parent)
-            %showText  A small read-only window that lists TEXT (lines), with a Close button.
+            %showText  A small read-only window that lists TEXT (lines): a record's or a file's details.
             arguments
                 title (1,1) string
                 text (:,1) string
@@ -81,16 +84,38 @@ classdef Panel < handle
                 end
             catch
             end
-            fig = uifigure("Name", title, "Position", pos, "Tag", "LabClientText");
+            fig = uifigure("Name", title, "Position", pos, "Tag", "LabClientText", ...
+                "KeyPressFcn", @(f, e) labclient.Panel.textKey(f, e));
             g = uigridlayout(fig, [2 1], "RowHeight", {'1x', 34}, "Padding", [10 10 10 10], "RowSpacing", 8);
             area = uitextarea(g, "Value", cellstr(text), "Editable", "off", "FontName", "Consolas", "FontSize", 13);
             area.Layout.Row = 1;
-            b = uibutton(g, "Text", "Close", "ButtonPushedFcn", @(~, ~) delete(fig));
-            b.Layout.Row = 2;
+            bg = uigridlayout(g, [1 3], "ColumnWidth", {'1x', 90, 90}, "Padding", [0 0 0 0]);
+            bg.Layout.Row = 2;
+            h = uibutton(bg, "Text", "Help", "Tooltip", "What this window shows, on the client's wiki (F1)", ...
+                "ButtonPushedFcn", @(~, ~) labclient.Help.open("record_details", fig));
+            h.Layout.Column = 2;
+            b = uibutton(bg, "Text", "Close", "Tooltip", "Close (Esc)", "ButtonPushedFcn", @(~, ~) delete(fig));
+            b.Layout.Column = 3;
         end
     end
 
     methods (Static, Access = private)
+        function textKey(fig, e)
+            %textKey  The keys of the window showText makes.
+            mods = string(e.Modifier);
+            ctrl = any(mods == "control") || any(mods == "command");
+            key = string(e.Key);
+            if ctrl && (ismember(key, ["slash", "questionmark"]) || string(e.Character) == "?")
+                uialert(fig, keyText(sprintf(['F1       Help: this window on the client''s wiki\n' ...
+                    'Esc      Close (also Ctrl+W)\n' ...
+                    'Ctrl+?   This list'])), "Keyboard shortcuts", "Icon", "info");
+            elseif key == "f1"
+                labclient.Help.open("record_details", fig);
+            elseif key == "escape" || (ctrl && key == "w")
+                delete(fig);
+            end
+        end
+
         function tf = isFile(id)
             %isFile  True when outbox row ID is an unreadable file's (its path) and not a record's id.
             tf = endsWith(id, ".json");
@@ -477,8 +502,8 @@ classdef Panel < handle
             c.TimeZone = uieditfield(form, "text", "Value", char(s.LabTimeZone), ...
                 "Tooltip", "Times written without a zone (old files, rig clocks) are read in this zone");
 
-            buttons = uigridlayout(g, [1 5]);
-            buttons.ColumnWidth = {'fit', 'fit', 'fit', '1x', 'fit'};
+            buttons = uigridlayout(g, [1 6]);
+            buttons.ColumnWidth = {'fit', 'fit', 'fit', '1x', 'fit', 'fit'};
             buttons.Padding = [0 0 0 0];
             uibutton(buttons, "Text", "Set password...", "Tooltip", ...
                 "Store your password in the MATLAB vault (it is never shown or saved here)", ...
@@ -488,6 +513,8 @@ classdef Panel < handle
             uibutton(buttons, "Text", "Save", "Tooltip", keyText("Save the settings (Ctrl+S)"), ...
                 "ButtonPushedFcn", @(~, ~) obj.save());
             c.State = uilabel(buttons, "Text", "", "FontWeight", "bold");
+            uibutton(buttons, "Text", "Help", "Tooltip", "This window on the client's wiki (F1)", ...
+                "ButtonPushedFcn", @(~, ~) labclient.Help.open("database_window", obj.Fig));
             uibutton(buttons, "Text", "Close", "Tooltip", "Close (Esc)", ...
                 "ButtonPushedFcn", @(~, ~) obj.close());
 
@@ -565,6 +592,7 @@ classdef Panel < handle
                     'F5       Test the connection (saves first)\n' ...
                     'Ctrl+R   Send what waits in the outbox now\n' ...
                     'Ctrl+L   Local cache window\n' ...
+                    'F1       Help: this window on the client''s wiki\n' ...
                     'Esc      Close (also Ctrl+W)\n' ...
                     'Ctrl+?   This list'])), "Keyboard shortcuts", "Icon", "info");
             elseif ctrl && key == "s"
@@ -575,6 +603,8 @@ classdef Panel < handle
                 obj.openCache();
             elseif key == "f5"
                 obj.testConnection();
+            elseif key == "f1"
+                labclient.Help.open("database_window", obj.Fig);
             elseif key == "escape" || (ctrl && key == "w")
                 obj.close();
             end

@@ -159,6 +159,9 @@ classdef Api
     %            each Detail column both give, are that event's; otherwise it
     %            is held (Sync.CopyDiffers) with both values, for a person,
     %            who may choose "File as copy" in the Database window.
+    %     23   Help: labclient.Help (url, open, settings), the pages of the
+    %          client's wiki by the topics of wiki/help-topics.json; every
+    %          window of the package has a Help button and F1.
     %
     %   The version is about what programs call. The format of a record
     %   (labclient.Bundles.Format) and the schema of the database
@@ -169,7 +172,7 @@ classdef Api
     %   See also labclient.Bundles, labclient.Sync, labclient.CarasBackend.
 
     properties (Constant)
-        Version = 22   % see the list above when this changes, and add to it
+        Version = 23   % see the list above when this changes, and add to it
     end
 
     methods (Static)

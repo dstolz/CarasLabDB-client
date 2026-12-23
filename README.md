@@ -14,8 +14,13 @@ program.
 | `matlab/@CarasLabDB` | The whole database from a MATLAB script, while the server is up |
 | `python/`, `r/caraslabdb/` | The same methods for Python and R |
 | `useLabClient.m` | The one function a MATLAB program calls to load the client |
+| `wiki/` | The pages of the GitHub wiki, and the topics the windows' Help (F1) opens |
 | `tools/check_integration.py` | Checks that a program uses the client as it should |
 | `docs/architecture.md` | Which repository holds what, and the contract between them |
+
+A guide for lab members and for those who connect a program is the
+[wiki](https://github.com/dstolz/CarasLabDB-client/wiki) (its pages are the
+folder `wiki/`).
 
 The desktop app for browsing and entering data is
 [CarasLabDB-app](https://github.com/dstolz/CarasLabDB-app).

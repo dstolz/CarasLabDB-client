@@ -374,6 +374,12 @@ some out; it does not give one of them another name or another meaning.
 - **The local cache** is set in the Local cache window, opened from the
   Database window. A program has no cache window or cache settings of its
   own, never writes into the cache folder and never records a path inside it.
+- **Help.** The client's windows have their own (Help, F1: the client's
+  wiki, `labclient.Help`; needs `useLabClient(23)`). A program's own Help
+  points to the program's own documentation, its "Lab database" page among
+  it, and to the client's wiki for the lamp and the Database window:
+  `labclient.Help.open("lamp")` and `labclient.Help.open("database_window")`,
+  which never throw.
 - **Nothing else.** No window of the program's own for the server, the
   password, the storage roots or the waiting records. No dialog when a record
   is kept, held or refused: the lamp shows it, and the Database window is

@@ -694,6 +694,38 @@ what was stored read it back as text in SQL (`weight_g::text`), not through
 the client. `examples/caraslabdb_demo.py` and `examples/caraslabdb_demo.R`
 are the walkthroughs, and each suite runs its own.
 
+## The wiki (`wiki/`) and the windows' Help
+
+`wiki/` holds the pages of this repository's GitHub wiki, one Markdown file
+per page, `_Sidebar.md`, `_Footer.md` and `help-topics.json` (format
+`caraslabdb-help-topics/1`: topic key to page and heading). It is for two
+readers: a lab member who uses a program that records through the client or
+reads data in a script, and whoever connects a program (short pages that link
+to `INTEGRATING.md` and `docs/architecture.md`, which stay the authority: the
+wiki repeats no rule). `.github/workflows/wiki.yml` publishes the folder at
+each push to `main` that touches it (it adds and changes pages, never deletes
+one, so a page is not renamed without need), so the wiki is never edited on
+GitHub. Rules a change must keep:
+
+- **A change to a window, a label, a shortcut, a message, a method or an
+  error identifier is made in `wiki/` in the same change.**
+  `python tests/check_wiki.py` (CI) resolves every link, anchor and topic,
+  wants every bold phrase to be a window's text (`LABELS`, with the file and
+  the proving text) or listed emphasis (`PLAIN`), and every call written in
+  code to exist in that client.
+- **Every window of `+labclient` (a `uifigure`) has a Help button, F1 in its
+  key handler and F1 in its list of shortcuts**, opening a topic of the map
+  through `labclient.Help` (a new window: a topic, a section of a page, a row
+  of `WINDOWS` in `tests/check_wiki.py`; `HelpTests` holds them too).
+  `Help.url` and `Help.open` never throw; only https addresses made from the
+  map are opened; a test never opens a browser (`Help.useBrowser`). A topic's
+  key is a valid MATLAB name, since `jsondecode` would rewrite another, and
+  its heading is letters, digits and spaces.
+- Nothing planned or future; examples are gerbils with ids like
+  `SUBJ-ID-0123`; no real person, protocol number, host (`dbhost.example`),
+  user's folder, password or spreadsheet id: the wiki is public. Bold is for
+  texts of the windows.
+
 ## MATLAB coding conventions (enforced, not optional)
 
 - Target **MATLAB R2024b or later** (developed on R2025a).
@@ -736,6 +768,7 @@ variable yourself.
   tests/run_r_client_tests.R`.
 - **Text checks**: `python tests/check_clients.py` (the three clients have the
   same methods), `python tools/check_integration.py --self-test`, `python
+  tests/check_wiki.py` and `--self-test` (the wiki), `python
   tests/check_matlab_syntax.py` (needs Octave).
 
 CI (`.github/workflows/tests.yml`) runs all of these on Linux, and the MATLAB
