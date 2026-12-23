@@ -211,14 +211,30 @@ lab.fn_record_artifact_copy(p_record jsonb) RETURNS jsonb
   "no active artifact with id " (`artifactNotFound`); `CLB07` "the file at "
   (`checksumMismatch`); `CLB08` "the file is recorded as gone: "
   (`fileRecordedGone`); `CLB09` "no detail row for event "
-  (`detailNotFound`).
+  (`detailNotFound`); `CLB10` "entry <uuid> has been withdrawn, so "
+  (`entryWithdrawn`: a form entry that was retracted is not corrected).
 
 The three clients call them: none writes these rows with statements of its
 own.
 
 The other writes of a client (a session, a subject, a storage root, a later
 input edge, a later file, a disposition) are single statements or existing
-functions and stay in the client.
+functions and stay in the client. Every time a client is given for a moment
+names its zone (`unzonedTime` otherwise), in all three.
+
+**Until cut-over the colony is entered in the lab's master log.** While
+`lab.colony_entry` says `master_log`, the database refuses colony records (a new
+subject, pairs, litters, protocols and their assignments, births, endpoints, a
+few variables) from everyone but the copy of that log; sessions, recordings,
+behavior, analyses, weights and files are not affected (the server's
+`design_docs/master-log-sync.md`). The refusal is SQLSTATE `CLB11`, "colony
+records are entered in the master log until cut-over: ", and can come from a
+plain statement as well as from a function: each client names it
+(`colonyInMasterLog`) in the one place its statements go through, and names no
+other error there. Two reads: `getColonyEntry` / `get_colony_entry`
+(`lab.colony_entry.entered_in`, `"database"` or `"master_log"`) and
+`nextPupIds(n)` / `next_pup_ids(n)` (`lab.fn_next_pup_ids`: the subject ids the
+next pups get; no client works one out).
 
 ## 6. Keeping the boundary
 

@@ -121,6 +121,17 @@ Record once per thing a person would call one event, when it is finished.
 Not per autosave, per click or per plotted figure. Data from a test mode or a
 simulation is never recorded.
 
+- **The time.** `OccurredAt` is when it happened, as the data say it (the
+  recording's own start time), not when the program got round to recording it,
+  and always with its time zone: `labclient.Bundles.timeText(t)` of a zoned
+  datetime. A time without one is refused, in a record and by `CarasLabDB`
+  alike (`datetime(..., TimeZone="America/New_York")`, or `TimeZone="local"`).
+- **A file another program recorded already.** A recording or behavior record
+  whose raw files are byte for byte those of an event in the database is filed
+  as a copy of that event, when it agrees with it: the same time, and the same
+  value of every `Detail` column both give. When it does not, it is held with
+  both values and a person decides in the Database window. So give what the
+  file itself says, and leave out what the program does not know.
 - **The id.** Mint it once (`labclient.Bundles.newId`), keep it with the data,
   use it again for the same event. Sending a record twice writes it once.
 - **A file written again** is a new file that replaces the earlier one
@@ -177,6 +188,14 @@ suspended: never call it during a run.
 roots, waiting records. Add them to the program's window and menu. Do not
 write settings, password or outbox windows of your own; the server, login and
 password are set once per computer for all programs.
+
+Nor a window that creates subjects: `labclient.Panel` has one (*Assign
+subjects...*). Until the lab has cut over from its master log, new animals are
+entered there and the database refuses them here
+(`CarasLabDB:colonyInMasterLog`); that window then says so and offers only the
+subjects there are. The record stays held, and is released once the animal
+has arrived with the next copy of the master log. Nothing else a program
+records is affected.
 
 ### Step 7: read (only if the program needs it)
 
