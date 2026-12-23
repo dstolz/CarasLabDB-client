@@ -135,24 +135,27 @@ Key behaviors baked into the class:
   RETURNING`, `SELECT lab.fn_...()`), which always runs inside `pTransact`;
   `pExec` for a statement that returns nothing.
   `VariableTests/fetchedWritesAreInTransactionsAndReadsAreBare` checks it.
-- `supersedeEvent`/`supersedeArtifact` implement the correction workflow:
-  read the old row(s) as exact text (`pRowsAsText`, via
-  `jsonb_each_text(to_jsonb(row))`), carry every column forward except
-  explicit overrides, set `supersedes`, insert as new. Carried values never
-  pass through a MATLAB double or datetime. `supersedeEvent` also copies the
-  event's `event_input` edges (unless `CarryInputs=false`) and supersedes each
-  active artifact it produced with one pointing at the new event — moved to
-  the new subject/session when the correction changes them — all in one
-  transaction. **The edges and artifacts are read after the new event is
-  inserted**, in that transaction (`pCarryProvenance`; Python
-  `_carried_provenance`, R `carried_provenance`): the insert takes the lock
-  after which the database refuses an edge on the old event, so an edge
-  another computer committed before is carried, never lost. `Supersedes=` on
-  an `add*Event` method carries provenance the same way. Any insert that sets
-  `supersedes` also copies the predecessor's current tags onto the successor
-  (`pCarryTags`), skipping retired tags with a warning. The database-stamped
-  `*_login` columns are never carried (nor an edge's `recorded_at`), and
-  variables are not copied by the class (the database's trigger does it).
+- `supersedeEvent` / `supersedeArtifact` (own files), `Supersedes=` on an
+  `add*Event` method (through `pInsertEvent`) and on `addArtifact` are the
+  correction workflow: check the arguments, then one call of
+  **`lab.fn_supersede_event`** / **`fn_supersede_artifact`**
+  (`docs/architecture.md` §5; `pSupersedeEvent` / `pSupersedeArtifact`), with
+  the overrides (every other column is copied inside the database) or, from an
+  `add` method, the whole new record. What a correction takes over (input
+  edges unless `CarryInputs=false`, files, tags, variables), and in which
+  order, is the function's and is not repeated here. Checked before anything is
+  sent: the ids, `supersedes` among the overrides, and each value against its
+  column's kind (`pColumnValue`); whether a name is a column is the database's
+  to say. Values travel as JSON, each written as `sqlLiteral` would write it
+  (`pColumnsLiteral`: every digit; missing, NaN, NaT and `[]` are `null`, which
+  in an override sets NULL). A retired tag left out is a
+  `CarasLabDB:retiredTagsNotCarried` warning, from the answer.
+- `pCallWrite(call, after)` makes such a call: one statement in a
+  `pTransact`, its jsonb answer decoded, the warnings (`after`) before the
+  commit, and the functions' own errors under this class's identifiers by
+  `pRecordError`, the one map (SQLSTATE `CLB05` `eventNotFound`, `CLB06`
+  `artifactNotFound`, `CLB07` `checksumMismatch`, `CLB08` `fileRecordedGone`,
+  `CLB09` `detailNotFound`, and those of `recordEvent`).
 - Variables: `setVariable(kind, id, name, value, Units=, Label=,
   Description=, Note=)`, `getVariables(kind, id, History=)` and
   `defineVariable` (own files); `unsetVariable`, `getVariableValues(name,
@@ -220,27 +223,18 @@ Key behaviors baked into the class:
   disposition log; `recordEvent` records an output's `replaces` row as
   `replaced` and a reused file that was gone as `restored`.
   `recordArtifactMove(id, StorageRootId=, RelativePath=, OccurredAt=,
-  ObservedChecksum=, VerifiedAt=, Note=)` (own file) records a file found at
-  another path with the same bytes in one `pTransact`: the row there (an
-  active present one, else a new row copied as exact text from the old one,
-  not a correction), the caller's `ok` check of it, the `moved`
-  disposition, and last the old row's current tags and variables carried
-  onto that row (`pCarryToFile`: tags through `lab.fn_tag` noted "carried
-  forward from", variables through `lab.fn_carry_variables(...,
-  p_skip_existing => true)`, which keeps `set_at` / `set_by`; nothing of a
-  row that was there already is overwritten -- a tag it has, a tag of a
-  single-valued namespace in which it has another, a retired tag and a
-  variable it has a value for are left out, listed in `NotCarried` and a
-  `CarasLabDB:notCarried` warning). `recordArtifactCopy(sourceId, StorageRootId=,
-  RelativePath=, ObservedChecksum=, VerifiedAt=, Note=)` (own file) records a
-  copy kept alongside its source the same way in one `pTransact`: the row of
-  the copy (an active present one there, else a new row copied as exact text
-  from the source), the `ok` check, one `lab.artifact_copy` row through
+  ObservedChecksum=, VerifiedAt=, Note=)` records a file found at another path
+  with the same bytes, and `recordArtifactCopy(sourceId, StorageRootId=,
+  RelativePath=, ObservedChecksum=, VerifiedAt=, Note=)` a copy kept alongside
+  its source (own files; `pRecordPlace` is both): they check their arguments
+  (every time zoned, `CarasLabDB:unzonedTime`), make one call of
+  **`lab.fn_record_artifact_move`** / **`fn_record_artifact_copy`**, which
+  writes all of it, and return the answer; what the function did not carry is
+  in `NotCarried` and a `CarasLabDB:notCarried` warning.
   `markArtifactCopy(id, SourceArtifactId=, Note=, RecordedBy=)` (inline, one
   INSERT; the database's `trg_artifact_copy_policy` refuses what is not a
-  copy), and last the source's tags and variables, carried as a move
-  carries them. Python `_carry_to_file` and R `carry_to_file` are the same
-  step. `getArtifactCopies(ArtifactId=, SourceArtifactId=)` reads the
+  copy) records that two registered files are a copy and its source.
+  `getArtifactCopies(ArtifactId=, SourceArtifactId=)` reads the
   records. `addArtifactVerification` records a check through
   `lab.fn_record_verification` (one statement): a result the file's latest
   result already is, is counted as a repeat of that result's row, whose id
@@ -473,6 +467,10 @@ Rules a change must keep:
   corrected since gets the files as files of its version in force, a
   retracted one holds the record. A send cut off half way is finished when it
   is sent again (a copy registered before still records what it overwrote).
+  An event corrected between that look and the file's insert takes no new file
+  (the database refuses it; `FakeBackend` too): the record, a files record or
+  a copy, steps aside as waiting (`Sync.addFile`, `labclient:Sync:Corrected`)
+  and its next try finds the version in force.
 - **Husbandry** events (`measure`, `weight_g`, `water_ml`, `health_status`)
   go through `Bundles.event`, `Sync`, both backends and `CarasLabDB.recordEvent`.
 - `SubjectCache` keeps `lab.subject_current` + the `baseline weight` subject
@@ -560,12 +558,12 @@ must keep:
   text with the cast it needs). Identifiers in a statement are the package's
   own; a name that comes from a caller (an override key, a `record_event`
   detail or output key, `clear=`) is checked against the row's columns or a
-  fixed list first (`_only_keys` / `only_names`, `check_identifier`), and
+  fixed list first (`_only_keys` / `only_names`, `check_identifier`; an
+  override's name by the server function it is sent to as data), and
   its value is held to the column's kind (`column_value` in both: a column
   ending in `_at` takes a date-time, never text, which the session's zone
   would read; `WHOLE_NUMBER_COLUMNS` take a whole number, which PostgreSQL
-  would otherwise round). Text carried from the database (`Text` /
-  `as_stored`) passes as it is.
+  would otherwise round).
 - **Nothing loses digits on the way in.** A cell of a DataFrame is taken from
   its column (`frame_records`, `cells`), never through `to_dict`, `tolist` or
   iteration, which make a float32 a Python float. A float is sent as the shortest
@@ -591,9 +589,18 @@ must keep:
   in a JSON value, as is a numpy `datetime64`; text
   is not a timestamp argument. JSON is encoded by the clients' own encoders
   (`json_encode`), which keep every digit; `JsonText` / `json_text` send
-  text as written. A correction carries columns as the text PostgreSQL
-  prints (`_rows_as_text` / `rows_as_text`, values wrapped as `Text` /
-  `as_stored`), exactly like `pRowsAsText`.
+  text as written. A correction carries columns inside the database
+  (`lab.fn_supersede_event` / `fn_supersede_artifact`, to which the client
+  sends the overrides as JSON, each value as `bind` / `bind_value` would send
+  it: `json_columns` in both).
+- **Corrections, moves and copies are server functions**
+  (`docs/architecture.md` §5): `supersede_event`, `supersede_artifact`,
+  `supersedes=` of an `add_*` method, `record_artifact_move` and
+  `record_artifact_copy` check their arguments and make one call (Python
+  `_supersede_event`, `_supersede_artifact`, `_record_place`; R
+  `supersede_event_row`, `supersede_artifact_row`, `record_place`).
+  What is carried, and in which order, is the function's: never add a step to
+  a client. MATLAB calls them too (above).
 - **What a read returns.** Python: `Rows` (list of dicts with `columns`),
   uuid as `str`, `numeric` as `Decimal`, jsonb parsed with fractions as
   `Decimal` (loaders registered on the client's cursors only, never on a
@@ -638,8 +645,12 @@ must keep:
   `private$run`, never straight to DBI.
 - **Errors.** What a client refuses itself carries the MATLAB identifier
   without the `CarasLabDB:` prefix (`CarasLabDBError.identifier`; an R
-  condition of class `CarasLabDB_<identifier>`). A database error is never
-  wrapped or caught and continued.
+  condition of class `CarasLabDB_<identifier>`), as do the errors the server's
+  write functions raise themselves (SQLSTATE `CLB0x`): Python `own_error`, R
+  `record_event_failure`, which without a SQLSTATE goes by how the server's
+  message begins, after each driver's own words, never by words anywhere in
+  it. Any other database error is never wrapped, and none is caught and
+  continued.
 - **The R driver.** The client is written against DBI and supports RPostgres
   (CI). Its tests can also run through a connection opened by RPostgreSQL
   (`CARASLABDB_TEST_DRIVER=RPostgreSQL`), which is how they are run on a

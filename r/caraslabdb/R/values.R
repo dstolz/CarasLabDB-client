@@ -20,7 +20,7 @@ ENTITY_PK <- c(event = "event_id", artifact = "artifact_id", subject = "subject_
                session = "session_id", project = "project_id")
 
 # The event types that have a detail table ('observation' is an entry made on
-# a form; it is here so that supersede_event and the readers can handle one).
+# a form; it is here so that the readers can handle one).
 EVENT_TYPES <- c("birth", "surgery", "recording", "behavior", "husbandry",
                  "endpoint", "histology", "analysis", "observation")
 
@@ -54,7 +54,7 @@ is_provided <- function(x) {
   if (inherits(x, "POSIXlt")) x <- as.POSIXct(x)       # a list underneath
   if (is.list(x)) return(TRUE)
   if (length(x) == 0L) return(FALSE)
-  if (inherits(x, c("caraslabdb_json", "caraslabdb_text"))) return(TRUE)
+  if (inherits(x, "caraslabdb_json")) return(TRUE)
   !(length(x) == 1L && is.na(x))
 }
 
@@ -254,21 +254,27 @@ WHOLE_NUMBER_COLUMNS <- c("n_channels", "trials_completed", "form_version", "siz
 # date-time -- text would be read in whatever zone the session has -- and a
 # whole-number column takes a whole number.
 column_value <- function(name, value, what) {
-  if (inherits(value, "caraslabdb_text") || !is_provided(value)) return(value)
+  if (!is_provided(value)) return(value)
   label <- paste0(what, "$", name)
   if (is_time_column(name)) return(as_time(value, label))
   if (name %in% WHOLE_NUMBER_COLUMNS) return(as_integer(value, label))
   value
 }
 
-# Refuse a name that is not one of ALLOWED: names become column names.
-only_names <- function(x, allowed, what) {
+# Refuse a list whose elements are not each named, once.
+each_named <- function(x, what) {
   given <- names(x)
   if (length(x) > 0L && (is.null(given) || any(is.na(given)) || any(given == ""))) {
     invalid(what, " must be a named list: its names are column names.")
   }
   if (anyDuplicated(given)) invalid(what, " names ", given[duplicated(given)][1], " twice.")
-  bad <- setdiff(given, allowed)
+  invisible(x)
+}
+
+# Refuse a name that is not one of ALLOWED: names become column names.
+only_names <- function(x, allowed, what) {
+  each_named(x, what)
+  bad <- setdiff(names(x), allowed)
   if (length(bad)) {
     invalid(what, " cannot set ", paste(bad, collapse = ", "), " (allowed: ",
             paste(allowed, collapse = ", "), ").")
@@ -627,20 +633,10 @@ json_is_object <- function(text) {
 # Binding
 # ---------------------------------------------------------------------------
 
-# A value read from the database as text, to be written back as that text.
-# Used by the corrections: a column carried forward is read as the text
-# PostgreSQL prints for it and bound as a parameter of unknown type, which
-# PostgreSQL casts into the column's type, so it never passes through an R
-# double or date-time.
-as_stored <- function(text) structure(text, class = "caraslabdb_text")
-
-stored_text <- function(x) if (is.null(x)) NULL else unclass(x)
-
 # The text of the bound parameter for one value and the cast it needs.
 # Returns NULL for a value that is not provided (written as SQL NULL).
 bind_value <- function(x, what = "value") {
   if (!is_provided(x)) return(NULL)
-  if (inherits(x, "caraslabdb_text")) return(list(text = unclass(x), cast = ""))
   if (inherits(x, "caraslabdb_json")) return(list(text = unclass(x), cast = "::jsonb"))
   if (inherits(x, "json")) return(list(text = unclass(json_text(as.character(x))),
                                        cast = "::jsonb"))
@@ -688,6 +684,28 @@ binder <- function() {
       paste0("$", length(values), cast)
     },
     values = function() values)
+}
+
+# The JSON object {column: value} a server function reads a row's columns
+# from. Each value is what bind_value would send for it, so a number keeps the
+# same digits and what bind_value refuses is refused here; one that is not
+# provided is null, and an empty list() is {}.
+json_columns <- function(values) {
+  members <- vapply(seq_along(values), function(i) {
+    name <- names(values)[i]
+    bound <- bind_value(values[[i]], name)
+    text <- if (is.null(bound)) {
+      "null"
+    } else if (bound$cast %in% c("::jsonb", "::bigint", "::numeric", "::boolean")) {
+      bound$text
+    } else if (bound$cast == "::timestamptz") {
+      json_encode(values[[i]])                     # ISO 8601, the offset as +00:00
+    } else {
+      json_string(bound$text)
+    }
+    paste0(json_string(name), ": ", text)
+  }, character(1))
+  paste0("{", paste(members, collapse = ", "), "}")
 }
 
 # A PostgreSQL array literal of text elements.

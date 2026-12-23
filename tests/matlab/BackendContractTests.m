@@ -24,7 +24,8 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
     %       event corrected since or under an id the database never has;
     %     - what a backend refuses: a Detail field that is not a column, an
     %       id sent again with another digest, a disposition the policy does
-    %       not allow, two outputs that are one file;
+    %       not allow, two outputs that are one file, a new file of an
+    %       event that was corrected;
     %     - what the reads give: the columns the client reads, converted the
     %       way the client converts them, and an empty answer that still has
     %       its columns.
@@ -597,6 +598,30 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
             tc.verifyEqual(labclient.Outbox.stateOf(fb2.bundle_id), "held", tc.said(fb2.bundle_id));
             tc.verifySubstring(labclient.Outbox.note(fb2.bundle_id, "held").reason, "which was retracted");
             tc.verifyEqual(height(tc.Be.artifacts(struct("ArtifactId", id2))), 0);
+        end
+
+        function aNewFileOfACorrectedEventIsRefused(tc, Kind)
+            % a file belongs to the version of its event in force: one registered as the replaced version's is refused
+            tc.start(Kind);
+            ev = tc.behavior("newfile/s.mat", 1);
+            tc.send(ev);
+            tc.assertEqual(labclient.Outbox.stateOf(ev.bundle_id), "done", tc.said(ev.bundle_id));
+            cur = tc.supersede(ev.bundle_id);
+            a = struct("ArtifactId", "", "ProducedByEventId", ev.bundle_id, "StorageRootId", tc.RootId, ...
+                "RelativePath", tc.rel("newfile/late.csv"), ...
+                "Checksum", labclient.fileSha256(tc.file("newfile/late.csv", 2)), "SizeBytes", NaN, ...
+                "Role", "derived", "Format", "csv", "AttributesJson", "{}");
+            err = [];
+            try
+                tc.Be.addArtifact(a);
+            catch err
+            end
+            tc.assertNotEmpty(err, "a new file of the version replaced");
+            tc.verifySubstring(string(err.message), "event " + ev.bundle_id + " was corrected by " + cur + ": ");
+            tc.verifyEmpty(tc.presentAt("newfile/late.csv"), "nothing was registered");
+            a.ProducedByEventId = cur;
+            id = tc.Be.addArtifact(a);
+            tc.verifyEqual(tc.presentAt("newfile/late.csv"), string(id), "the version in force takes it");
         end
 
         function aSaveAfterTheEventWasCorrectedReplacesItsFileInForce(tc, Kind)

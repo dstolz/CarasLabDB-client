@@ -491,7 +491,7 @@ classdef Sync
                     [state, reason, flags] = labclient.Sync.sendEvent(be, b, note);
                 end
             catch ME
-                if string(ME.identifier) == "labclient:Sync:NoTool"
+                if any(string(ME.identifier) == ["labclient:Sync:NoTool" "labclient:Sync:Corrected"])
                     state = "pending";
                     reason = "waiting: " + string(ME.message);
                 else
@@ -631,7 +631,8 @@ classdef Sync
                 if isAgain
                     % its files were not there (edges, files), a folder's
                     % raw files are still being hashed (an event), or its
-                    % transaction failed for now (a deadlock, stepsAside): tried
+                    % transaction failed for now (a deadlock, stepsAside), or its
+                    % event was corrected as it was sent (addFile): tried
                     % again once something was sent since, or after EdgesRetry
                     n = labclient.Outbox.note(T.id(k), "pending", Tool=T.tool(k));
                     try
@@ -1059,7 +1060,7 @@ classdef Sync
                 attr = labclient.Sync.addMember(attr, "copy_recorded_as", string(jsonencode(ev.event_id)));
                 % (an output with no id of its own gets the database's; sent again it is found
                 % above, by its place and bytes)
-                be.addArtifact(struct("ArtifactId", o.artifact_id, "ProducedByEventId", E, ...
+                labclient.Sync.addFile(be, struct("ArtifactId", o.artifact_id, "ProducedByEventId", E, ...
                     "StorageRootId", o.storage_root_id, "RelativePath", o.relative_path, "Checksum", o.checksum, ...
                     "SizeBytes", o.size_bytes, "Role", o.role, "Format", o.format, "AttributesJson", attr));
                 n = n + 1;
@@ -1121,7 +1122,9 @@ classdef Sync
             %   The event is looked for in every version: one corrected since
             %   gets the files as files of its version in force (the
             %   correction moved its files there too); one retracted (or
-            %   whose last correction was) holds the record.
+            %   whose last correction was) holds the record. One corrected
+            %   while its files are being sent is looked for again at the
+            %   record's next try (addFile).
             s = labclient.Settings.load();
             ev = b.record.event_id;
             [target, st, how] = labclient.Sync.currentEvent(be, ev);
@@ -1209,10 +1212,10 @@ classdef Sync
                     notes(end + 1) = rel + " was registered already"; %#ok<AGROW>
                     continue
                 end
-                newId = string(be.addArtifact(struct("ArtifactId", it.artifact_id, "ProducedByEventId", target, ...
+                newId = labclient.Sync.addFile(be, struct("ArtifactId", it.artifact_id, "ProducedByEventId", target, ...
                     "StorageRootId", double(rid(1)), "RelativePath", rel, "Checksum", it.sha256, ...
                     "SizeBytes", it.bytes, "Role", it.role, "Format", it.format, ...
-                    "AttributesJson", it.attributes_json)));   % the item's own id, or the one the database gave
+                    "AttributesJson", it.attributes_json));   % the item's own id, or the one the database gave
                 if minted; idOf(char(it.artifact_id)) = char(newId); end
                 notes = [notes, labclient.Sync.replaceFile(be, it, newId, b.captured_at)]; %#ok<AGROW>
                 if overwrote
@@ -1244,6 +1247,25 @@ classdef Sync
             state = "done";
             reason = sprintf("sent: %d file(s), %d disposition(s)", numel(b.record.outputs), numel(b.record.dispositions));
             if ~isempty(notes); reason = reason + "; " + strjoin(notes, "; "); end
+        end
+
+        function id = addFile(be, a)
+            %addFile  Register file A (Backend.addArtifact) as its event's; the file's id.
+            %   The database takes no new file of an event a correction has
+            %   replaced. When the event was corrected after the record's
+            %   sender looked it up, the refusal is labclient:Sync:Corrected:
+            %   the record steps aside (sendClaimed) and its next try finds
+            %   the version in force. A refusal with the event still in force
+            %   is passed on as it is.
+            try
+                id = string(be.addArtifact(a));
+            catch ME
+                if any(labclient.Sync.kindOf(ME) == ["outage" "aside"]); rethrow(ME); end
+                [cur, st] = labclient.Sync.currentEvent(be, a.ProducedByEventId);
+                if st == "current" && cur == string(a.ProducedByEventId); rethrow(ME); end
+                error("labclient:Sync:Corrected", ...
+                    "the event %s was corrected while its files were being sent: will try again", a.ProducedByEventId);
+            end
         end
 
         function notes = replaceFile(be, it, newId, capturedAt)

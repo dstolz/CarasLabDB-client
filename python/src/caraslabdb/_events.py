@@ -10,8 +10,6 @@ import numbers
 import uuid
 from typing import Any, Mapping, Sequence
 
-import psycopg
-
 from . import _values as V
 from ._errors import CarasLabDBError, warn
 from ._reference import _set
@@ -29,20 +27,20 @@ def _only_keys(mapping: Mapping, allowed: Sequence[str], what: str) -> None:
         raise V.invalid(f"{what} cannot set {', '.join(bad)} (allowed: {', '.join(allowed)}).")
 
 
-_RECORD_EVENT_ERRORS = {"CLB01": "idConflict", "CLB02": "invalidValue",
-                        "CLB04": "fileWithdrawn"}
+def _overrides(values: Mapping | None, what: str) -> dict:
+    """The overrides of a correction: column names with values held to the column's kind.
 
-
-def _record_event_error(exc: Exception) -> Exception:
-    """lab.fn_record_event's own errors as this client's; any other error as it is."""
-    identifier = _RECORD_EVENT_ERRORS.get(getattr(exc, "sqlstate", None))
-    if identifier is None:
-        return exc
-    diag = exc.diag
-    message = diag.message_primary or str(exc)
-    if diag.message_detail:
-        message += " " + diag.message_detail
-    return CarasLabDBError(identifier, message)
+    Whether a name is a column of the table is the database's to say. None
+    (NaN, NA) stays: it sets the column to NULL.
+    """
+    values = dict(values or {})
+    if "supersedes" in values and what != "detail_overrides":     # there it is no column
+        raise CarasLabDBError(
+            "supersedesNotOverridable",
+            "supersedes is set by this method and cannot be overridden.")
+    for name in values:
+        V.check_identifier(name, f"A name in {what}")
+    return {k: V.column_value(k, v, what) for k, v in values.items()}
 
 
 class Events:
@@ -73,106 +71,51 @@ class Events:
         """Insert the base event and its detail row in one transaction.
 
         When BASE sets supersedes the new event is a correction, and it
-        takes over the superseded event's provenance in the same
-        transaction: its event_input edges are copied (unless carry_inputs
-        is False), every active artifact it produced is superseded by a row
-        produced by the new event and filed under the new event's subject
-        and session, and its current tags, and each re-pointed artifact's,
-        are copied onto the new rows. A correction can therefore never
-        commit an event whose edges, files or tags are only half carried.
+        takes over the superseded event's input edges (unless carry_inputs
+        is False), files and tags in the same transaction (_supersede_event).
         """
-        if V.is_provided(base.get("supersedes")):
-            carry_inputs = V.flag_or(carry_inputs, True)
+        base = dict(base)
+        old = base.pop("supersedes", None)
+        if old is not None:
+            return self._supersede_event(old, base, detail, carry_columns=False,
+                                         carry_inputs=carry_inputs)
         with self._transaction():
-            return self._insert_event_rows(base, table, detail, carry_inputs=carry_inputs)
+            return self._insert_event_rows(base, table, detail)
 
-    def _carried_provenance(self, old: Any, carry_inputs: bool) -> tuple[list[dict], list[dict]]:
-        """What a correction of event OLD takes over: (edges, artifact successors).
-
-        Insert mappings read as exact text, whose event_id /
-        produced_by_event_id the caller sets. recorded_at and recorded_login
-        of an edge are the database's, and not carried. Run only after the
-        successor is inserted, in the same transaction: from that insert on
-        the database accepts no further edge on OLD, so an edge committed by
-        another computer up to then is in this read. (A file registered as
-        OLD's is not refused: one committed after this read stays with OLD,
-        and lab.fn_check_integrity() reports artifact_producer_superseded.)
-        """
-        inputs: list[dict] = []
-        if carry_inputs:
-            inputs = [{k: v for k, v in row.items()
-                       if k not in ("event_id", "recorded_at", "recorded_login")}
-                      for row in self._rows_as_text(
-                          "event_input", "r.event_id = %s::uuid", [old], "artifact_id")]
-        artifacts = [self._artifact_successor(row) for row in self._rows_as_text(
-            "artifact_active", "r.produced_by_event_id = %s::uuid", [old], "artifact_id")]
-        return inputs, artifacts
-
-    def _insert_event_rows(self, base: dict, table: str, detail: dict, *,
-                           carry_inputs: bool = True) -> str:
-        """The statements of _insert_event. Run only inside a transaction."""
+    def _insert_event_rows(self, base: dict, table: str, detail: dict) -> str:
+        """A new event and its detail row. Run only inside a transaction."""
         event_id = self._insert_returning("event", base, "event_id")
-        detail = dict(detail)
-        detail["event_id"] = event_id
-        detail.setdefault("event_type", base["event_type"])
-        self._insert(table, detail)
-        old = base.get("supersedes")
-        if not V.is_provided(old):
-            return event_id
-        inputs, artifacts = self._carried_provenance(old, carry_inputs)
-        for edge in inputs:
-            edge["event_id"] = event_id
-            self._insert("event_input", edge)
-        self._carry_tags("event", old, event_id)
-        if not artifacts:
-            return event_id
-        # The files follow the corrected event. The new event's subject and
-        # session are read back as stored, i.e. after the database has
-        # derived the subject from the session, and each re-pointed file is
-        # filed under them; where the event names none the file keeps its
-        # own. A correction that moves an event to another animal or session
-        # thus moves its files too.
-        stored = self._rows_as_text("event", "r.event_id = %s::uuid", [event_id], "event_id")
-        for artifact in artifacts:
-            artifact["produced_by_event_id"] = event_id
-            if stored:
-                for column in ("subject_id", "session_id"):
-                    if stored[0].get(column) is not None:
-                        artifact[column] = stored[0][column]
-            self._insert_artifact(artifact)
+        self._insert(table, {**detail, "event_id": event_id, "event_type": base["event_type"]})
         return event_id
 
-    def _carry_tags(self, kind: str, old_id: str, new_id: str) -> None:
-        """Copy the current tags of a superseded event / artifact to its successor.
+    def _supersede_event(self, old_id: str, event: Mapping, detail: Mapping, *,
+                         carry_columns: bool, carry_inputs: Any) -> str:
+        """lab.fn_supersede_event: the one write path of an event's correction.
 
-        A correction is a new row, so without this it would start with no
-        tags and drop out of every tag filter the original matched. One
-        INSERT ... SELECT writes an 'add' row per current tag of OLD_ID,
-        noted "carried forward from <OLD_ID>". Retired tags cannot be
-        assigned and are skipped with a "retiredTagsNotCarried" warning;
-        lab.fn_check_integrity() keeps reporting tag_not_carried_forward
-        until someone re-tags the successor. Runs inside the transaction of
-        the successor's insert.
+        With carry_columns EVENT and DETAIL are changes to the old event's
+        columns, else the whole new record. What the correction takes over
+        is the function's to know. Returns the new event_id.
         """
-        pk = V.ENTITY_PK[kind]
-        source = (f" FROM {self._t('tag_current')} c JOIN {self._t('tag')} t ON t.tag = c.tag "
-                  f"WHERE c.entity_kind = %s AND c.{pk} = %s::uuid")
-        retired = self._fetch(
-            "SELECT c.tag" + source + " AND t.retired_at IS NOT NULL ORDER BY c.tag",
-            [kind, old_id])
+        with self._transaction():
+            answer = self._answer(
+                "fn_supersede_event", "%s::uuid, %s::jsonb, %s::jsonb, %s, %s, %s::uuid",
+                [old_id, V.json_columns(event), V.json_columns(detail), carry_columns,
+                 V.flag_or(carry_inputs, True), self.current_person_id])
+            self._warn_retired("event", old_id, answer["event_id"], answer["retired_tags"])
+            for file in answer["artifacts"]:
+                self._warn_retired("artifact", file["old_artifact_id"], file["artifact_id"],
+                                   file["retired_tags"])
+        return answer["event_id"]
+
+    @staticmethod
+    def _warn_retired(kind: str, old_id: str, new_id: str, retired: Sequence[str]) -> None:
+        """Say which current tags of a corrected row are not on its successor: retired ones."""
         if retired:
             warn("retiredTagsNotCarried",
                  f"{kind} {new_id} supersedes {old_id}, whose retired tag(s) "
-                 f"{', '.join(retired.column('tag'))} were not carried forward (a retired tag "
+                 f"{', '.join(retired)} were not carried forward (a retired tag "
                  "cannot be assigned); lab.fn_check_integrity() reports this as "
                  "tag_not_carried_forward.")
-        self._exec(
-            f"INSERT INTO {self._t('tag_assignment')} "
-            f"(entity_kind, {pk}, tag, op, note, applied_by) "
-            "SELECT %s::text, %s::uuid, c.tag, 'add', %s::text, %s::uuid"
-            + source + " AND t.retired_at IS NULL ORDER BY c.tag",
-            [kind, new_id, f"carried forward from {old_id}", self.current_person_id,
-             kind, old_id])
 
     # ------------------------------------------------------------------
     # Event inserts, one per event type
@@ -620,11 +563,12 @@ class Events:
         replaces, and the event_active view then hides the old row. The keys
         of event_overrides / detail_overrides are column names of lab.event
         / the detail table; a value of None sets the column to NULL. Every
-        column not overridden is carried forward exactly as stored -- read
-        as the text PostgreSQL prints for it and written back as that text,
-        so numbers keep their digits and timestamps their instant and
-        microseconds. recorded_by is the current person; recorded_at is
-        regenerated and recorded_login is stamped by the database.
+        column not overridden is carried forward exactly as stored: the
+        database copies it (lab.fn_supersede_event), so numbers keep their
+        digits and timestamps their instant and microseconds. recorded_by is
+        the current person; recorded_at is regenerated and recorded_login is
+        stamped by the database. A name that is not a column of the table is
+        "invalidValue".
 
         In the same transaction the correction takes over the event's
         provenance: its event_input edges are copied (carry_inputs=False
@@ -635,51 +579,17 @@ class Events:
         (retired tags are skipped with a "retiredTagsNotCarried" warning).
         The current variables are copied by the database itself.
         """
-        event_overrides = dict(event_overrides or {})
-        detail_overrides = dict(detail_overrides or {})
-        if "supersedes" in event_overrides:
-            raise CarasLabDBError(
-                "supersedesNotOverridable",
-                "supersedes is set by this method and cannot be overridden.")
+        event_overrides = _overrides(event_overrides, "event_overrides")
+        detail_overrides = _overrides(detail_overrides, "detail_overrides")
         old_id = V.check_uuid(old_event_id, "old_event_id")
         if old_id is None:
             raise V.invalid("old_event_id is required.")
-
-        found = self._rows_as_text("event", "r.event_id = %s::uuid", [old_id], "event_id")
-        if not found:
-            raise CarasLabDBError("eventNotFound", f"No event with id {old_event_id}.")
-        old_event = found[0]
-        event_type = old_event["event_type"].text
-        table = V.detail_table(event_type)
-        found = self._rows_as_text(table, "r.event_id = %s::uuid", [old_id], "event_id")
-        if not found:
-            raise CarasLabDBError(
-                "detailNotFound", f"No {event_type} detail row for event {old_event_id}.")
-        old_detail = found[0]
-        # Override keys become column names, so they must be columns the row has.
-        _only_keys(event_overrides, tuple(old_event), "event_overrides")
-        _only_keys(detail_overrides, tuple(old_detail), "detail_overrides")
-        event_overrides = {k: V.column_value(k, v, "event_overrides")
-                           for k, v in event_overrides.items()}
-        detail_overrides = {k: V.column_value(k, v, "detail_overrides")
-                            for k, v in detail_overrides.items()}
-
-        # The new base event: every column carried forward except the ones
-        # regenerated for the new row, then the overrides.
-        base = {k: v for k, v in old_event.items()
-                if k not in ("event_id", "recorded_at", "recorded_by", "recorded_login",
-                             "supersedes")}
-        if V.is_provided(occurred_at):
-            base["occurred_at"] = V.zoned(occurred_at, "occurred_at")
-        if V.is_provided(notes):
-            base["notes"] = V.as_text(notes, "notes")
-        _set(base, "recorded_by", self.current_person_id)
-        base.update(event_overrides)
-        base["supersedes"] = old_id           # always the row being replaced
-
-        detail = {k: v for k, v in old_detail.items() if k not in ("event_id", "event_type")}
-        detail.update(detail_overrides)
-        return self._insert_event(base, table, detail, carry_inputs=carry_inputs)
+        event: dict = {}
+        _set(event, "occurred_at", V.as_time(occurred_at, "occurred_at"))
+        _set(event, "notes", V.as_text(notes, "notes"))
+        event.update(event_overrides)
+        return self._supersede_event(old_id, event, detail_overrides, carry_columns=True,
+                                     carry_inputs=carry_inputs)
 
     # ------------------------------------------------------------------
     # A record that is safe to send twice
@@ -800,15 +710,8 @@ class Events:
         # time carries its offset: json_encode is this package's encoder.
         text = V.json_encode(record)
 
-        try:
-            answer = self._fetch(
-                f"SELECT {self._t('fn_record_event')}(%s::jsonb, %s, %s) AS answer",
-                [text, cleaned, missing_inputs == "skip"])[0]["answer"]
-        except psycopg.Error as exc:
-            own = _record_event_error(exc)
-            if own is exc:
-                raise
-            raise own from None
+        answer = self._answer("fn_record_event", "%s::jsonb, %s, %s",
+                              [text, cleaned, missing_inputs == "skip"])
         return {"event_id": answer["event_id"], "outcome": answer["outcome"],
                 "output_ids": [o["artifact_id"] for o in answer["outputs"]],
                 "unchanged": [bool(o["unchanged"]) for o in answer["outputs"]],

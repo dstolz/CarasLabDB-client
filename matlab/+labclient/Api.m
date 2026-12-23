@@ -124,6 +124,21 @@ classdef Api
     %          - a correction (supersedeEvent, Supersedes= on an add*Event)
     %            also takes over an input edge or a file that another
     %            computer added to the old event while it began.
+    %     21   A correction, a move and a copy are written by the server's
+    %          functions (lab.fn_supersede_event, fn_supersede_artifact,
+    %          fn_record_artifact_move, fn_record_artifact_copy), in all
+    %          three clients:
+    %          - a wrong override name is CarasLabDB:invalidValue, with
+    %            every one named, and an override of a column the database
+    %            stamps is refused (it was ignored);
+    %          - Supersedes= of an id that is not there is
+    %            CarasLabDB:eventNotFound / artifactNotFound;
+    %          - recordArtifactMove / recordArtifactCopy refuse a time
+    %            without its zone (CarasLabDB:unzonedTime);
+    %          - a new file of an event that was corrected is refused by
+    %            the database, and a files record that meets this is sent
+    %            to the version in force; FakeBackend refuses the same and
+    %            has Meanwhile, for a test of such a race.
     %
     %   The version is about what programs call. The format of a record
     %   (labclient.Bundles.Format) and the schema of the database
@@ -134,7 +149,7 @@ classdef Api
     %   See also labclient.Bundles, labclient.Sync, labclient.CarasBackend.
 
     properties (Constant)
-        Version = 20   % see the list above when this changes, and add to it
+        Version = 21   % see the list above when this changes, and add to it
     end
 
     methods (Static)

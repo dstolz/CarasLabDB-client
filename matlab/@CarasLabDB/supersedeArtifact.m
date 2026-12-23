@@ -1,9 +1,10 @@
 function newArtifactId = supersedeArtifact(obj, oldArtifactId, opts)
 %SUPERSEDEARTIFACT Correct an artifact by inserting a superseding copy.
 %
-%   Like SUPERSEDEEVENT, but for lab.artifact. Reads the old row, carries
-%   every column forward exactly as stored except artifact_id and created_at
-%   (regenerated) and created_login (stamped by the database), applies your
+%   Like SUPERSEDEEVENT, but for lab.artifact: checks your overrides and
+%   calls the server's lab.fn_supersede_artifact, which carries every column
+%   forward exactly as stored except artifact_id and created_at
+%   (regenerated) and created_login (stamped by the database), applies the
 %   overrides, sets supersedes to the old id and created_by to the current
 %   person, and inserts the new row.
 %
@@ -36,6 +37,12 @@ function newArtifactId = supersedeArtifact(obj, oldArtifactId, opts)
 %
 %   Returns the new artifact_id (uuid string).
 %
+%   Errors (nothing is written): CarasLabDB:artifactNotFound,
+%   CarasLabDB:invalidValue (a field that is not a column or that the
+%   database sets itself, a value its column does not take),
+%   CarasLabDB:unzonedTime, CarasLabDB:supersedesNotOverridable; a row that
+%   is corrected already is refused by the database, with its reason.
+%
 %   See also CARASLABDB, ADDARTIFACT, SUPERSEDEEVENT, GETENTITYTAGS.
 
     arguments
@@ -49,15 +56,10 @@ function newArtifactId = supersedeArtifact(obj, oldArtifactId, opts)
             "supersedes is set by this method and cannot be overridden.");
     end
 
-    A = obj.pRowsAsText(obj.pT("artifact"), ...
-        "r.artifact_id = " + obj.sqlLiteral(oldArtifactId), "artifact_id");
-    if isempty(A)
-        error("CarasLabDB:artifactNotFound", "No artifact with id %s.", oldArtifactId);
+    oldArtifactId = CarasLabDB.pCheckUuid(oldArtifactId, "oldArtifactId");
+    if ismissing(oldArtifactId)
+        error("CarasLabDB:invalidValue", "oldArtifactId is required.");
     end
-
-    s = obj.pArtifactSuccessor(A{1});
-    s = obj.pMergeOverrides(s, opts.Overrides, "Overrides");
-
-    % The new row and its carried-forward tags commit together or not at all.
-    newArtifactId = obj.pTransact(@() obj.pInsertArtifact(s));
+    columns = obj.pMergeOverrides(struct(), opts.Overrides, "Overrides");
+    newArtifactId = obj.pSupersedeArtifact(oldArtifactId, columns, true);
 end

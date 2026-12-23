@@ -7,7 +7,7 @@ from typing import Any, Callable, Mapping
 
 from . import _values as V
 from ._errors import CarasLabDBError, warn
-from ._events import _only_keys
+from ._events import _overrides
 from ._reference import _set
 from ._rows import Rows
 
@@ -20,33 +20,54 @@ class Artifacts:
     # ------------------------------------------------------------------
     # Private
     # ------------------------------------------------------------------
-    def _insert_artifact(self, values: Mapping) -> str:
-        """Insert one lab.artifact row; carry tags if it supersedes.
+    def _supersede_artifact(self, old_id: str, columns: Mapping, *, carry_columns: bool) -> str:
+        """lab.fn_supersede_artifact: the one write path of an artifact's correction.
 
-        When VALUES sets supersedes, the predecessor's current tags are
-        copied onto the new row, so the caller runs this inside a
-        transaction: the artifact and its carried tags commit together.
+        With carry_columns COLUMNS are changes to the old row, else the
+        whole new one. Returns the new artifact_id.
         """
-        artifact_id = self._insert_returning("artifact", values, "artifact_id")
-        old = values.get("supersedes")
-        if V.is_provided(old):
-            self._carry_tags("artifact", old.text if isinstance(old, V.Text) else old,
-                             artifact_id)
-        return artifact_id
+        with self._transaction():
+            answer = self._answer(
+                "fn_supersede_artifact", "%s::uuid, %s::jsonb, %s, %s::uuid",
+                [old_id, V.json_columns(columns), carry_columns, self.current_person_id])
+            self._warn_retired("artifact", old_id, answer["artifact_id"], answer["retired_tags"])
+        return answer["artifact_id"]
 
-    def _artifact_successor(self, row: Mapping) -> dict:
-        """The insert mapping of the row that supersedes artifact ROW (read as text).
-
-        Every column is carried forward except the regenerated ones
-        (created_login is stamped by the database); supersedes points at ROW
-        and created_by is the current person.
-        """
-        successor = {k: v for k, v in row.items()
-                     if k not in ("artifact_id", "created_at", "created_by", "created_login",
-                                  "supersedes")}
-        successor["supersedes"] = row["artifact_id"].text
-        _set(successor, "created_by", self.current_person_id)
-        return successor
+    def _record_place(self, function: str, id_name: str, artifact_id: Any, storage_root_id: Any,
+                      relative_path: Any, observed_checksum: Any, verified_at: Any, note: Any,
+                      more: Mapping) -> dict:
+        """lab.fn_record_artifact_move / _copy: a file of the same bytes at another place."""
+        record = {id_name: V.check_uuid(artifact_id, id_name),
+                  "storage_root_id": V.as_integer(storage_root_id, "storage_root_id"),
+                  "relative_path": V.as_text(relative_path, "relative_path")}
+        if record[id_name] is None:
+            raise V.invalid(f"{id_name} is required.")
+        if (record["storage_root_id"] is None or record["relative_path"] is None
+                or not record["relative_path"].strip()):
+            raise V.invalid("storage_root_id and relative_path are required.")
+        checked = V.is_provided(observed_checksum)
+        if checked and not V.is_provided(verified_at):
+            raise V.invalid(
+                "verified_at is required with observed_checksum: when the checksum was computed.")
+        if not checked and V.is_provided(verified_at):
+            raise V.invalid(
+                "verified_at is only recorded with observed_checksum: give the checksum computed.")
+        record.update(more)
+        if checked:
+            record["observed_checksum"] = V.as_text(observed_checksum, "observed_checksum")
+            record["verified_at"] = V.zoned(verified_at, "verified_at")
+        _set(record, "note", V.as_text(note, "note"))
+        _set(record, "recorded_by", self.current_person_id)
+        with self._transaction():
+            answer = self._answer(function, "%s::jsonb", [V.json_columns(record)])
+            if answer["not_carried"]:
+                there = answer.get("successor_artifact_id") or answer.get("copy_artifact_id")
+                warn("notCarried", f"Artifact {record[id_name]}: not carried onto artifact "
+                     f"{there}: " + "; ".join(answer["not_carried"]))
+        ids = (("successor_artifact_id", "disposition_id") if "disposition_id" in answer
+               else ("copy_artifact_id", "copy_id"))
+        return {k: answer[k] for k in (ids[0], "registered", "verification_id", ids[1],
+                                       "tags_carried", "variables_carried", "not_carried")}
 
     # ------------------------------------------------------------------
     # Registration
@@ -93,11 +114,10 @@ class Artifacts:
         _set(values, "supersedes", V.check_uuid(supersedes, "supersedes"))
         _set(values, "attributes", attributes)
         _set(values, "created_by", self._by(created_by, "created_by"))
-        if "supersedes" in values:
-            # A correction: the row and its carried-forward tags in one transaction.
-            with self._transaction():
-                return self._insert_artifact(values)
-        return self._insert_artifact(values)
+        old = values.pop("supersedes", None)
+        if old is not None:
+            return self._supersede_artifact(old, values, carry_columns=False)
+        return self._insert_returning("artifact", values, "artifact_id")
 
     def add_artifact_from_file(self, file_path: str | os.PathLike, *,
                                produced_by_event_id: str, storage_root_id: int,
@@ -174,11 +194,11 @@ class Artifacts:
             new = db.supersede_artifact(old, overrides={"role": "derived"})
             new = db.supersede_artifact(old, overrides={"checksum": "ff00...", "size_bytes": 123})
 
-        Reads the old row, carries every column forward exactly as stored
-        except artifact_id and created_at (regenerated) and created_login
-        (stamped by the database), applies the overrides (keys are column
-        names of lab.artifact; None sets NULL), sets supersedes to the old
-        id and created_by to the current person, and inserts the new row.
+        Every column is carried forward exactly as stored
+        (lab.fn_supersede_artifact) except artifact_id and created_at
+        (regenerated), created_login (stamped by the database), created_by
+        (the current person) and the overrides: keys are column names of
+        lab.artifact, None sets NULL. supersedes is the old id.
         A correction may keep the same file -- to fix role, format or
         session -- but the database still rejects a second active row for
         one file. The artifact's current tags are copied onto the new row in
@@ -186,25 +206,11 @@ class Artifacts:
         "retiredTagsNotCarried" warning); its current variables are copied
         by the database.
         """
-        overrides = dict(overrides or {})
-        if "supersedes" in overrides:
-            raise CarasLabDBError(
-                "supersedesNotOverridable",
-                "supersedes is set by this method and cannot be overridden.")
+        overrides = _overrides(overrides, "overrides")
         old_id = V.check_uuid(old_artifact_id, "old_artifact_id")
         if old_id is None:
             raise V.invalid("old_artifact_id is required.")
-        found = self._rows_as_text("artifact", "r.artifact_id = %s::uuid", [old_id],
-                                   "artifact_id")
-        if not found:
-            raise CarasLabDBError("artifactNotFound", f"No artifact with id {old_artifact_id}.")
-        _only_keys(overrides, tuple(found[0]), "overrides")
-        overrides = {k: V.column_value(k, v, "overrides") for k, v in overrides.items()}
-        values = self._artifact_successor(found[0])
-        values.update(overrides)
-        # The new row and its carried-forward tags commit together or not at all.
-        with self._transaction():
-            return self._insert_artifact(values)
+        return self._supersede_artifact(old_id, overrides, carry_columns=True)
 
     # ------------------------------------------------------------------
     # Retrieval
@@ -447,106 +453,11 @@ class Artifacts:
         active row describes these bytes at the new path, but its file is
         recorded as gone: record it 'restored' first).
         """
-        artifact_id = V.check_uuid(artifact_id, "artifact_id")
-        if artifact_id is None:
-            raise V.invalid("artifact_id is required.")
-        storage_root_id = V.as_integer(storage_root_id, "storage_root_id")
-        relative_path = V.as_text(relative_path, "relative_path")
-        if storage_root_id is None or relative_path is None or not relative_path.strip():
-            raise V.invalid("storage_root_id and relative_path are required.")
         if not V.is_provided(occurred_at):
             raise V.invalid("occurred_at is required: when the file moved.")
-        occurred_at = V.zoned(occurred_at, "occurred_at")
-        checked = V.is_provided(observed_checksum)
-        if checked and not V.is_provided(verified_at):
-            raise V.invalid(
-                "verified_at is required with observed_checksum: when the checksum was computed.")
-        if not checked and V.is_provided(verified_at):
-            raise V.invalid(
-                "verified_at is only recorded with observed_checksum: give the checksum computed.")
-        if checked:
-            verified_at = V.zoned(verified_at, "verified_at")
-
-        with self._transaction():
-            found = self._rows_as_text("artifact_active", "r.artifact_id = %s::uuid",
-                                       [artifact_id], "artifact_id")
-            if not found:
-                raise CarasLabDBError(
-                    "artifactNotFound",
-                    f"No active artifact with id {artifact_id}: a move is recorded against "
-                    "the current row.")
-            old = found[0]
-            old_checksum = old["checksum"].text
-            # The new path as the database writes it (lab.fn_normalized_path,
-            # the one definition): 'SUBJ-ID-0421\archive\raw.dat' is
-            # 'SUBJ-ID-0421/archive/raw.dat', and 'SUBJ-ID-0421/s1/./raw.dat' is the path
-            # the file already has.
-            given = relative_path
-            relative_path = self._fetch(
-                f"SELECT {self._t('fn_normalized_path')}(%s) AS relative_path",
-                [given])[0]["relative_path"]
-            if (int(old["storage_root_id"].text) == storage_root_id
-                    and old["relative_path"].text == relative_path):
-                raise V.invalid(
-                    f"{given} is the path artifact {artifact_id} already has: "
-                    "a move is to another path.")
-            observed = None
-            if checked:
-                observed = V.as_text(observed_checksum, "observed_checksum").strip().lower()
-                if observed != old_checksum:
-                    raise CarasLabDBError(
-                        "checksumMismatch",
-                        f"The file at {given} has checksum {observed}, not the "
-                        f"{old_checksum} of artifact {artifact_id}: it is not the same bytes, "
-                        "so it is not where that file moved.")
-
-            # 1. The row of the bytes at the new path: an active one, or a new one.
-            out = {"successor_artifact_id": None, "registered": False,
-                   "verification_id": None, "disposition_id": None,
-                   "tags_carried": [], "variables_carried": 0, "not_carried": []}
-            there = self.get_artifacts(storage_root_id=storage_root_id,
-                                       relative_path=relative_path, checksum=old_checksum,
-                                       active_only=True)
-            if there:
-                present = self.get_artifacts(
-                    storage_root_id=storage_root_id, relative_path=relative_path,
-                    checksum=old_checksum, present_only=True, active_only=True)
-                if not present:
-                    raise CarasLabDBError(
-                        "fileRecordedGone",
-                        f"Artifact {there[0]['artifact_id']} describes these bytes at "
-                        f"{relative_path}, but its file is recorded as replaced, moved or "
-                        "deleted. Record it 'restored' first, then the move.")
-                out["successor_artifact_id"] = present[0]["artifact_id"]
-            else:
-                values = {"produced_by_event_id": old["produced_by_event_id"],
-                          "storage_root_id": storage_root_id,
-                          "relative_path": relative_path,
-                          "checksum": old["checksum"],
-                          "checksum_algo": old["checksum_algo"]}
-                for column in ("size_bytes", "role", "format", "subject_id", "session_id",
-                               "attributes"):
-                    _set(values, column, old.get(column))    # exact text; NULL left out
-                _set(values, "created_by", self.current_person_id)
-                out["successor_artifact_id"] = self._insert_returning(
-                    "artifact", values, "artifact_id")
-                out["registered"] = True
-
-            # 2. The check of the bytes at the new path, as the caller made it.
-            if checked:
-                out["verification_id"] = self.add_artifact_verification(
-                    artifact_id=out["successor_artifact_id"], status="ok",
-                    observed_checksum=observed, verified_at=verified_at)
-
-            # 3. The old file: moved, to that row.
-            out["disposition_id"] = self.add_artifact_disposition(
-                artifact_id=artifact_id, disposition="moved", occurred_at=occurred_at,
-                successor_artifact_id=out["successor_artifact_id"], note=note)
-
-            # 4. The old row's tags and variables, onto that row (last, so that
-            #    a move the database refuses warns about nothing).
-            out.update(self._carry_to_file(artifact_id, out["successor_artifact_id"]))
-            return out
+        return self._record_place("fn_record_artifact_move", "artifact_id", artifact_id,
+                                  storage_root_id, relative_path, observed_checksum, verified_at,
+                                  note, {"occurred_at": V.zoned(occurred_at, "occurred_at")})
 
     def record_artifact_copy(self, source_artifact_id: str, *, storage_root_id: int,
                              relative_path: str, observed_checksum: str | None = None,
@@ -588,157 +499,9 @@ class Artifacts:
         "fileRecordedGone" (an active row describes these bytes at the new
         path, but its file is recorded as gone: record it 'restored' first).
         """
-        source_artifact_id = V.check_uuid(source_artifact_id, "source_artifact_id")
-        if source_artifact_id is None:
-            raise V.invalid("source_artifact_id is required.")
-        storage_root_id = V.as_integer(storage_root_id, "storage_root_id")
-        relative_path = V.as_text(relative_path, "relative_path")
-        if storage_root_id is None or relative_path is None or not relative_path.strip():
-            raise V.invalid("storage_root_id and relative_path are required.")
-        checked = V.is_provided(observed_checksum)
-        if checked and not V.is_provided(verified_at):
-            raise V.invalid(
-                "verified_at is required with observed_checksum: when the checksum was computed.")
-        if not checked and V.is_provided(verified_at):
-            raise V.invalid(
-                "verified_at is only recorded with observed_checksum: give the checksum computed.")
-        if checked:
-            verified_at = V.zoned(verified_at, "verified_at")
-
-        with self._transaction():
-            found = self._rows_as_text("artifact_active", "r.artifact_id = %s::uuid",
-                                       [source_artifact_id], "artifact_id")
-            if not found:
-                raise CarasLabDBError(
-                    "artifactNotFound",
-                    f"No active artifact with id {source_artifact_id}: a copy is recorded "
-                    "against the current row.")
-            src = found[0]
-            src_checksum = src["checksum"].text
-            given = relative_path
-            relative_path = self._fetch(
-                f"SELECT {self._t('fn_normalized_path')}(%s) AS relative_path",
-                [given])[0]["relative_path"]
-            if (int(src["storage_root_id"].text) == storage_root_id
-                    and src["relative_path"].text == relative_path):
-                raise V.invalid(
-                    f"{given} is the place of artifact {source_artifact_id} itself: "
-                    "a copy is at another path.")
-            observed = None
-            if checked:
-                observed = V.as_text(observed_checksum, "observed_checksum").strip().lower()
-                if observed != src_checksum:
-                    raise CarasLabDBError(
-                        "checksumMismatch",
-                        f"The file at {given} has checksum {observed}, not the "
-                        f"{src_checksum} of artifact {source_artifact_id}: it is not the same "
-                        "bytes, so it is not a copy of that file.")
-
-            # 1. The row of the copy: an active one, or a new one.
-            out = {"copy_artifact_id": None, "registered": False,
-                   "verification_id": None, "copy_id": None,
-                   "tags_carried": [], "variables_carried": 0, "not_carried": []}
-            there = self.get_artifacts(storage_root_id=storage_root_id,
-                                       relative_path=relative_path, checksum=src_checksum,
-                                       active_only=True)
-            if there:
-                present = self.get_artifacts(
-                    storage_root_id=storage_root_id, relative_path=relative_path,
-                    checksum=src_checksum, present_only=True, active_only=True)
-                if not present:
-                    raise CarasLabDBError(
-                        "fileRecordedGone",
-                        f"Artifact {there[0]['artifact_id']} describes these bytes at "
-                        f"{relative_path}, but its file is recorded as replaced, moved or "
-                        "deleted. Record it 'restored' first, then the copy.")
-                out["copy_artifact_id"] = present[0]["artifact_id"]
-            else:
-                values = {"produced_by_event_id": src["produced_by_event_id"],
-                          "storage_root_id": storage_root_id,
-                          "relative_path": relative_path,
-                          "checksum": src["checksum"],
-                          "checksum_algo": src["checksum_algo"]}
-                for column in ("size_bytes", "role", "format", "subject_id", "session_id",
-                               "attributes"):
-                    _set(values, column, src.get(column))    # exact text; NULL left out
-                _set(values, "created_by", self.current_person_id)
-                out["copy_artifact_id"] = self._insert_returning(
-                    "artifact", values, "artifact_id")
-                out["registered"] = True
-
-            # 2. The check of the copy, as the caller made it.
-            if checked:
-                out["verification_id"] = self.add_artifact_verification(
-                    artifact_id=out["copy_artifact_id"], status="ok",
-                    observed_checksum=observed, verified_at=verified_at)
-
-            # 3. The copy record.
-            out["copy_id"] = self.mark_artifact_copy(
-                out["copy_artifact_id"], source_artifact_id=source_artifact_id, note=note)
-
-            # 4. The source's tags and variables, onto the copy's row (last, so
-            #    that a copy the database refuses warns about nothing).
-            out.update(self._carry_to_file(source_artifact_id, out["copy_artifact_id"]))
-            return out
-
-    def _carry_to_file(self, old_id: str, new_id: str) -> dict:
-        """Carry an artifact's current tags and variables onto the row of its file at a new place.
-
-        For record_artifact_move and record_artifact_copy, inside their
-        transaction. Nothing of NEW_ID's own is changed: a tag it has is not
-        added again; a retired tag, or one of a single-valued namespace in
-        which NEW_ID has another tag, is left out; a variable it has keeps
-        its value (lab.fn_carry_variables with p_skip_existing). Returns
-        tags_carried, variables_carried and not_carried; warns
-        "notCarried" when something was left out.
-        """
-        out = {"tags_carried": [], "variables_carried": 0, "not_carried": []}
-        if str(old_id) == str(new_id):
-            return out
-        tc, tag, ns = self._t("tag_current"), self._t("tag"), self._t("tag_namespace")
-        rows = self._fetch(
-            "SELECT c.tag, (t.retired_at IS NOT NULL) AS retired, "
-            f"EXISTS (SELECT 1 FROM {tc} n WHERE n.entity_kind = 'artifact' "
-            "AND n.artifact_id = %s::uuid AND n.tag = c.tag) AS present, "
-            f"(SELECT string_agg(n.tag, ', ' ORDER BY n.tag) FROM {tc} n "
-            "WHERE ns.cardinality = 'single' AND n.entity_kind = 'artifact' "
-            "AND n.artifact_id = %s::uuid AND n.namespace = c.namespace "
-            "AND n.tag <> c.tag) AS other "
-            f"FROM {tc} c JOIN {tag} t ON t.tag = c.tag "
-            f"JOIN {ns} ns ON ns.namespace = t.namespace "
-            "WHERE c.entity_kind = 'artifact' AND c.artifact_id = %s::uuid ORDER BY c.tag",
-            [new_id, new_id, old_id])
-        for row in rows:
-            if row["present"]:
-                continue
-            if row["retired"]:
-                out["not_carried"].append(
-                    f"tag {row['tag']}: it is retired, and a retired tag cannot be assigned")
-            elif row["other"]:
-                out["not_carried"].append(
-                    f"tag {row['tag']}: the row at the new place has {row['other']} in that "
-                    "single-valued namespace")
-            else:
-                self._fn_tag("artifact", str(new_id), row["tag"], "add",
-                             f"carried forward from {old_id}", self.current_person_id)
-                out["tags_carried"].append(row["tag"])
-        vc = self._t("variable_current")
-        for row in self._fetch(
-                f"SELECT s.variable, s.value AS was, n.value AS here FROM {vc} s JOIN {vc} n "
-                "ON n.entity_kind = s.entity_kind AND n.variable = s.variable "
-                "AND n.entity_id = %s::uuid::text WHERE s.entity_kind = 'artifact' "
-                "AND s.entity_id = %s::uuid::text AND n.value IS DISTINCT FROM s.value "
-                "ORDER BY s.variable", [new_id, old_id]):
-            out["not_carried"].append(
-                f"variable {row['variable']}: the row at the new place has {row['here']} "
-                f"(kept), not {row['was']}")
-        out["variables_carried"] = int(self._fetch(
-            f"SELECT {self._t('fn_carry_variables')}('artifact', %s::uuid, %s::uuid, true) AS n",
-            [old_id, new_id])[0]["n"])
-        if out["not_carried"]:
-            warn("notCarried", f"Artifact {old_id}: not carried onto artifact {new_id}: "
-                 + "; ".join(out["not_carried"]))
-        return out
+        return self._record_place("fn_record_artifact_copy", "source_artifact_id",
+                                  source_artifact_id, storage_root_id, relative_path,
+                                  observed_checksum, verified_at, note, {})
 
     def mark_artifact_copy(self, artifact_id: str, *, source_artifact_id: str,
                            note: str | None = None, recorded_by: str | None = None) -> int:

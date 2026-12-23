@@ -1,10 +1,12 @@
-"""record_event without a database: what it sends to lab.fn_record_event.
+"""What the writes that are one call of a server function send, without a database.
 
-The client checks its arguments and makes one call of the server function
+record_event (lab.fn_record_event), the corrections, a move and a copy: the
+client checks its arguments and makes one call of the server function
 (docs/architecture.md section 5). A stub stands in for the connection, so
 these tests read the one statement and the JSON text it carries.
 """
 
+import contextlib
 import datetime
 import decimal
 import json
@@ -12,8 +14,8 @@ import zoneinfo
 
 import pytest
 
-from caraslabdb import CarasLabDB, JsonText
-from caraslabdb import _events
+from caraslabdb import CarasLabDB, CarasLabDBWarning, JsonText
+from caraslabdb import _errors
 
 from conftest import raises, sha
 
@@ -132,9 +134,11 @@ class Raised(Exception):
 
 
 @pytest.mark.parametrize("sqlstate, identifier", [
-    ("CLB01", "idConflict"), ("CLB02", "invalidValue"), ("CLB04", "fileWithdrawn")])
+    ("CLB01", "idConflict"), ("CLB02", "invalidValue"), ("CLB04", "fileWithdrawn"),
+    ("CLB05", "eventNotFound"), ("CLB06", "artifactNotFound"), ("CLB07", "checksumMismatch"),
+    ("CLB08", "fileRecordedGone"), ("CLB09", "detailNotFound")])
 def test_the_functions_own_errors_become_the_clients(sqlstate, identifier):
-    error = _events._record_event_error(Raised(sqlstate))
+    error = _errors.own_error(Raised(sqlstate))
     assert error.identifier == identifier
     assert "the reason" in str(error)
     assert "detail.status" in str(error)                  # the database's DETAIL is kept
@@ -143,4 +147,73 @@ def test_the_functions_own_errors_become_the_clients(sqlstate, identifier):
 @pytest.mark.parametrize("sqlstate", ["23503", "40P01", "42501", None])
 def test_every_other_database_error_is_left_as_it_is(sqlstate):
     error = Raised(sqlstate)
-    assert _events._record_event_error(error) is error
+    assert _errors.own_error(error) is error
+
+
+# ---------------------------------------------------------------------------
+# Corrections, moves and copies: argument checks and one call each
+# ---------------------------------------------------------------------------
+
+class Answers(Stub):
+    """A Stub whose server functions answer ANSWER; its transactions hold nothing."""
+
+    def __init__(self, answer):
+        super().__init__()
+        self.answer = answer
+
+    def _fetch(self, sql, params=None):
+        self.sent.append((sql, params))
+        return [{"answer": self.answer}]
+
+    def _transaction(self):
+        return contextlib.nullcontext()
+
+
+def test_a_correction_of_an_event_is_one_call():
+    db = Answers({"event_id": ARTIFACT, "inputs_carried": 0, "tags_carried": [],
+                  "retired_tags": [], "artifacts": []})
+    assert db.supersede_event(EVENT, notes="x", detail_overrides={"weight_g": 71.9,
+                                                                  "water_ml": None}) == ARTIFACT
+    at = datetime.datetime(2026, 7, 2, 10, tzinfo=ZONE)
+    assert db.add_husbandry_event(occurred_at=at, measure="weight", weight_g=72.0,
+                                  supersedes=EVENT, carry_inputs=False) == ARTIFACT
+    (sql, change), (_, whole) = db.sent
+    assert "lab.fn_supersede_event(%s::uuid, %s::jsonb, %s::jsonb, %s, %s, %s::uuid)" in sql
+    assert change == [EVENT, '{"notes": "x"}', '{"weight_g": 71.9, "water_ml": null}',
+                      True, True, PERSON]
+    assert [json.loads(whole[1]), whole[2:]] == [
+        {"event_type": "husbandry", "occurred_at": "2026-07-02T10:00:00-04:00",
+         "recorded_by": PERSON},
+        ['{"measure": "weight", "weight_g": 72}', False, False, PERSON]]
+
+
+def test_a_correction_of_an_artifact_is_one_call():
+    db = Answers({"artifact_id": EVENT, "tags_carried": [], "retired_tags": ["topic:x"]})
+    with pytest.warns(CarasLabDBWarning, match=f"artifact {EVENT} supersedes {ARTIFACT}, whose "
+                                               r"retired tag\(s\) topic:x were not carried"):
+        assert db.supersede_artifact(ARTIFACT, overrides={"format": None}) == EVENT
+    sql, params = db.sent[0]
+    assert "lab.fn_supersede_artifact(%s::uuid, %s::jsonb, %s, %s::uuid)" in sql
+    assert params == [ARTIFACT, '{"format": null}', True, PERSON]
+
+
+@pytest.mark.parametrize("what, id_name", [("move", "artifact_id"), ("copy", "source_artifact_id")])
+def test_a_move_and_a_copy_are_one_call(what, id_name):
+    ids = {"move": ("successor_artifact_id", "disposition_id"),
+           "copy": ("copy_artifact_id", "copy_id")}[what]
+    answer = {ids[0]: EVENT, "registered": True, "verification_id": 7, ids[1]: 3,
+              "tags_carried": ["tag:pilot"], "variables_carried": 0, "not_carried": []}
+    db = Answers(answer)
+    at = datetime.datetime(2026, 7, 2, 10, tzinfo=ZONE)
+    more = {"occurred_at": at} if what == "move" else {}
+    out = getattr(db, "record_artifact_" + what)(
+        ARTIFACT, storage_root_id=3, relative_path="a\\b.dat", observed_checksum=sha("c"),
+        verified_at=at, **more)
+    assert out == answer and list(out) == list(answer) and len(db.sent) == 1
+    sql, params = db.sent[0]
+    assert f"lab.fn_record_artifact_{what}(%s::jsonb)" in sql
+    stamp = "2026-07-02T10:00:00-04:00"
+    assert json.loads(params[0]) == {
+        id_name: ARTIFACT, "storage_root_id": 3, "relative_path": "a\\b.dat",
+        "observed_checksum": sha("c"), "verified_at": stamp, "recorded_by": PERSON,
+        **({"occurred_at": stamp} if what == "move" else {})}

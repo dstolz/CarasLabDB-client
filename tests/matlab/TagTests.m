@@ -597,6 +597,7 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagTests < matlab.unittest.TestCa
             % notes and names reach the SQL only inside quoted literals.
             [db, conn] = TagTests.recordingDb();
             bad = "x'); DROP TABLE lab.tag; --";
+            id = "00000000-0000-0000-0000-000000000002";     % an id that is no uuid is not sent
             calls = {
                 @() db.addTag("artifact", bad, "topic:a", Note=bad)
                 @() db.removeTag("subject", bad, ["topic:a", "topic:b"], Note=bad)
@@ -610,8 +611,9 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagTests < matlab.unittest.TestCa
                 @() db.addTagNamespace(Namespace="mt_a", Mutability="mutable", ...
                         Cardinality="multi", AppliesTo="event", Description=bad)
                 @() db.getArtifacts(SubjectId=bad, Tags="topic:a")
-                @() db.supersedeArtifact(bad)
-                @() db.supersedeEvent(bad, Notes=bad)};
+                @() db.supersedeArtifact(id, Overrides=struct("format", bad))
+                @() db.supersedeEvent(id, Notes=bad, DetailOverrides=struct("task", bad))
+                @() db.recordArtifactCopy(id, StorageRootId=1, RelativePath=bad, Note=bad)};
             for i = 1:numel(calls)
                 try
                     calls{i}();
@@ -621,6 +623,9 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagTests < matlab.unittest.TestCa
             end
             tc.assertNotEmpty(conn.Log);
             tc.verifyTrue(any(contains(conn.Log, "DROP TABLE lab.tag")), "the hostile text was sent");
+            for fn = ["fn_supersede_artifact(", "fn_supersede_event(", "fn_record_artifact_copy("]
+                tc.verifyTrue(any(contains(conn.Log, fn) & contains(conn.Log, "DROP TABLE lab.tag")), fn);
+            end
             for sql = conn.Log'
                 outside = regexprep(sql, "E?'(?:[^']|'')*'", "''");
                 tc.verifyFalse(contains(outside, "DROP", IgnoreCase=true), sql);
@@ -1129,52 +1134,30 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagTests < matlab.unittest.TestCa
     % 7b. Pre-launch schema version 4: construction checks, corrections, filters, edits
     % =====================================================================
     methods (Test, TestTags = {'NoDatabase'})
-        function whatACorrectionTakesOverIsReadAfterItsInsert(tc)
+        function whatACorrectionTakesOverIsTheServersToRead(tc)
             % What another computer adds to the old event while the correction
-            % begins is carried only when the old event's edges and files are
-            % read after the new event is inserted, in the same transaction.
-            [old, new, up, file, newFile] = deal( ...
-                "00000000-0000-0000-0000-00000000000a", "00000000-0000-0000-0000-00000000000b", ...
-                "00000000-0000-0000-0000-00000000000c", "00000000-0000-0000-0000-00000000000d", ...
-                "00000000-0000-0000-0000-00000000000e");
-            asText = @(id, keys, values) table(repmat(id, numel(keys), 1), keys, values, ...
-                false(numel(keys), 1), 'VariableNames', {'row_id', 'key', 'value', 'is_null'});
+            % begins is carried because lab.fn_supersede_event reads the old
+            % event's edges and files after its insert, under its locks (the
+            % server's tests hold it to that). The class therefore reads and
+            % carries nothing itself: one statement, in one transaction.
+            [old, new] = deal("00000000-0000-0000-0000-00000000000a", "00000000-0000-0000-0000-00000000000b");
             t = datetime(2026, 11, 3, 9, 0, 0, "TimeZone", "UTC");
+            answer = table("{""event_id"": """ + new + """, ""inputs_carried"": 1, ""tags_carried"": []," + ...
+                " ""retired_tags"": [], ""artifacts"": []}", 'VariableNames', {'answer'});
             for carry = [true false]
                 [db, conn] = TagTests.recordingDb();
-                conn.Results("INSERT INTO lab.event ") = table(new, 'VariableNames', {'event_id'});
-                conn.Results("INSERT INTO lab.artifact ") = table(newFile, 'VariableNames', {'artifact_id'});
-                conn.Results("FROM lab.event_input r ") = asText(up, ...
-                    ["artifact_id"; "event_id"; "recorded_at"; "recorded_login"; "role"], ...
-                    [up; old; "2026-11-02T09:00:00+00:00"; "someone"; "raw"]);
-                conn.Results("FROM lab.artifact_active r ") = asText(file, ...
-                    ["artifact_id"; "produced_by_event_id"; "role"], [file; old; "spikes"]);
-
-                id = db.addAnalysisEvent(OccurredAt=t, Supersedes=old, CarryInputs=carry);
-
-                tc.verifyEqual(id, new);
-                at = @(text) find(contains(conn.Log, text));
-                inserted = [at("INSERT INTO lab.event "), at("INSERT INTO lab.analysis_event ")];
-                tc.assertSize(inserted, [1 2]);
-                edges = at("FROM lab.event_input r ");
-                files = at("FROM lab.artifact_active r ");
-                tc.assertSize(files, [1 1]);
-                tc.verifyGreaterThan(files, max(inserted));
-                tc.verifyTrue(all(conn.LogInTransaction), "a statement outside the transaction");
-                tc.verifyEqual([conn.Commits conn.Rollbacks], [1 0]);
-                sent = conn.Log(at("INSERT INTO lab.artifact "));
-                tc.assertSize(sent, [1 1]);
-                tc.verifySubstring(sent, new);
-                tc.verifySubstring(sent, file);
-                if carry
-                    tc.assertSize(edges, [1 1]);
-                    tc.verifyGreaterThan(edges, max(inserted));
-                    % who recorded an edge, and when, is the database's to say
-                    tc.verifyEqual(conn.Log(at("INSERT INTO lab.event_input ")), ...
-                        "INSERT INTO lab.event_input (artifact_id, role, event_id) VALUES ('" + ...
-                        up + "', 'raw', '" + new + "');");
-                else
-                    tc.verifyEmpty(at("lab.event_input"));
+                conn.Results("fn_supersede_event") = answer;
+                calls = {@() db.addAnalysisEvent(OccurredAt=t, Supersedes=old, CarryInputs=carry), ...
+                    @() db.supersedeEvent(old, CarryInputs=carry)};
+                carriesColumns = ["false", "true"];
+                for i = 1:2
+                    conn.clearLog();
+                    tc.verifyEqual(calls{i}(), new);
+                    tc.assertSize(conn.Log, [1 1], "one statement");
+                    tc.verifyTrue(startsWith(conn.Log, "SELECT lab.fn_supersede_event('" + old + "'::uuid, "), conn.Log);
+                    tc.verifySubstring(conn.Log, "::jsonb, " + carriesColumns(i) + ", " + string(carry) + ", '");
+                    tc.verifyTrue(all(conn.LogInTransaction), "a statement outside the transaction");
+                    tc.verifyEqual([conn.Commits conn.Rollbacks], [1 0]);
                 end
             end
         end

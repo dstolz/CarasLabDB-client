@@ -14,7 +14,7 @@ from psycopg.rows import dict_row
 from psycopg.types.string import TextLoader
 
 from . import _values as V
-from ._errors import CarasLabDBError, warn
+from ._errors import CarasLabDBError, own_error, warn
 from ._rows import Rows
 
 _SCHEMA_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
@@ -237,6 +237,21 @@ class Base:
             cursor.execute(sql, params)
             return cursor.rowcount
 
+    def _answer(self, function: str, placeholders: str, params: Sequence) -> dict:
+        """One call of a server function that returns its answer as one jsonb value.
+
+        The errors the function raises itself are this client's (own_error);
+        any other database error reaches the caller as it is.
+        """
+        try:
+            return self._fetch(f"SELECT {self._t(function)}({placeholders}) AS answer",
+                               params)[0]["answer"]
+        except psycopg.Error as exc:
+            own = own_error(exc)
+            if own is exc:
+                raise
+            raise own from None
+
     @contextlib.contextmanager
     def _transaction(self) -> Iterator[None]:
         """Everything inside is one transaction: committed on success, rolled back on error.
@@ -355,29 +370,6 @@ class Base:
         if limit:
             sql += f" LIMIT {limit}"
         return self._fetch(sql, params)
-
-    def _rows_as_text(self, table: str, where: str, params: Sequence,
-                      id_column: str) -> list[dict[str, V.Text | None]]:
-        """Rows as dicts of exact text values (None = NULL), ordered by ID_COLUMN.
-
-        Each column comes back as the text PostgreSQL itself prints for it
-        (jsonb_each_text(to_jsonb(row))): numeric with its stored digits and
-        scale, timestamptz as ISO 8601 with an explicit offset, jsonb as its
-        JSON text, '' distinct from NULL. Bound again as parameters those
-        strings are cast into the same column types, so a value carried
-        forward by a correction is stored exactly as it was. WHERE refers to
-        the row as alias r.
-        """
-        found = self._fetch(
-            f"SELECT r.{id_column}::text AS row_id, j.key, j.value "
-            f"FROM {self._t(table)} r CROSS JOIN LATERAL jsonb_each_text(to_jsonb(r)) j "
-            f"WHERE {where} ORDER BY r.{id_column}, j.key", params)
-        rows: dict[str, dict] = {}
-        for item in found:
-            value = item["value"]
-            rows.setdefault(item["row_id"], {})[item["key"]] = (
-                None if value is None else V.Text(value))
-        return list(rows.values())
 
     # ------------------------------------------------------------------
     # Private: session and person

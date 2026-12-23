@@ -34,6 +34,11 @@ function artifactId = addArtifact(obj, opts)
 %   the new row in the same transaction (as SUPERSEDEARTIFACT does), and the
 %   database copies its current variables.
 %
+%   A file is registered for the version of its event in force: once the
+%   event was corrected, the database refuses a new file of the version that
+%   was replaced ("event <id> was corrected by <id>: ..."), unless that
+%   version has an active file of the same bytes.
+%
 %   To register a file that is on disk without working out its relative
 %   path, checksum and size by hand, use ADDARTIFACTFROMFILE.
 %
@@ -74,14 +79,14 @@ function artifactId = addArtifact(obj, opts)
     s = obj.pSet(s, "format",        opts.Format);
     s = obj.pSet(s, "subject_id",    opts.SubjectId);
     s = obj.pSet(s, "session_id",    opts.SessionId);
-    s = obj.pSet(s, "supersedes",    opts.Supersedes);
     s = obj.pSet(s, "attributes",    opts.Attributes);
     s = obj.pSet(s, "created_by",    obj.pCreatedBy(opts.CreatedBy));
 
-    if isfield(s, "supersedes")
-        % A correction: the row and its carried-forward tags in one transaction.
-        artifactId = obj.pTransact(@() obj.pInsertArtifact(s));
+    supersedes = CarasLabDB.pCheckUuid(opts.Supersedes, "Supersedes");
+    if obj.pIsProvided(supersedes)
+        % A correction: the server writes the row and carries the tags.
+        artifactId = obj.pSupersedeArtifact(supersedes, s, false);
     else
-        artifactId = obj.pInsertArtifact(s);
+        artifactId = obj.pInsertReturning(obj.pT("artifact"), s, "artifact_id");
     end
 end
