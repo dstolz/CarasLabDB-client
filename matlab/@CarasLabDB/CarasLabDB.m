@@ -3344,6 +3344,9 @@ classdef CarasLabDB < handle
         function lit = pExpectLiteral(name, kind, v)
             %PEXPECTLITERAL One Expect= value of column NAME, of kind KIND, as the SQL literal to compare with.
             label = "Expect." + name;
+            if iscell(v) && isscalar(v)
+                v = v{1};           % a text column of a table read may be a cell
+            end
             if ischar(v)
                 v = string(v);      % as an arguments block reads it
             end
