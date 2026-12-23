@@ -214,6 +214,20 @@ def test_expect_that_holds_is_written(world, case):
     assert text(db, case, case.written) == "second"
 
 
+def test_the_login_that_added_a_record_can_be_expected(world, case):
+    # every table whose rows carry created_login lists it for expect=
+    db = world.db
+    row = case.read(db)
+    if "created_login" not in row:
+        return  # this table's rows carry no login
+    assert row["created_login"], row
+    case.update(db, "by the same login", {"created_login": row["created_login"]})
+    assert text(db, case, case.written) == "by the same login"
+    with raises("rowChanged"):
+        case.update(db, "by another", {"created_login": "nobody_at_all"})
+    assert text(db, case, case.written) == "by the same login"
+
+
 def test_what_the_getter_returns_can_be_expected(world, case):
     db = world.db
     row = case.read(db)

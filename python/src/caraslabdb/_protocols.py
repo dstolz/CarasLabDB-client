@@ -160,7 +160,7 @@ class Protocols:
         expected = V.expected(expect, {
             "pair_code": "text", "dam_subject_id": "text", "sire_subject_id": "text",
             "arrived_on": "date", "retired_on": "date", "notes": "text", "created_at": "time",
-            "created_by": "uuid"})
+            "created_by": "uuid", "created_login": "text"})
         if self._update("breeder_pair", values, "pair_code",
                         V.as_text(pair_code, "pair_code"), expected) == 0:
             raise CarasLabDBError("breederPairNotFound", f"No breeder pair with code {pair_code}.")
@@ -276,7 +276,7 @@ class Protocols:
         expected = V.expected(expect, {
             "litter_id": "text", "pair_code": "text", "litter_number": "int", "born_on": "date",
             "n_pups": "int", "scheduled_wean_on": "date", "claimed_by": "uuid", "notes": "text",
-            "created_at": "time", "created_by": "uuid"})
+            "created_at": "time", "created_by": "uuid", "created_login": "text"})
         if self._update("litter", values, "litter_id",
                         V.as_text(litter_id, "litter_id"), expected) == 0:
             raise CarasLabDBError("litterNotFound", f"No litter with id {litter_id}.")
@@ -324,7 +324,8 @@ class Protocols:
         _apply_clear(values, clear, ("title", "description", "approved_on", "expires_on"))
         expected = V.expected(expect, {
             "code": "text", "title": "text", "description": "text", "approved_on": "date",
-            "expires_on": "date", "created_at": "time", "created_by": "uuid"})
+            "expires_on": "date", "created_at": "time", "created_by": "uuid",
+            "created_login": "text"})
         if self._update("protocol", values, "code", V.as_text(code, "code"), expected) == 0:
             raise CarasLabDBError("protocolNotFound", f"No protocol with code {code}.")
 

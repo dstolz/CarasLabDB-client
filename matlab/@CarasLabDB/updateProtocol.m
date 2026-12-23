@@ -54,7 +54,8 @@ function updateProtocol(obj, code, opts)
 
     expected = obj.pExpect(opts.Expect, struct( ...
         "code", "text", "title", "text", "description", "text", "approved_on", "date", ...
-        "expires_on", "date", "created_at", "time", "created_by", "uuid"));
+        "expires_on", "date", "created_at", "time", "created_by", "uuid", ...
+        "created_login", "text"));
 
     n = obj.pUpdate(obj.pT("protocol"), s, "code = " + obj.sqlLiteral(code), "code", expected);
     if n == 0

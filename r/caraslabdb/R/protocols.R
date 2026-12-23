@@ -87,7 +87,8 @@ CarasLabDB$set("public", "update_breeder_pair", function(
                                          "retired_on", "notes"))
   expected <- expected_columns(expect, c(
     pair_code = "text", dam_subject_id = "text", sire_subject_id = "text", arrived_on = "date",
-    retired_on = "date", notes = "text", created_at = "time", created_by = "uuid"))
+    retired_on = "date", notes = "text", created_at = "time", created_by = "uuid",
+    created_login = "text"))
   changed <- private$update("breeder_pair", values, "pair_code",
                             required(as_text(pair_code, "pair_code"), "pair_code"), expected)
   if (identical(as.integer(changed), 0L)) {
@@ -242,7 +243,7 @@ CarasLabDB$set("public", "update_litter", function(
   expected <- expected_columns(expect, c(
     litter_id = "text", pair_code = "text", litter_number = "int", born_on = "date",
     n_pups = "int", scheduled_wean_on = "date", claimed_by = "uuid", notes = "text",
-    created_at = "time", created_by = "uuid"))
+    created_at = "time", created_by = "uuid", created_login = "text"))
   changed <- private$update("litter", values, "litter_id",
                             required(as_text(litter_id, "litter_id"), "litter_id"), expected)
   if (identical(as.integer(changed), 0L)) {
@@ -283,7 +284,7 @@ CarasLabDB$set("public", "update_protocol", function(code, title = NULL, descrip
   values <- apply_clear(values, clear, c("title", "description", "approved_on", "expires_on"))
   expected <- expected_columns(expect, c(
     code = "text", title = "text", description = "text", approved_on = "date",
-    expires_on = "date", created_at = "time", created_by = "uuid"))
+    expires_on = "date", created_at = "time", created_by = "uuid", created_login = "text"))
   changed <- private$update("protocol", values, "code", required(as_text(code, "code"), "code"),
                             expected)
   if (identical(as.integer(changed), 0L)) {

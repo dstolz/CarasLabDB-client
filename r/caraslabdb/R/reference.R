@@ -136,7 +136,7 @@ CarasLabDB$set("public", "update_project", function(
   expected <- expected_columns(expect, c(
     project_id = "uuid", name = "text", description = "text", started_on = "date",
     is_active = "flag", created_at = "time", created_by = "uuid", protocol_ids = "text",
-    notes = "text"))
+    notes = "text", created_login = "text"))
   # A wrong project_id would otherwise update zero rows and report success.
   changed <- private$update("project", values, "project_id",
                             required(check_uuid(project_id, "project_id"), "project_id"),
