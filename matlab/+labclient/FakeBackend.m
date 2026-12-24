@@ -12,6 +12,11 @@ classdef FakeBackend < labclient.Backend
     %   the "" of an item made without ArtifactId= fails here as it would
     %   there).
     %
+    %   recordEvent keeps the database's rule for work two programs record
+    %   (req.WorkKey): a record under a new id whose work an event of its
+    %   type records already is "same_work", nothing written, EventId that
+    %   event's version in force (Superseded followed); a retracted event,
+    %   or another session or subject, is CarasLabDB:workConflict.
     %   recordEvent keeps CarasLabDB's rules: the same id and digest again is
     %   "existing" (nothing written), the same id with another digest is
     %   CarasLabDB:idConflict, a session or subject that is not there is
@@ -129,7 +134,7 @@ classdef FakeBackend < labclient.Backend
     properties (SetAccess = private)
         Events struct = struct("event_id", {}, "event_type", {}, "occurred_at", {}, "subject_id", {}, ...
             "session_id", {}, "digest", {}, "recorded_by", {}, "notes", {}, "attributes", {}, "detail", {}, ...
-            "unchanged", {})
+            "unchanged", {}, "work_key", {})
         Inputs table = table(strings(0, 1), strings(0, 1), strings(0, 1), ...
             'VariableNames', {'event_id', 'artifact_id', 'role'})
         Dispositions table = table(strings(0, 1), strings(0, 1), strings(0, 1), NaT(0, 1, "TimeZone", "UTC"), ...
@@ -373,6 +378,18 @@ classdef FakeBackend < labclient.Backend
                 error("CarasLabDB:invalidValue", ...
                     "attributes: client_digest and unchanged_outputs are set by the database, not given (fake).");
             end
+            if isstruct(reserved) && isfield(reserved, "work_key")
+                error("CarasLabDB:invalidValue", ...
+                    "attributes: work_key is a member of the record itself, not of attributes (fake).");
+            end
+            work = "";
+            if isfield(req, "WorkKey") && ~ismissing(string(req.WorkKey)) && strlength(string(req.WorkKey)) > 0
+                work = string(req.WorkKey);
+                if ~labclient.Bundles.isWorkKey(work)
+                    error("CarasLabDB:invalidValue", ...
+                        "work_key: must be 1 to 200 printable ASCII characters without a space (fake).");
+                end
+            end
             whole = {req.Detail, ["n_channels" "trials_completed"]; ...
                 req.Outputs, ["storage_root_id" "size_bytes"]};
             for w = 1:size(whole, 1)
@@ -389,11 +406,52 @@ classdef FakeBackend < labclient.Backend
             out = struct("EventId", req.EventId, "Outcome", "existing", "OutputIds", strings(0, 1), ...
                 "Unchanged", false(0, 1), "SkippedInputs", strings(0, 1), "SkippedReplaces", strings(0, 1));
             k = find(string({obj.Events.event_id}) == req.EventId, 1);
+            known = "";               % the event this record is in the database as, when it is
+            listed = strings(0, 1);   % the files that event lists as unchanged
             if ~isempty(k)
                 if obj.Events(k).digest ~= req.Digest
                     error("CarasLabDB:idConflict", ...
                         "Event %s was recorded before with other content (fake).", req.EventId);
                 end
+                known = string(req.EventId);
+                listed = obj.Events(k).unchanged;
+            elseif work ~= ""
+                % as lab.fn_record_event (1b): another record of this work, under an id of
+                % its own, among the events of this type that are no correction
+                w = find(string({obj.Events.event_type}) == string(req.EventType) & ...
+                    string({obj.Events.work_key}) == work & ...
+                    ~ismember(string({obj.Events.event_id}), obj.Superseded.superseded_by.'), 1);
+                if ~isempty(w)
+                    known = string(obj.Events(w).event_id);
+                    for hop = 1:height(obj.Superseded) + 1   % its version in force
+                        next = obj.Superseded.superseded_by(obj.Superseded.event_id == known);
+                        if isempty(next); break; end
+                        known = next(1);
+                    end
+                    c = find(string({obj.Events.event_id}) == known, 1);
+                    if isempty(c); c = w; end   % a correction only named in Superseded says what its original says
+                    why = "";
+                    if any(obj.Retracted == known)
+                        why = "that event was retracted";
+                    elseif strlength(string(req.SessionId)) > 0 && string(req.SessionId) ~= obj.Events(c).session_id
+                        shown = obj.Events(c).session_id;
+                        if shown == ""; shown = "none"; end
+                        why = "that event is of session " + shown + ", this record of session " + string(req.SessionId);
+                    elseif strlength(string(req.SubjectId)) > 0 && string(req.SubjectId) ~= obj.Events(c).subject_id
+                        shown = obj.Events(c).subject_id;
+                        if shown == ""; shown = "none"; end
+                        why = "that event is of subject " + shown + ", this record of subject " + string(req.SubjectId);
+                    end
+                    if why ~= ""
+                        error("CarasLabDB:workConflict", ...
+                            "the work is recorded already as event %s, and this record cannot join it: %s (fake)", ...
+                            known, why);
+                    end
+                    out.EventId = known;
+                    out.Outcome = "same_work";
+                end
+            end
+            if known ~= ""
                 % as lab.fn_record_event: each output as given, by the file's row in force
                 withdrawnNow = ismember(obj.Artifacts.artifact_id, obj.RetractedArtifacts) | ...
                     ismember(obj.Artifacts.artifact_id, obj.SupersededArtifacts.artifact_id);
@@ -406,7 +464,8 @@ classdef FakeBackend < labclient.Backend
                         obj.Artifacts.checksum == lower(o.checksum) & ~withdrawnNow, 1);
                     if ~isempty(row)
                         out.OutputIds(j) = obj.Artifacts.artifact_id(row);
-                        out.Unchanged(j) = any(obj.Events(k).unchanged == out.OutputIds(j));
+                        % "same_work": this record registered none, so a file that is there is unchanged
+                        out.Unchanged(j) = out.Outcome == "same_work" || any(listed == out.OutputIds(j));
                     end
                 end
                 % as CarasLabDB.recordEvent: what the first send left out is said again,
@@ -415,7 +474,7 @@ classdef FakeBackend < labclient.Backend
                 % the event registered
                 for j = 1:numel(req.Inputs)
                     a = string(req.Inputs(j).artifact_id);
-                    if ~any(obj.Inputs.event_id == req.EventId & obj.Inputs.artifact_id == a)
+                    if ~any(obj.Inputs.event_id == known & obj.Inputs.artifact_id == a)
                         out.SkippedInputs(end + 1, 1) = a;
                     end
                 end
@@ -526,7 +585,8 @@ classdef FakeBackend < labclient.Backend
             obj.Events(end + 1) = struct("event_id", string(req.EventId), "event_type", string(req.EventType), ...
                 "occurred_at", req.OccurredAt, "subject_id", subject, "session_id", string(req.SessionId), ...
                 "digest", string(req.Digest), "recorded_by", string(req.RecordedBy), "notes", string(req.Notes), ...
-                "attributes", string(req.AttributesJson), "detail", req.Detail, "unchanged", ids(unchanged));
+                "attributes", string(req.AttributesJson), "detail", req.Detail, "unchanged", ids(unchanged), ...
+                "work_key", work);
             obj.Artifacts = [obj.Artifacts; newRows];
             obj.Inputs = [obj.Inputs; edges];
             obj.Dispositions = [obj.Dispositions; dsp];

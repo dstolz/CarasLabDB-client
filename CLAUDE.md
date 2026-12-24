@@ -156,7 +156,7 @@ Key behaviors baked into the class:
   `pRecordError`, the one map (SQLSTATE `CLB05` `eventNotFound`, `CLB06`
   `artifactNotFound`, `CLB07` `checksumMismatch`, `CLB08` `fileRecordedGone`,
   `CLB09` `detailNotFound`, `CLB10` `entryWithdrawn`, `CLB11`
-  `colonyInMasterLog`, and those of `recordEvent`).
+  `colonyInMasterLog`, `CLB14` `workConflict`, and those of `recordEvent`).
 - **`CLB11` is named for every statement, and nothing else is.** Until cut-over
   (`lab.colony_entry`) any colony write is refused, a plain INSERT too, so
   `pSelect`, `pWrite` and `pExec` hand every error to `pRethrow`, the one
@@ -225,9 +225,17 @@ Key behaviors baked into the class:
   which checks its arguments and calls **`lab.fn_record_event`**
   (`docs/architecture.md` §5), in one statement. What the write does
   (idempotence by id and digest, reused and withdrawn files, skipped inputs,
-  dispositions) is the function's and is not repeated here. SQLSTATE `CLB01`,
-  `CLB02` and `CLB04` are raised as `CarasLabDB:idConflict`, `invalidValue`
-  and `fileWithdrawn`, with the database's reason; any other error as it is.
+  dispositions, one event per piece of work) is the function's and is not
+  repeated here. SQLSTATE `CLB01`, `CLB02`, `CLB04` and `CLB14` are raised as
+  `CarasLabDB:idConflict`, `invalidValue`, `fileWithdrawn` and
+  `workConflict`, with the database's reason; any other error as it is.
+  `WorkKey=` (`work_key=`) names the work itself, for work another program
+  may record too: its shape is checked before anything is sent (1 to 200
+  printable ASCII characters without a space, by character code, never
+  folded), a missing string / `None` / `NULL` is "not given", and the answer
+  may then be `same_work` (`EventId` the event that records the work, its
+  version in force; an `OutputIds` element `""` / `None` / `NA` for a file no
+  active row describes). No client decides whether two records are one work.
   Checked before anything is sent: Detail and Outputs field names against
   fixed lists (`CarasLabDB.recordEventColumns(type)`, static, the one list),
   values against the column's kind (`pColumnValue`, the other clients'
@@ -456,6 +464,21 @@ Rules a change must keep:
   an encoder of its own (`jsonencode` writes `5000000000` as `5.0E+9`, and
   the golden bundle holds that). A record with no such number has the text
   and the digest it always had; never change that.
+- **Work two programs record is one event** (`docs/architecture.md` §5,
+  `INTEGRATING.md` "What a record says"). `Bundles.event(WorkKey=)` writes
+  `record.event.work_key` only when a key is given, so a record without one
+  has the text and the digest it always had (the golden bundle holds that);
+  `Bundles.isWorkKey` is the shape, and `Bundles.problems` holds a record
+  whose key is none. `Sync.sendEvent` passes it on (`req.WorkKey`), and on
+  `same_work` the record is done, its note naming the event the work is
+  recorded as: the inputs that event has no edge to go into an edges record
+  and the outputs no active row describes into a files record, both for
+  that event (`out.EventId`), never for the id this record minted.
+  `CarasLabDB:workConflict` fails the record with the database's reason
+  (`Sync.classify`): a person decides, and nothing sends it under another
+  key. `FakeBackend.recordEvent` keeps the rule (its `Superseded` and
+  `Retracted` say which version is in force), and `BackendContractTests`
+  holds the two kinds to it.
 - **Copies.** A recording or behavior record whose raw file is byte for byte
   a file of an event of the same type already in the database (`Sync.copyOf`)
   is recorded as a
@@ -693,7 +716,7 @@ must keep:
 - **Errors.** What a client refuses itself carries the MATLAB identifier
   without the `CarasLabDB:` prefix (`CarasLabDBError.identifier`; an R
   condition of class `CarasLabDB_<identifier>`), as do the errors the server
-  gives a SQLSTATE of its own (`CLB01` to `CLB11`): Python `own_error`, R
+  gives a SQLSTATE of its own (`CLB01` to `CLB11`, and `CLB14`): Python `own_error`, R
   `record_event_failure`, which without a SQLSTATE goes by how the server's
   message begins, after each driver's own words, never by words anywhere in
   it. Any other database error is never wrapped, and none is caught and

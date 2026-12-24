@@ -23,3 +23,4 @@
 | Submodule | How a program holds the client: `external/CarasLabDB-client` |
 | Supersede | Correct a row by inserting a new one that replaces it |
 | Tool | A program's registered name; its outbox folder and a member of every record it makes |
+| Work key | The name of a piece of work that two programs may both record, the same from each, so the database keeps one event for it (`INTEGRATING.md`, "What a record says") |

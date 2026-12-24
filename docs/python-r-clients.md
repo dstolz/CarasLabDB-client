@@ -333,7 +333,16 @@ These are the MATLAB class's workflows, unchanged:
   valid `invalidValue` (`CLB02`, the database's reasons in the message). An
   output already registered with the same bytes at the same path keeps the
   file's active row; one whose rows are all withdrawn is refused
-  (`fileWithdrawn`, `CLB04`). Any other database error reaches the caller
+  (`fileWithdrawn`, `CLB04`). With `work_key` (the name of the work itself,
+  the same from every program that records that work: 1 to 200 printable
+  ASCII characters without a space, checked before anything is sent), a
+  record under a new id whose work an event of its type records already is a
+  second record of the same work: nothing is written, the outcome is
+  `"same_work"`, `event_id` is that event's version in force, and
+  `output_ids` has `None` (R: `NA`) for a file no active row describes. A
+  work whose event was retracted, or a `session_id` or `subject_id` that is
+  not that event's, is `workConflict` (`CLB14`), with what a person does in
+  the message. Any other database error reaches the caller
   unwrapped. Paths are compared as the database writes them
   (`lab.fn_normalized_path`), here and in `record_artifact_move`,
   `record_artifact_copy` and the `relative_path` filter of `get_artifacts` /

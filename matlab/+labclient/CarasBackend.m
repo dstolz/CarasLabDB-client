@@ -178,7 +178,7 @@ classdef CarasBackend < labclient.Backend
             args = {"EventId", req.EventId, "Digest", req.Digest, "OccurredAt", req.OccurredAt, ...
                 "Attributes", CarasLabDB.jsonText(req.AttributesJson), "Detail", d, ...
                 "Inputs", I, "Outputs", O, "MissingInputs", "skip"};
-            for f = ["SubjectId" "SessionId" "Notes" "RecordedBy"]
+            for f = ["SubjectId" "SessionId" "Notes" "RecordedBy" "WorkKey"]
                 if isfield(req, f) && strlength(req.(f)) > 0
                     args = [args, {char(f), req.(f)}]; %#ok<AGROW>
                 end

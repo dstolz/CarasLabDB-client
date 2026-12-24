@@ -135,6 +135,7 @@ lab.fn_record_event(p_record jsonb, p_digest text, p_skip_missing boolean DEFAUL
   "recorded_by": "optional person_id uuid; default lab.fn_current_person()",
   "notes": "optional",
   "attributes": { },
+  "work_key": "optional: the work this is a record of, as whatever did the work names it",
   "detail": { "<column of lab.<type>_event>": "value" },
   "inputs":  [ { "artifact_id": "uuid", "role": "optional" } ],
   "outputs": [ { "storage_root_id": 1, "relative_path": "...", "checksum": "...",
@@ -149,10 +150,13 @@ applies). `p_digest` is 32 to 128 hexadecimal digits, stored in lower case as
 `attributes.client_digest`. The answer:
 
 ```json
-{ "event_id": "uuid", "outcome": "inserted | existing",
+{ "event_id": "uuid", "outcome": "inserted | existing | same_work",
   "outputs": [ { "artifact_id": "uuid", "unchanged": false } ],
   "skipped_inputs": ["uuid"], "skipped_replaces": ["uuid"] }
 ```
+
+A record without `work_key` is answered `inserted` or `existing` only, as
+before there was such a member.
 
 `outputs` is in the order given. The behavior is that of
 `CarasLabDB.recordEvent` before the split, steps 1 to 6 of its help, with
@@ -160,6 +164,28 @@ these points fixed:
 
 - Two senders of one id at once: the second waits for the first and gets
   `existing` (an advisory lock per event id), never a key violation.
+- **One piece of work is one event.** Two programs can come to record the same
+  work, one that did it and one that finds its files afterwards, each under an
+  event id of its own. A record may therefore name its work: `work_key`, 1 to
+  200 printable ASCII characters without a space, the same from every sender
+  that records that work, compared byte for byte. A record that names its
+  work and whose id the database does not have is looked up by that key,
+  under an advisory lock per event type and key, among the events of its
+  type. When one records that work already, this record is a second record of
+  the same work: nothing is written, the outcome is `same_work` and
+  `event_id` is that event's version in force. `outputs` gives for each file
+  the active row that describes it (`unchanged` true), or `null` when none
+  does (`unchanged` false: the first record did not name the file, and this
+  one did not register it); `skipped_inputs` and `skipped_replaces` say, as
+  for `existing`, what this record names that the event does not have, so the
+  sender can add it to that event. What the two records say beyond the work's
+  key is not compared and the first stands, with two exceptions that are
+  `CLB14`, nothing written: the event was retracted (a work entered in error
+  is not entered again behind the retraction), or this record names a session
+  or a subject that is not the event's. Otherwise the key is kept in
+  `attributes.work_key` (the database's to set, like `client_digest`: given
+  among the attributes it is refused), and one event that is no correction
+  holds it per event type, also against a plain `INSERT`.
 - A time must state its offset; text without one is refused. A whole-number
   column refuses a fraction (never rounds). Numbers keep every digit.
 - An unknown member, at any level outside `attributes` and the jsonb detail
@@ -168,14 +194,16 @@ these points fixed:
   `CLB01` the id is another record's (the clients' `idConflict`); `CLB02` the
   record is not valid (`invalidValue`), DETAIL a JSON array of
   `{"field": ..., "problem": ...}`; `CLB04` an output's file is registered
-  only by withdrawn rows (`fileWithdrawn`). Everything else is the
-  constraint's or trigger's own error.
+  only by withdrawn rows (`fileWithdrawn`); `CLB14` the work is recorded
+  already, as an event this record cannot be a second record of
+  (`workConflict`; its HINT, what a person does, is part of the message in Python and R, and in MATLAB when the driver passes it on). Everything else is the constraint's or trigger's own error.
   A driver may hide the SQLSTATE (an older RPostgres does), so the messages begin, word for
   word and no other error of the function does:
   `CLB01` "event <uuid> is in the database already as a different record",
   `CLB02` "the record cannot be stored: ",
-  `CLB04` "outputs[N]: no active row describes the file ". The server's tests
-  hold them.
+  `CLB04` "outputs[N]: no active row describes the file ",
+  `CLB14` "the work is recorded already as event <uuid>, and this record
+  cannot join it: ". The server's tests hold them.
 - `SECURITY INVOKER`, pinned `search_path`, all or nothing.
 
 **A correction, a move and a copy are server functions too**, for the same

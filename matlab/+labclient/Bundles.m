@@ -24,7 +24,9 @@ classdef Bundles
     %                  every output's SHA-256 is known (sealed)
     %     record       dataset (name, folder, session_id, subject_folder_id,
     %                  recording_start), subject_id (the subject of an event
-    %                  with no dataset), event, inputs, outputs
+    %                  with no dataset), event (with work_key only when the
+    %                  record names its work, Bundles.event WorkKey=), inputs,
+    %                  outputs
     %                  ("edges": event_id,
     %                  inputs; "files": event_id, artifacts, dispositions)
     %
@@ -177,7 +179,7 @@ classdef Bundles
             %event  A bundle for one event (see the class help for the members).
             %   B = labclient.Bundles.event(Tool=, EventId=, EventType=, OccurredAt=,
             %   Detail=, Attributes=, Notes=, Performer=, Dataset=, SubjectId=,
-            %   Inputs=, Outputs=, CapturedAt=, CapturedBy=, After=).
+            %   Inputs=, Outputs=, CapturedAt=, CapturedBy=, After=, WorkKey=).
             %   Tool (required) is the name the program registers with
             %   labclient.Sync.registerTool: it matches ^[a-z][a-z0-9_]*$
             %   (labclient:Bundles:BadTool otherwise).
@@ -201,6 +203,15 @@ classdef Bundles
             %   (a behavior or husbandry event needs none), and a subject the
             %   database does not have holds it (labclient.Sync.subjectHolds).
             %   Only an analysis event may name nobody.
+            %
+            %   WorkKey names the work itself, for work that another program
+            %   may record too (one that did it, one that finds its files
+            %   afterwards): text that whatever did the work gives it, the
+            %   same from every program, 1 to 200 printable ASCII characters
+            %   without a space (isWorkKey). The database keeps one event
+            %   per work: the record that arrives second is recorded as that
+            %   event, not as another (labclient.Sync). "" (the default) is
+            %   no key, and the record is then the one it always was.
             arguments
                 opts.Tool (1,1) string
                 opts.EventId (1,1) string
@@ -217,6 +228,7 @@ classdef Bundles
                 opts.CapturedAt (1,1) string = ""
                 opts.CapturedBy (1,1) struct = labclient.Bundles.capturedBy()
                 opts.After (1,:) string = string.empty(1, 0)
+                opts.WorkKey (1,1) string = ""
             end
             opts.Tool = labclient.Bundles.toolGiven(opts);
             opts.SubjectId = strtrim(opts.SubjectId);
@@ -238,6 +250,9 @@ classdef Bundles
                 "performer", struct("person_id", string(opts.Performer.person_id), ...
                 "person_email", string(opts.Performer.person_email)), ...
                 "attributes_json", jsonExact(opts.Attributes), "detail", detail);
+            if ~ismissing(opts.WorkKey) && opts.WorkKey ~= ""
+                ev.work_key = opts.WorkKey;   % only when given: a record without one is as it always was
+            end
             rec = struct("dataset", labclient.Bundles.dataset(opts.Dataset), "subject_id", opts.SubjectId, ...
                 "event", ev, "inputs", labclient.Bundles.items(opts.Inputs), ...
                 "outputs", labclient.Bundles.items(opts.Outputs));
@@ -443,6 +458,7 @@ classdef Bundles
             %   record held, with these sentences as the reason):
             %     - no time it happened, or one not written as timeText
             %       writes it;
+            %     - a work key (WorkKey=) that is not one (isWorkKey);
             %     - a Detail field that is not a column of that type of
             %       event (detailColumns; a JsonDetail column may be given
             %       as <name>_json), a started_at or finished_at that is
@@ -482,6 +498,12 @@ classdef Bundles
                     p(end + 1) = "it does not say when it happened (OccurredAt is empty)";
                 elseif ~labclient.Bundles.isTimeText(when)
                     p(end + 1) = "its time, " + when + ", is not written as labclient.Bundles.timeText writes one";
+                end
+            catch
+            end
+            try
+                if isfield(ev, "work_key") && ~labclient.Bundles.isWorkKey(ev.work_key)
+                    p(end + 1) = "its work key is not 1 to 200 printable ASCII characters without a space";
                 end
             catch
             end
@@ -591,6 +613,19 @@ classdef Bundles
             end
         end
 
+        function tf = isWorkKey(key)
+            %isWorkKey  True when KEY can name a record's work: 1 to 200 printable ASCII characters without a space.
+            %   As lab.fn_record_event and CarasLabDB.recordEvent hold it
+            %   (codes 33 to 126): a key is compared byte for byte, so it
+            %   has only characters that have one spelling. False for
+            %   anything that is not one piece of text.
+            tf = false;
+            if ~(ischar(key) && (isrow(key) || isempty(key))) && ~(isstring(key) && isscalar(key)); return; end
+            if isstring(key) && ismissing(key); return; end
+            c = double(char(key));
+            tf = ~isempty(c) && numel(c) <= 200 && all(c >= 33 & c <= 126);
+        end
+
         function tf = notMeasured(v)
             %notMeasured  True for a husbandry value that says nothing was measured: empty, "" or NaN.
             %   Such a field is left out of what is sent (the database keeps
@@ -652,6 +687,9 @@ classdef Bundles
                 ev.(f) = string(ev.(f));
             end
             ev.performer = labclient.Bundles.strings(ev.performer);
+            if isfield(ev, "work_key") && (ischar(ev.work_key) || isstring(ev.work_key))
+                ev.work_key = string(ev.work_key);
+            end
             if isempty(ev.detail); ev.detail = struct(); end
             for f = string(fieldnames(ev.detail)).'
                 v = ev.detail.(f);

@@ -14,7 +14,9 @@
    2 seconds. While a program is acquiring or running something
    timing-critical, the timer waits. The timer never opens a window.
 4. The server writes the record once. If the same record arrives again, it
-   answers "existing" and writes nothing.
+   answers "existing" and writes nothing. Work that two programs both record
+   (one that did it, one that finds its files afterwards) is one event too:
+   the record that arrives second is filed as the first one's event.
 
 What is **not** recorded: a test mode, a preview, a simulation, an autosave.
 

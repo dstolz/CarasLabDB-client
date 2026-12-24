@@ -66,6 +66,38 @@ test_that("record_event makes one call of the server function with the record as
                          skipped_replaces = ARTIFACT))
 })
 
+test_that("a record names its work as a member of its own, and a key of another shape is refused", {
+  db <- stub_client()
+  record_stub(db, work_key = c(key = "curation:run-1:2026-07-02T15:30:00.000+00:00"))
+  expect_match(db$sent[[1]]$params[[1]],
+               '"work_key": "curation:run-1:2026-07-02T15:30:00.000+00:00"', fixed = TRUE)
+  db <- stub_client()
+  record_stub(db, work_key = NULL)
+  record_stub(db, work_key = NA)
+  expect_no_match(db$sent[[1]]$params[[1]], "work_key")
+  expect_no_match(db$sent[[2]]$params[[1]], "work_key")
+  db <- stub_client()
+  for (bad in list("two words", "", "caf\u00e9", strrep("k", 201), "tab\there", 7)) {
+    expect_caras(record_stub(db, work_key = bad), "invalidValue")
+  }
+  expect_length(db$sent, 0L)
+  record_stub(db, work_key = strrep("k", 200))
+  expect_length(db$sent, 1L)
+})
+
+test_that("a second record of one work is answered with the event it is, and NA for a file not there", {
+  db <- stub_client(paste0('{"event_id": "', ARTIFACT, '", "outcome": "same_work", "outputs": ',
+                           '[{"artifact_id": "', EVENT, '", "unchanged": true}, ',
+                           '{"artifact_id": null, "unchanged": false}], ',
+                           '"skipped_inputs": ["', EVENT, '"], "skipped_replaces": []}'))
+  out <- record_stub(db, work_key = "w", outputs = list(
+    list(storage_root_id = 1, relative_path = "a.npy", checksum = sha("a")),
+    list(storage_root_id = 1, relative_path = "b.tsv", checksum = sha("b"))))
+  expect_equal(out, list(event_id = ARTIFACT, outcome = "same_work",
+                         output_ids = c(EVENT, NA_character_), unchanged = c(TRUE, FALSE),
+                         skipped_inputs = EVENT, skipped_replaces = character()))
+})
+
 test_that("an empty detail is an object, and no outputs an empty array", {
   db <- stub_client()
   record_stub(db)
@@ -186,6 +218,11 @@ test_that("a driver that gives the SQLSTATE is believed, whatever the words", {
   expect_equal(conditionMessage(withdrawn),
                "CarasLabDB:entryWithdrawn: worded otherwise enter it again")
   expect_caras(colony_refusal(coded("CLB11", "worded otherwise")), "colonyInMasterLog")
+  joined <- expect_caras(record_event_failure(coded(
+    "CLB14", "worded otherwise\n", "i SQLSTATE: CLB14\n", "i Hint: a person decides\n",
+    "i Context: PL/pgSQL function")), "workConflict")
+  expect_equal(conditionMessage(joined),
+               "CarasLabDB:workConflict: worded otherwise a person decides")
   other <- coded("23503", "the record cannot be stored: not the function's")
   expect_identical(tryCatch(record_event_failure(other), error = function(e) e), other)
 })
@@ -219,7 +256,9 @@ test_that("each function's error is recognised by how the server's message begin
     detailNotFound = paste("no detail row for event", EVENT, "(type birth)"),
     entryWithdrawn = paste("entry", EVENT, "has been withdrawn, so it cannot be corrected"),
     colonyInMasterLog = paste("colony records are entered in the master log until cut-over:",
-                              "subject SUBJ-ID-0123 was not added"))
+                              "subject SUBJ-ID-0123 was not added"),
+    workConflict = paste0("the work is recorded already as event ", EVENT, ", and this record ",
+                          "cannot join it: that event was retracted"))
   for (driver in DRIVERS) {
     for (i in seq_along(messages)) {
       error <- simpleError(paste0(driver, "ERROR:  ", messages[[i]], "\nDETAIL:  why\n",

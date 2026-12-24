@@ -553,18 +553,21 @@ server_refusal <- function(error) {
               CLB08 = "^the file is recorded as gone: ",
               CLB09 = "^no detail row for event ",
               CLB10 = "^entry [0-9a-f-]{36} has been withdrawn, so ",
-              CLB11 = "^colony records are entered in the master log until cut-over: ")
+              CLB11 = "^colony records are entered in the master log until cut-over: ",
+              CLB14 = paste0("^the work is recorded already as event [0-9a-f-]{36}, and this ",
+                             "record cannot join it: "))
   state <- sub("^RPostgres_error_", "", grep("^RPostgres_error_[0-9A-Z]{5}$", class(error), value = TRUE))
   if (!length(state)) state <- names(starts)[vapply(starts, grepl, logical(1), x = reason)]
   identifier <- c(CLB01 = "idConflict", CLB02 = "invalidValue", CLB04 = "fileWithdrawn",
                   CLB05 = "eventNotFound", CLB06 = "artifactNotFound", CLB07 = "checksumMismatch",
                   CLB08 = "fileRecordedGone", CLB09 = "detailNotFound",
-                  CLB10 = "entryWithdrawn", CLB11 = "colonyInMasterLog")[state[1]]
+                  CLB10 = "entryWithdrawn", CLB11 = "colonyInMasterLog",
+                  CLB14 = "workConflict")[state[1]]
   if (is.na(identifier)) return(NULL)
   detail <- grep("^(\\S )?(DETAIL|Detail): ", lines, value = TRUE)
   if (length(detail)) reason <- paste(reason, sub("^(\\S )?(DETAIL|Detail): +", "", detail[1]))
-  # Of these two the HINT says what a person does instead: it is kept.
-  if (state[1] %in% c("CLB10", "CLB11")) {
+  # Of these the HINT says what a person does instead: it is kept.
+  if (state[1] %in% c("CLB10", "CLB11", "CLB14")) {
     hint <- grep("^(\\S )?(HINT|Hint): ", lines, value = TRUE)
     if (length(hint)) reason <- paste(reason, sub("^(\\S )?(HINT|Hint): +", "", hint[1]))
   }
@@ -600,6 +603,19 @@ server_refusal <- function(error) {
 #   * An input artifact the database does not have is an error, or with
 #     missing_inputs = "skip" it is left out and listed in skipped_inputs, to
 #     be added later with add_event_input(..., if_exists = "skip").
+#   * With work_key, the name of the work itself as whatever did the work
+#     gives it (the same from every program that records that work; 1 to 200
+#     printable ASCII characters without a space, compared exactly): when
+#     another record of that work, under an id of its own, is an event of
+#     this type already, this one is a second record of the same work.
+#     Nothing is written, the outcome is "same_work" and event_id is that
+#     event's version in force; output_ids has NA for a file no active row
+#     describes (the first record did not name it), and skipped_inputs and
+#     skipped_replaces say what this record names that the event does not
+#     have, so that it can be added to that event. The two records are not
+#     compared and the first stands, except that a retracted event, or a
+#     session_id or subject_id that is not the event's, is
+#     CarasLabDB_workConflict, nothing written.
 # Any other database error reaches the caller as the driver's error.
 # Nothing is written unless everything is.
 #
@@ -612,17 +628,27 @@ server_refusal <- function(error) {
 # session_id, attributes and replaces. Any other name is an error: names
 # become column names.
 #
-# Returns a list: event_id, outcome ("inserted" or "existing"), output_ids
-# (one per output: the row that now describes that file; NA if none),
-# unchanged (one logical per output), skipped_inputs, skipped_replaces.
+# Returns a list: event_id, outcome ("inserted", "existing", or with work_key
+# "same_work"), output_ids (one per output: the row that now describes that
+# file; NA if none), unchanged (one logical per output), skipped_inputs,
+# skipped_replaces.
 CarasLabDB$set("public", "record_event", function(
     event_type, event_id, digest, occurred_at, subject_id = NULL, session_id = NULL,
     notes = NULL, attributes = NULL, recorded_by = NULL, recorded_at = NULL,
-    detail = list(), inputs = list(), outputs = list(), missing_inputs = "error") {
+    detail = list(), inputs = list(), outputs = list(), missing_inputs = "error",
+    work_key = NULL) {
   columns <- record_event_columns(event_type)
   if (!is.character(missing_inputs) || length(missing_inputs) != 1L ||
         !(missing_inputs %in% c("error", "skip"))) {
     invalid("missing_inputs must be one of: error, skip.")
+  }
+  # As lab.fn_record_event and lab.event's CHECK hold it: compared byte for
+  # byte, so only characters that have one spelling (useBytes: a character
+  # outside ASCII is never taken for one inside it).
+  work_key <- as_text(work_key, "work_key")
+  if (!is.null(work_key) && !grepl("^[\\x21-\\x7e]{1,200}$", work_key, perl = TRUE, useBytes = TRUE)) {
+    invalid("work_key must be 1 to 200 printable ASCII characters without a space (got '",
+            work_key, "').")
   }
   event_id <- check_uuid(event_id, "event_id")
   if (is.null(event_id)) invalid("event_id is required: the caller mints the event's id.")
@@ -692,6 +718,7 @@ CarasLabDB$set("public", "record_event", function(
   if (is_provided(attributes)) record$attributes <- empty_as_object(attributes)
   record <- set_if(record, "recorded_by", private$by(recorded_by, "recorded_by"))
   record <- set_if(record, "recorded_at", as_time(recorded_at, "recorded_at"))
+  record <- set_if(record, "work_key", work_key)
   # An empty list is {} here, as everywhere a jsonb object is expected.
   record$detail <- if (length(detail)) detail else json_text("{}")
   record$inputs <- edges

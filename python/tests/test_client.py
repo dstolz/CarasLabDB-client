@@ -1940,6 +1940,86 @@ def test_record_event_errors_carry_the_databases_reason(world):
     assert "client_digest" in str(info.value)
 
 
+def test_record_event_of_work_another_record_recorded(world):
+    """Two records of one piece of work, each under an id of its own, are one event."""
+    db = world.db
+    raw = world.artifact(world.recording(), "raw.dat")
+    late = world.artifact(world.recording(occurred_at=when(9)), "late.dat")
+    work = "curation:" + new_id() + ":2026-07-02T15:30:00.000+00:00"
+    path = f"{world.subject}/s1/sort/"
+    first_id, first_file = new_id(), new_id()
+    first = record(world, first_id, sha("first record"), work_key=work,
+                   inputs=[{"artifact_id": raw}], attributes={"client": "first"},
+                   outputs=[{"artifact_id": first_file, "storage_root_id": world.root,
+                             "relative_path": path + "clusters.npy", "checksum": sha("c1")}])
+    assert first["outcome"] == "inserted" and first["event_id"] == first_id
+    assert db.get_events(event_id=first_id)[0]["attributes"] == {
+        "client": "first", "client_digest": sha("first record"), "work_key": work}
+
+    counts = lambda: tuple(db.run_query(f"SELECT count(*) AS n FROM lab.{t}")[0]["n"]  # noqa: E731
+                           for t in ("event", "artifact", "event_input", "artifact_disposition"))
+    before = counts()
+    second = dict(work_key=work, attributes={"client": "second"}, notes="found afterwards",
+                  inputs=[{"artifact_id": raw}, {"artifact_id": late}],
+                  outputs=[{"storage_root_id": world.root, "relative_path": path + "clusters.npy",
+                            "checksum": sha("c1").upper(), "replaces": raw},
+                           {"storage_root_id": world.root, "relative_path": path + "info.tsv",
+                            "checksum": sha("i1")}])
+    second_id = new_id()
+    out = record(world, second_id, sha("second record"), **second)
+    assert out == {"event_id": first_id, "outcome": "same_work",
+                   "output_ids": [first_file, None], "unchanged": [True, False],
+                   "skipped_inputs": [late], "skipped_replaces": [raw]}
+    assert counts() == before and len(db.get_events(event_id=second_id)) == 0
+    assert db.get_events(event_id=first_id)[0]["attributes"]["client"] == "first"
+    assert record(world, second_id, sha("second record"), **second) == out
+    # The first record sent again is its own event still.
+    assert record(world, first_id, sha("first record"), work_key=work)["outcome"] == "existing"
+    # The same key under another type of event is other work.
+    other = db.record_event("behavior", event_id=new_id(), digest=sha("behavior"),
+                            occurred_at=when(12), subject_id=world.subject, work_key=work)
+    assert other["outcome"] == "inserted"
+
+    # A record of the work that names another session is refused, with the reason.
+    elsewhere = db.add_session(subject_id=world.subject, label="s2", storage_root_id=world.root,
+                               relative_path=f"{world.subject}/s2")
+    with raises("workConflict") as info:
+        record(world, second_id, sha("second record"), **dict(second, session_id=elsewhere))
+    assert (f"the work is recorded already as event {first_id}, and this record cannot join it: "
+            f"that event is of session {world.session}, this record of session {elsewhere} "
+            "Nothing was written. A person decides") in str(info.value)
+    assert counts()[0] == before[0] + 1
+
+    # A correction of the event is still that work; a retraction refuses it.
+    corrected = db.supersede_event(first_id, notes="checked")
+    again = record(world, second_id, sha("second record"), **second)
+    assert (again["outcome"], again["event_id"]) == ("same_work", corrected)
+    db.retract_event(corrected, "entered in error")
+    with raises("workConflict") as info:
+        record(world, second_id, sha("second record"), **second)
+    assert "that event was retracted" in str(info.value)
+    assert len(db.get_events(event_id=second_id, active_only=False)) == 0
+
+
+def test_record_event_work_key_is_checked_before_anything_is_sent(world):
+    for bad in ("two words", "", "caf\u00e9", "k" * 201, "tab\there"):
+        with raises("invalidValue") as info:
+            record(world, new_id(), sha("bad key"), work_key=bad)
+        assert "work_key" in str(info.value) and "the record cannot be stored" not in str(info.value)
+    with raises("invalidValue"):
+        record(world, new_id(), sha("bad key"), work_key=7)
+    # What only the database refuses: the key given among the attributes.
+    with raises("invalidValue") as info:
+        record(world, new_id(), sha("bad key"), attributes={"work_key": "mine"})
+    assert "work_key is a member of the record itself" in str(info.value)
+    # None is "not given", and a record without a key is stored without one.
+    event = new_id()
+    assert record(world, event, sha("no key"), work_key=None)["outcome"] == "inserted"
+    assert "work_key" not in world.db.get_events(event_id=event)[0]["attributes"]
+    longest = "k" * 200
+    assert record(world, new_id(), sha("long key"), work_key=longest)["outcome"] == "inserted"
+
+
 # ---------------------------------------------------------------------------
 # Directory searches
 # ---------------------------------------------------------------------------

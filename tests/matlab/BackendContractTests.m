@@ -23,6 +23,9 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
     %       (filed) and one that does not (held), and sessions with empty files,
     %       each an event of its own; an input that comes late, of an
     %       event corrected since or under an id the database never has;
+    %       two records of one piece of work (WorkKey=), one event, with
+    %       what the second names beyond the first added to that event, and
+    %       a record of work whose event was retracted refused;
     %     - what a backend refuses: a Detail field that is not a column, an
     %       id sent again with another digest, a disposition the policy does
     %       not allow, two outputs that are one file, a new file of an
@@ -212,6 +215,21 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
                 Sha256=labclient.fileSha256(f), Root=tc.Root, Rel=tc.rel(name));
         end
 
+        function it = derived(tc, name, f, id)
+            %derived  File F, NAME of this test, as a derived item with artifact id ID.
+            it = labclient.Bundles.item(f, Role="derived", Kind="result", ArtifactId=id, ...
+                Sha256=labclient.fileSha256(f), Root=tc.Root, Rel=tc.rel(name));
+        end
+
+        function b = workOf(tc, work, who, outputs, inputs)
+            %workOf  A sealed analysis record about this test's subject that names its work WORK, as program WHO wrote it.
+            b = labclient.Bundles.seal(labclient.Bundles.event(Tool="contract", EventId=labclient.Bundles.newId(), ...
+                EventType="analysis", OccurredAt=BackendContractTests.At, ...
+                Detail=struct("pipeline_name", "contract/" + who, "status", "succeeded"), ...
+                Attributes=struct("made_by", "BackendContractTests", "record", who), ...
+                Outputs=outputs, Inputs=inputs, SubjectId=tc.Subject, WorkKey=work));
+        end
+
         function n = trialsOf(tc, eventId)
             %trialsOf  trials_completed of behavior event EVENTID as it is stored.
             if isa(tc.Be, "labclient.FakeBackend")
@@ -385,6 +403,85 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
             tc.verifyTrue(any(string(L.artifact_id) == inId), "the edge the lost answer would have queued");
             E = labclient.Outbox.list();
             tc.verifyEmpty(E.id(E.type == "edges" & E.state == "pending"), "nothing waits");
+        end
+
+        function workTwoRecordsNameIsOneEvent(tc, Kind)
+            % Two programs record one piece of work, each under an id of its own, and say so by
+            % the work's key. The backend keeps one event: the second record is told the first
+            % one's (same_work) and writes nothing, and what it names that the first did not -- a
+            % file, an input -- the sender adds to that event. A work whose event was retracted
+            % takes no second record.
+            tc.start(Kind);
+            work = "contract:" + tc.Key + ":2026-11-18T14:00:00.000+00:00";
+            [readEv, readId, readFile] = tc.behavior("sort/read.mat", 3);   % a file of an event of its own, read by the second record only
+            tc.send(readEv);
+            tc.assertEqual(labclient.Outbox.stateOf(readEv.bundle_id), "done", tc.said(readEv.bundle_id));
+            fc = tc.file("sort/clusters.npy", 1);
+            fi = tc.file("sort/info.tsv", 2);
+            a1 = labclient.Bundles.newId();      % the file as the first record names it
+            a2 = labclient.Bundles.newId();      % the same file, under the id the second record minted for it
+            aInfo = labclient.Bundles.newId();   % a file only the second record names
+            first = tc.workOf(work, "first", tc.derived("sort/clusters.npy", fc, a1), labclient.Bundles.noItems());
+            second = tc.workOf(work, "second", ...
+                [tc.derived("sort/clusters.npy", fc, a2), tc.derived("sort/info.tsv", fi, aInfo)], ...
+                tc.item("sort/read.mat", readFile, readId));
+            tc.send(first);
+            tc.assertEqual(labclient.Outbox.stateOf(first.bundle_id), "done", tc.said(first.bundle_id));
+            tc.assertEqual(height(tc.Be.eventRows(struct("EventId", first.bundle_id))), 1, "the first record's event");
+
+            tc.send(second);
+            labclient.Sync.flush(Budget=30);   % what the second record left to add, had the first tick not reached it
+            tc.verifyEqual(labclient.Outbox.stateOf(second.bundle_id), "done", tc.said(second.bundle_id));
+            reason = labclient.Outbox.note(second.bundle_id, "done").reason;
+            tc.verifySubstring(reason, "this work is in the database already, as event " + first.bundle_id);
+            tc.verifyEqual(height(tc.Be.eventRows(struct("EventId", second.bundle_id, "ActiveOnly", false))), 0, ...
+                "no second event of the work");
+            tc.verifyEqual(height(tc.Be.artifacts(struct("ArtifactId", a1))), 1, "the file the first record registered");
+            tc.verifyEqual(height(tc.Be.artifacts(struct("ArtifactId", a2))), 0, "is not registered again");
+            tc.verifyEqual(tc.presentAt("sort/clusters.npy"), a1);
+
+            % what the second record named and the first did not is added to the first one's event
+            L = labclient.Outbox.list();
+            F = L(L.type == "files", :);
+            tc.assertEqual(height(F), 1, "a files record for the file that event did not have");
+            tc.verifyEqual(F.state, "done", tc.said(F.id));
+            tc.verifyEqual(labclient.Outbox.read(F.id).record.event_id, string(first.bundle_id));
+            I = tc.Be.artifacts(struct("ArtifactId", aInfo));
+            tc.assertEqual(height(I), 1, "the file only the second record named is registered");
+            tc.verifyEqual(string(I.produced_by_event_id(1)), string(first.bundle_id), ...
+                "as a file of the event that records the work");
+            tc.verifyEqual(tc.presentAt("sort/info.tsv"), aInfo);
+            E = L(L.type == "edges", :);
+            tc.assertEqual(height(E), 1, "an edges record for the input that event had no edge to");
+            tc.verifyEqual(E.state, "done", tc.said(E.id));
+            tc.verifyEqual(labclient.Outbox.read(E.id).record.event_id, string(first.bundle_id));
+            up = tc.Be.lineage(a1, "up");
+            tc.verifyTrue(any(string(up.artifact_id) == readId), "the input only the second record named is the event's");
+
+            % sent again, the second record is told the same and nothing is left to add
+            labclient.Outbox.move(second.bundle_id, "pending", Reason="sent again by the test");
+            labclient.Sync.flush(Budget=30);
+            tc.verifyEqual(labclient.Outbox.stateOf(second.bundle_id), "done", tc.said(second.bundle_id));
+            tc.verifySubstring(labclient.Outbox.note(second.bundle_id, "done").reason, ...
+                "this work is in the database already, as event " + first.bundle_id);
+            L = labclient.Outbox.list();
+            tc.verifyEqual(nnz(L.type == "files"), 1, "no second files record");
+            tc.verifyEqual(nnz(L.type == "edges"), 1, "no second edges record");
+            tc.verifyEqual(height(tc.Be.artifacts(struct("StorageRootId", tc.RootId, "RelativePath", tc.rel("sort/info.tsv")))), 1);
+            tc.verifyEqual(height(tc.Be.eventRows(struct("EventId", second.bundle_id, "ActiveOnly", false))), 0);
+
+            % the event retracted: the work is not entered again behind the retraction
+            tc.retract(first.bundle_id);
+            aLate = labclient.Bundles.newId();
+            third = tc.workOf(work, "third", tc.derived("sort/late.tsv", tc.file("sort/late.tsv", 4), aLate), ...
+                labclient.Bundles.noItems());
+            tc.send(third);
+            tc.verifyEqual(labclient.Outbox.stateOf(third.bundle_id), "failed", tc.said(third.bundle_id));
+            tc.verifySubstring(labclient.Outbox.note(third.bundle_id, "failed").reason, ...
+                "the work is recorded already as event " + first.bundle_id + ...
+                ", and this record cannot join it: that event was retracted");
+            tc.verifyEqual(height(tc.Be.artifacts(struct("ArtifactId", aLate))), 0, "nothing of it is written");
+            tc.verifyEqual(height(tc.Be.eventRows(struct("EventId", third.bundle_id, "ActiveOnly", false))), 0);
         end
 
         function aWeighingIsTheSubjectsLatestWeight(tc, Kind)
