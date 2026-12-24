@@ -170,6 +170,16 @@ classdef Api
     %          updateVariableDefinition write only if the row still holds it,
     %          decided in the statement that writes, else
     %          CarasLabDB:rowChanged with nothing written.
+    %     25   Work that two programs record is one event: Bundles.event
+    %          takes WorkKey= (the name of the work itself, the same from
+    %          every program; Bundles.isWorkKey; a record without one is
+    %          byte for byte what it was), as do CarasLabDB.recordEvent and
+    %          a backend's recordEvent (req.WorkKey). The record that
+    %          arrives second is answered "same_work" with the event that
+    %          records the work (out.EventId), nothing written; the sender
+    %          then adds to that event the inputs and files it lacks. A
+    %          work whose event was retracted, or that is of another
+    %          session or subject, is CarasLabDB:workConflict.
     %
     %   The version is about what programs call. The format of a record
     %   (labclient.Bundles.Format) and the schema of the database
@@ -180,7 +190,7 @@ classdef Api
     %   See also labclient.Bundles, labclient.Sync, labclient.CarasBackend.
 
     properties (Constant)
-        Version = 24   % see the list above when this changes, and add to it
+        Version = 25   % see the list above when this changes, and add to it
     end
 
     methods (Static)

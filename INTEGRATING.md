@@ -358,6 +358,34 @@ some out; it does not give one of them another name or another meaning.
   id it never has, and every later record that names it points at nothing
   (only an input that also has its `sha256` is still found, by its place and
   its bytes).
+- **Work another program may record too** names itself. Some work is seen by
+  two programs: the one that did it, and one that finds its files afterwards
+  and records what it finds. Each mints an event id of its own, so only the
+  work can say that the two records are one. Such a record carries a work
+  key, `WorkKey=` of `labclient.Bundles.event` (`work_key=` of `record_event`
+  in Python and R; needs `useLabClient(25)`):
+  - The key is made of what the work itself wrote down, where every program
+    that may record it can read it: an identifier of the run or the save and
+    its time, from a log the work leaves beside its files. Never something
+    only one program knows (an id it minted for its record), never a path or
+    a name of one computer, never the time a program happened to look.
+  - Every program builds it the same way, character for character: it is 1
+    to 200 printable ASCII characters without a space
+    (`labclient.Bundles.isWorkKey`), compared exactly. Begin it with a word
+    for the kind of work, so that two kinds never share a key, and write a
+    time as its text in the log, not converted.
+  - A record of work that only this program can ever record carries none.
+    One without a key is the record it always was.
+  - The database keeps one event per work. The record that arrives second
+    writes nothing and is sent like any other: its note, kept with the sent
+    record, names the event the work is recorded as, and the inputs and
+    files that event lacks follow as records of their own, added to that
+    event. The two records are not compared, and the first stands.
+  - A work whose event was retracted, or that the other record filed under
+    another session or subject, is refused (`CarasLabDB:workConflict`) and
+    the record fails with the database's reason. That is a person's to
+    decide (correct that event, or discard this record): do not send it
+    again under another key.
 - **Not recorded:** a test mode, a preview, a simulation, an autosave.
 
 ### When it is recorded and sent
@@ -499,3 +527,4 @@ db.updateSubject("SUBJ-ID-0123", Notes=typed, Expect=struct("notes", T.notes(1))
 | A file is *unreadable* in the Database window | It was cut short or damaged and is no record any more: nothing sends it. Look at it (Details), record the work again if it was not sent, then discard it |
 | The client lacks a field, an event type or a method you need | Say so and stop there. It is a change to the client, and perhaps to the server, that the lab decides on. Do not put the data into `notes` or `attributes` to get past it |
 | The server refuses something | Its message says why. Fix what makes the record |
+| A record is *failed* with "the work is recorded already as event ..., and this record cannot join it" | Another program recorded that work first, and its event was retracted or is of another session or subject (`CarasLabDB:workConflict`). A person compares the two, then corrects that event or discards this record. Do not change the key to get past it |

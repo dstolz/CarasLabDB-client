@@ -58,10 +58,11 @@ _SERVER_ERRORS = {"CLB01": "idConflict", "CLB02": "invalidValue", "CLB04": "file
                   "CLB05": "eventNotFound", "CLB06": "artifactNotFound",
                   "CLB07": "checksumMismatch", "CLB08": "fileRecordedGone",
                   "CLB09": "detailNotFound", "CLB10": "entryWithdrawn",
-                  COLONY_IN_MASTER_LOG: "colonyInMasterLog"}
+                  COLONY_IN_MASTER_LOG: "colonyInMasterLog",
+                  "CLB14": "workConflict"}
 
 # Those whose HINT says what a person does instead: it is part of the message.
-_WITH_HINT = ("CLB10", COLONY_IN_MASTER_LOG)
+_WITH_HINT = ("CLB10", COLONY_IN_MASTER_LOG, "CLB14")
 
 
 def own_error(exc: Exception) -> Exception:

@@ -768,20 +768,50 @@ classdef Sync
                 "OccurredAt", labclient.Sync.parseTime(ev.occurred_at), "SubjectId", subject, "SessionId", sid, ...
                 "Notes", ev.notes, "AttributesJson", attr, "RecordedBy", person, "Detail", d, ...
                 "Inputs", ins, "Outputs", outs);
+            if isfield(ev, "work_key")
+                % the work itself, for work another program may record too
+                if ~(ischar(ev.work_key) || (isstring(ev.work_key) && isscalar(ev.work_key)))
+                    % never made text of here: string(7) would be a key nobody gave
+                    state = "held";
+                    reason = "Its work key is not text: it cannot be sent as the name of its work.";
+                    return
+                end
+                if strlength(string(ev.work_key)) > 0
+                    req.WorkKey = string(ev.work_key);
+                end
+            end
             out = be.recordEvent(req);
             state = "done";
+            target = string(ev.event_id);   % the event this record is in the database as
             if out.Outcome == "existing"
                 reason = "already in the database";
+            elseif out.Outcome == "same_work"
+                % Another record of this work, under an id of its own, is the
+                % event: the database wrote nothing of this one. What this
+                % record names that the event lacks is added to that event.
+                target = string(out.EventId);
+                reason = "this work is in the database already, as event " + target + ...
+                    " (another record of it); nothing of this record was written";
             else
                 reason = "sent";
             end
             skipped = reshape(string(out.SkippedInputs), 1, []);
             if ~isempty(skipped)
                 items = b.record.inputs(ismember([b.record.inputs.artifact_id], skipped));
-                labclient.Outbox.put(labclient.Bundles.edges(Tool=b.tool, EventId=ev.event_id, Inputs=items, ...
+                labclient.Outbox.put(labclient.Bundles.edges(Tool=b.tool, EventId=target, Inputs=items, ...
                     CapturedBy=b.captured_by));
                 reason = reason + sprintf("; %d input(s) sent later, when their files are in the database", ...
                     numel(skipped));
+            end
+            if out.Outcome == "same_work"
+                ids = reshape(string(out.OutputIds), 1, []);
+                absent = ismissing(ids) | strlength(ids) == 0;   % no active row describes the file
+                if any(absent) && numel(absent) == numel(b.record.outputs)
+                    labclient.Outbox.put(labclient.Bundles.files(Tool=b.tool, EventId=target, ...
+                        Outputs=b.record.outputs(absent), CapturedBy=b.captured_by));
+                    reason = reason + sprintf("; %d file(s) that record did not name, sent as files of that event", ...
+                        nnz(absent));
+                end
             end
             if ~isempty(out.SkippedReplaces)
                 reason = reason + sprintf("; %d replaced file(s) not in the database, not marked replaced", ...

@@ -10,7 +10,9 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
 %   number's digits, its answer returned, its refusals named; against the
 %   database safe to send again, an id reused for another record refused, a
 %   file already registered not registered twice, inputs the database does
-%   not have yet skipped and added later with addEventInput(IfExists="skip")), JSON text sent as written
+%   not have yet skipped and added later with addEventInput(IfExists="skip"); work that two
+%   programs record named by WorkKey=, its second record answered "same_work" with the event
+%   that records it and nothing written, or refused as CarasLabDB:workConflict), JSON text sent as written
 %   (CarasLabDB.jsonText, CarasLabDBJson.withMember), the file-location
 %   filters of getArtifacts / getSessions, file dispositions and
 %   recordArtifactMove (a file found at another path), recordArtifactCopy
@@ -465,6 +467,72 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             tc.verifyEqual(out.OutputIds, "");
         end
 
+        function recordEventNamesItsWorkOnlyWhenGiven(tc)
+            % WorkKey= is a member of the record, work_key, sent only when given; a key of another
+            % shape is refused before anything is sent, as is one put among the attributes
+            [db, conn] = ClientApiTests.recordingDb();
+            conn.Results("fn_record_event") = ClientApiTests.answer("inserted", ClientApiTests.OutputId);
+            t = datetime(2026, 11, 14, 9, 0, 0, "TimeZone", "UTC");
+            a = ClientApiTests.goodArgs(t);
+            ClientApiTests.send(db, a);
+            [rec, text] = ClientApiTests.sentRecord(conn);
+            tc.verifyFalse(isfield(rec, "work_key"), "none given: none sent");
+            tc.verifyFalse(contains(text, "work_key"));
+            a.WorkKey = string(missing);
+            ClientApiTests.send(db, a);
+            rec = ClientApiTests.sentRecord(conn);
+            tc.verifyFalse(isfield(rec, "work_key"), "a missing string is not given");
+
+            key = "curation:0f8a2a5e:2026-11-14T14:00:00.000+00:00";
+            a.WorkKey = key;
+            ClientApiTests.send(db, a);
+            rec = ClientApiTests.sentRecord(conn);
+            tc.verifyEqual(string(rec.work_key), key, "sent as given");
+            tc.verifyFalse(isfield(rec, "attributes"), "a member of the record itself, not of its attributes");
+            a.WorkKey = string(repmat('k', 1, 200));
+            ClientApiTests.send(db, a);
+            rec = ClientApiTests.sentRecord(conn);
+            tc.verifyEqual(strlength(string(rec.work_key)), 200, "200 characters are a key");
+
+            conn.clearLog();
+            for bad = ["two words", "", " lead", "caf" + char(233), "tab" + char(9) + "x", string(repmat('k', 1, 201))]
+                a.WorkKey = bad;
+                tc.verifyError(@() ClientApiTests.send(db, a), "CarasLabDB:invalidValue", "'" + bad + "'");
+            end
+            a = ClientApiTests.goodArgs(t);
+            a.Attributes = struct("work_key", "mine");
+            tc.verifyError(@() ClientApiTests.send(db, a), "CarasLabDB:invalidValue");
+            a.Attributes = CarasLabDB.jsonText('{"work_key": "mine"}');
+            tc.verifyError(@() ClientApiTests.send(db, a), "CarasLabDB:invalidJson");
+            tc.verifyEmpty(conn.Log, "nothing is sent for a record that fails its checks");
+        end
+
+        function recordEventReturnsTheEventThatRecordsTheWork(tc)
+            % same_work: another record of the work is the event already. The answer's event is
+            % that one, not the id this record minted; a file no active row describes is ""
+            [db, conn] = ClientApiTests.recordingDb();
+            first = "0f8a2a5e-6c1b-4c1e-9d0e-3a1b2c3d4e20";
+            other = "0f8a2a5e-6c1b-4c1e-9d0e-3a1b2c3d4eff";
+            conn.Results("fn_record_event") = table('{"event_id":"' + first + '","outcome":"same_work","outputs":[' + ...
+                '{"artifact_id":"' + ClientApiTests.OutputId + '","unchanged":true},{"artifact_id":null,"unchanged":false}],' + ...
+                '"skipped_inputs":["' + ClientApiTests.InputId + '"],"skipped_replaces":[]}', 'VariableNames', {'answer'});
+            t = datetime(2026, 11, 14, 9, 0, 0, "TimeZone", "UTC");
+            a = ClientApiTests.goodArgs(t);
+            a.Outputs(2) = struct("artifact_id", other, "storage_root_id", 1, "relative_path", "S-1/s/g.mat", ...
+                "checksum", string(repmat('b', 1, 64)), "size_bytes", 4, "role", "derived", "format", "mat");
+            a.WorkKey = "curation:0f8a2a5e";
+            out = ClientApiTests.send(db, a);
+            tc.verifyEqual(out.Outcome, "same_work");
+            tc.verifyEqual(out.EventId, first, "the event that records the work");
+            tc.verifyNotEqual(out.EventId, ClientApiTests.EventId);
+            tc.verifyEqual(out.OutputIds, [ClientApiTests.OutputId; ""]);
+            tc.verifyEqual(out.Unchanged, [true; false]);
+            tc.verifyEqual(out.SkippedInputs, ClientApiTests.InputId);
+            tc.verifyEmpty(out.SkippedReplaces);
+            tc.assertSize(conn.Log, [1 1]);
+            tc.verifyEqual(conn.Commits, 1);
+        end
+
         function recordEventSendsEveryNumberWithAllItsDigits(tc)
             [db, conn] = ClientApiTests.recordingDb();
             conn.Results("fn_record_event") = ClientApiTests.answer("inserted", ClientApiTests.OutputId);
@@ -498,6 +566,7 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
                 "the record cannot be stored: detail.pipeline_id: must be a uuid", "CLB02", "CarasLabDB:invalidValue"
                 "event " + id + " is in the database already as a different record (digest 00, not 11)", "CLB01", "CarasLabDB:idConflict"
                 "outputs[0]: no active row describes the file S-1/s/f.mat (storage root 1)", "CLB04", "CarasLabDB:fileWithdrawn"
+                "the work is recorded already as event " + id + ", and this record cannot join it: that event was retracted", "CLB14", "CarasLabDB:workConflict"
                 };
             for k = 1:size(cases, 1)
                 % the identifier carries the SQLSTATE, or only the message tells (as with the driver)
@@ -1042,6 +1111,84 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             other{2 * at} = string(repmat('1', 1, 64));
             tc.verifyError(@() db.recordEvent("analysis", other{:}), "CarasLabDB:idConflict");
             tc.verifyEqual(fx.counts(), after);
+        end
+
+        function recordEventOfWorkAnotherRecordRecorded(tc)
+            % Two records of one piece of work, each under an id of its own, are one event: the
+            % second writes nothing and is told the first one's event and what that event lacks.
+            db = tc.requireDb();
+            fx = tc.Fx;
+            w = fx.makeWorld("work", 2);
+            work = "mtest:" + w.Key + ":2026-11-14T14:00:00.000+00:00";
+            [args, ids] = ClientApiTests.analysisRecord(fx, w);
+            args = [args, {"WorkKey", work, "Attributes", struct("client", "first")}];
+            out = db.recordEvent("analysis", args{:});
+            tc.verifyEqual(out.Outcome, "inserted");
+            tc.verifyEqual(out.EventId, ids.EventId);
+            tc.verifyEqual(string(fx.scalar("SELECT attributes->>'work_key' FROM lab.event " + ...
+                "WHERE event_id = " + LabScratchDb.quote(ids.EventId))), work, "the event keeps the key of its work");
+
+            % The second record: the first one's file (with a row it says it replaced), a file the
+            % first did not name, and an input the first event has no edge to.
+            [args2, ids2] = ClientApiTests.analysisRecord(fx, w, Path=ids.Path, Checksum=ids.Checksum, ...
+                InputId=w.ArtifactIds(2), Replaces=w.ArtifactIds(1));
+            at = 2 * find(cellfun(@(x) isequal(string(x), "Outputs"), args2(1:2:end)));
+            extra = args2{at};
+            extra.artifact_id = ClientApiTests.newId(fx);
+            extra.relative_path = "mt/" + w.Key + "/info-" + fx.next() + ".tsv";
+            extra.checksum = string(fx.checksum(fx.next()));
+            extra.replaces = [];   % it took no file's place
+            args2{at} = [args2{at}, extra];
+            args2 = [args2, {"WorkKey", work, "Attributes", struct("client", "second"), "Notes", "found afterwards"}];
+            before = fx.counts();
+            second = db.recordEvent("analysis", args2{:});
+            tc.verifyEqual(second.Outcome, "same_work");
+            tc.verifyEqual(second.EventId, ids.EventId, "the event that records the work");
+            tc.verifyEqual(second.OutputIds, [ids.OutputId; ""], "the row of the file that is there; none for the other");
+            tc.verifyEqual(second.Unchanged, [true; false]);
+            tc.verifyEqual(second.SkippedInputs, w.ArtifactIds(2), "the input that event has no edge to");
+            tc.verifyEqual(second.SkippedReplaces, w.ArtifactIds(1), "the replacement nobody recorded");
+            tc.verifyEqual(fx.counts(), before, "nothing was written");
+            tc.verifyEmpty(db.getEvents(EventId=ids2.EventId, ActiveOnly=false), "no second event");
+            tc.verifyEqual(string(fx.scalar("SELECT attributes->>'client' FROM lab.event " + ...
+                "WHERE event_id = " + LabScratchDb.quote(ids.EventId))), "first", "the first record stands");
+            tc.verifyEqual(db.recordEvent("analysis", args2{:}), second, "the same answer every time");
+            tc.verifyEqual(db.recordEvent("analysis", args{:}).Outcome, "existing", ...
+                "the first record, sent again, is its own event");
+
+            % The key is per type of event.
+            behavior = db.recordEvent("behavior", EventId=ClientApiTests.newId(fx), Digest=string(fx.checksum(fx.next())), ...
+                OccurredAt=datetime(2026, 11, 14, 10, 0, 0, "TimeZone", "UTC"), SubjectId=w.SubjectId, WorkKey=work);
+            tc.verifyEqual(behavior.Outcome, "inserted");
+
+            % A record of the work that names another session is refused, with the reason.
+            elsewhere = db.addSession(SubjectId=w.SubjectId, Label="sess2-" + w.Key, ...
+                StorageRootId=fx.RootId, RelativePath="mt/" + w.Key + "-2");
+            other = args2;
+            at = 2 * find(cellfun(@(x) isequal(string(x), "SessionId"), other(1:2:end)));
+            other{at} = elsewhere;
+            before = fx.counts();
+            err = ClientApiTests.caught(@() db.recordEvent("analysis", other{:}));
+            tc.assertNotEmpty(err, "a record of the work that names another session");
+            tc.verifyEqual(string(err.identifier), "CarasLabDB:workConflict");
+            tc.verifySubstring(string(err.message), "the work is recorded already as event " + ids.EventId + ...
+                ", and this record cannot join it: that event is of session " + w.SessionId + ...
+                ", this record of session " + elsewhere);
+            tc.verifyEqual(fx.counts(), before, "nothing was written");
+
+            % A correction of the event is still that work; a retraction refuses it.
+            corrected = string(db.supersedeEvent(ids.EventId));
+            again = db.recordEvent("analysis", args2{:});
+            tc.verifyEqual(again.Outcome, "same_work");
+            tc.verifyEqual(again.EventId, corrected, "the version in force");
+            tc.verifyNotEqual(again.OutputIds(1), "", "the file's row in force");
+            tc.verifyEqual(again.OutputIds(2), "");
+            db.retractEvent(corrected, "ClientApiTests: entered in error");
+            err = ClientApiTests.caught(@() db.recordEvent("analysis", args2{:}));
+            tc.assertNotEmpty(err, "a record of work whose event was retracted");
+            tc.verifyEqual(string(err.identifier), "CarasLabDB:workConflict");
+            tc.verifySubstring(string(err.message), "that event was retracted");
+            tc.verifyEmpty(db.getEvents(EventId=ids2.EventId, ActiveOnly=false), "and nothing of it was written");
         end
 
         function recordEventReusesARegisteredFile(tc)

@@ -7,6 +7,7 @@ import decimal
 import hashlib
 import math
 import numbers
+import re
 import uuid
 from typing import Any, Mapping, Sequence
 
@@ -14,6 +15,10 @@ from . import _values as V
 from ._errors import CarasLabDBError, warn
 from ._reference import _set
 from ._rows import Rows
+
+# A record's work_key, as lab.fn_record_event and lab.event's CHECK hold it:
+# compared byte for byte, so only characters that have one spelling.
+_WORK_KEY_RE = re.compile(r"[\x21-\x7e]{1,200}")
 
 _OUTPUT_COLUMNS = ("artifact_id", "storage_root_id", "relative_path", "checksum",
                    "checksum_algo", "size_bytes", "role", "format", "subject_id",
@@ -599,7 +604,8 @@ class Events:
                      notes: str | None = None, attributes: Any = None,
                      recorded_by: str | None = None, recorded_at: Any = None,
                      detail: Mapping | None = None, inputs: Sequence[Mapping] = (),
-                     outputs: Sequence[Mapping] = (), missing_inputs: str = "error") -> dict:
+                     outputs: Sequence[Mapping] = (), missing_inputs: str = "error",
+                     work_key: str | None = None) -> dict:
         """Write an event, its input edges and its output files once, as one transaction.
 
             out = db.record_event(
@@ -631,6 +637,20 @@ class Events:
             missing_inputs="skip" it is left out and listed in
             "skipped_inputs", to be added later with
             add_event_input(..., if_exists="skip").
+          * With work_key, the name of the work itself as whatever did the
+            work gives it (the same from every program that records that
+            work; 1 to 200 printable ASCII characters without a space,
+            compared exactly): when another record of that work, under an
+            id of its own, is an event of this type already, this one is a
+            second record of the same work. Nothing is written, the outcome
+            is "same_work" and event_id is that event's version in force;
+            output_ids has None for a file no active row describes (the
+            first record did not name it), and skipped_inputs and
+            skipped_replaces say what this record names that the event does
+            not have, so that it can be added to that event. The two records
+            are not compared and the first stands, except that a retracted
+            event, or a session_id or subject_id that is not the event's, is
+            CarasLabDBError "workConflict", nothing written.
         Any other database error reaches the caller as it is. Nothing is
         written unless everything is.
 
@@ -643,12 +663,17 @@ class Events:
         role, format, subject_id, session_id, attributes and replaces. Any
         other key is an error: keys become column names.
 
-        Returns a dict: event_id, outcome ("inserted" or "existing"),
-        output_ids (one per output: the row that now describes that file),
-        unchanged (one bool per output), skipped_inputs, skipped_replaces.
+        Returns a dict: event_id, outcome ("inserted", "existing", or with
+        work_key "same_work"), output_ids (one per output: the row that now
+        describes that file; None only for "same_work"), unchanged (one bool
+        per output), skipped_inputs, skipped_replaces.
         """
         columns = V.record_event_columns(event_type)
         V.check_member(missing_inputs, ("error", "skip"), "missing_inputs")
+        work_key = V.as_text(work_key, "work_key")
+        if work_key is not None and not _WORK_KEY_RE.fullmatch(work_key):
+            raise V.invalid("work_key must be 1 to 200 printable ASCII characters without a "
+                            f"space (got {work_key!r}).")
         event_id = V.check_uuid(event_id, "event_id")
         if event_id is None:
             raise V.invalid("event_id is required: the caller mints the event's id.")
@@ -703,6 +728,7 @@ class Events:
         _set(record, "attributes", attributes)
         _set(record, "recorded_by", self._by(recorded_by, "recorded_by"))
         _set(record, "recorded_at", V.as_time(recorded_at, "recorded_at"))
+        _set(record, "work_key", work_key)
         record["detail"] = detail
         record["inputs"] = edges
         record["outputs"] = files

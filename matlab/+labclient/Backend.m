@@ -71,11 +71,17 @@ classdef (Abstract) Backend < handle
     %   environment_json and hardware_config_json as JSON text,
     %   labclient.Bundles.JsonDetail), Inputs (artifact_id, role) and
     %   Outputs (artifact_id, storage_root_id, relative_path, checksum,
-    %   size_bytes, role, format, attributes_json, replaces; "" for none).
-    %   OUT: EventId, Outcome ("inserted" | "existing"), OutputIds,
-    %   Unchanged, SkippedInputs, SkippedReplaces. Errors keep CarasLabDB's
-    %   identifiers (CarasLabDB:idConflict for an id sent before with other
-    %   content).
+    %   size_bytes, role, format, attributes_json, replaces; "" for none),
+    %   and optionally WorkKey (the name of the work, for work another
+    %   program may record too; absent or "" for none).
+    %   OUT: EventId, Outcome ("inserted" | "existing" | "same_work"),
+    %   OutputIds, Unchanged, SkippedInputs, SkippedReplaces. "same_work":
+    %   another record of that work is the event already, nothing was
+    %   written, EventId is that event's version in force and an OutputIds
+    %   element is "" for a file no active row describes. Errors keep
+    %   CarasLabDB's identifiers (CarasLabDB:idConflict for an id sent
+    %   before with other content, CarasLabDB:workConflict for work
+    %   recorded as an event the record cannot be a second record of).
     %
     %   S is the labclient.Settings struct. Errors whose identifier ends in
     %   ":Unreachable" mean the server could not be reached; any other

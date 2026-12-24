@@ -60,12 +60,25 @@ function out = recordEvent(obj, eventType, opts)
 %        Both happen when the run finished (Detail.finished_at, else
 %        OccurredAt). A "replaces" row the database does not have is an
 %        error, or with MissingInputs="skip" is listed in out.SkippedReplaces.
+%   With WorkKey, between steps 1 and 2: WorkKey names the work itself, as
+%   whatever did the work names it, the same from every program that
+%   records that work. When EventId is new and an event of this type
+%   records that work already -- another program's record of it, under an
+%   id of its own -- this record is a second record of the same work:
+%   nothing is written, out.Outcome is "same_work" and out.EventId is that
+%   event's version in force. out.OutputIds has "" for a file no active row
+%   describes (the first record did not name it), and out.SkippedInputs and
+%   out.SkippedReplaces say what this record names that the event does not
+%   have, so that it can be added to that event. The two records are not
+%   compared and the first stands, except that a retracted event, or a
+%   SessionId or SubjectId that is not the event's, is
+%   CarasLabDB:workConflict, nothing written: a person decides.
 %   Any failure rolls the whole transaction back: nothing is half written.
 %   The refusals the function raises itself keep their reason in the
 %   message and are named here: CarasLabDB:idConflict (SQLSTATE CLB01),
-%   CarasLabDB:invalidValue (CLB02: the record is not valid) and
-%   CarasLabDB:fileWithdrawn (CLB04). Any other database error reaches the
-%   caller as it is.
+%   CarasLabDB:invalidValue (CLB02: the record is not valid),
+%   CarasLabDB:fileWithdrawn (CLB04) and CarasLabDB:workConflict (CLB14).
+%   Any other database error reaches the caller as it is.
 %
 %   EventType is "analysis", "recording", "behavior" or "husbandry". Detail holds that
 %   type's detail columns, by their names in the server repository's design_docs/schema.sql:
@@ -111,13 +124,19 @@ function out = recordEvent(obj, eventType, opts)
 %   Optional Name=Value:
 %       SubjectId, SessionId, Notes, Attributes, RecordedBy (a person_id;
 %       default: the current person), RecordedAt, Detail, Inputs, Outputs,
-%       MissingInputs ("error" | "skip")
+%       MissingInputs ("error" | "skip"),
+%       WorkKey (the name of the work: 1 to 200 printable ASCII characters
+%       without a space, compared exactly; see above)
 %
 %   Returns struct OUT:
-%       EventId        the event's id
-%       Outcome        "inserted", or "existing" when the record was sent before
+%       EventId        the event's id; for "same_work", the event that
+%                      records the work (its version in force)
+%       Outcome        "inserted", "existing" when the record was sent
+%                      before, or with WorkKey "same_work" when another
+%                      record of that work is in the database
 %       OutputIds      string column, one per output: the row that now
-%                      describes that file (its own new row, or the existing one)
+%                      describes that file (its own new row, or the existing
+%                      one; "" for "same_work" when no active row does)
 %       Unchanged      logical column: the file was registered already
 %       SkippedInputs  string column: input artifact ids left out (MissingInputs="skip");
 %                      for "existing", the inputs the event has no edge to
@@ -143,6 +162,7 @@ function out = recordEvent(obj, eventType, opts)
         opts.Inputs struct = struct("artifact_id", {}, "role", {})
         opts.Outputs struct = struct("storage_root_id", {}, "relative_path", {}, "checksum", {})
         opts.MissingInputs (1,1) string {mustBeMember(opts.MissingInputs, ["error", "skip"])} = "error"
+        opts.WorkKey (1,1) string = string(missing)
     end
 
     % ---- check everything before any statement is sent -------------------
@@ -157,6 +177,14 @@ function out = recordEvent(obj, eventType, opts)
     end
     local_requireZone(opts.OccurredAt, "OccurredAt");
     local_requireZone(opts.RecordedAt, "RecordedAt");
+    % As lab.fn_record_event and lab.event's CHECK hold it: compared byte for
+    % byte, so only characters that have one spelling. A missing string is
+    % "not given"; "" is a key of no characters, and refused.
+    if ~ismissing(opts.WorkKey) && ~local_isWorkKey(opts.WorkKey)
+        error("CarasLabDB:invalidValue", ...
+            "WorkKey must be 1 to 200 printable ASCII characters without a space (got '%s').", ...
+            opts.WorkKey);
+    end
 
     detailColumns = CarasLabDB.recordEventColumns(eventType);
     local_onlyFields(opts.Detail, detailColumns, "Detail");
@@ -264,6 +292,9 @@ function out = recordEvent(obj, eventType, opts)
         local_checkAttributes(opts.Attributes);
         members(end + 1) = """attributes"":" + CarasLabDB.pJson(opts.Attributes);
     end
+    if ~ismissing(opts.WorkKey)
+        members(end + 1) = """work_key"":" + CarasLabDB.pJson(opts.WorkKey);
+    end
     members(end + 1) = """detail"":" + CarasLabDB.pJson(detail);
     im = strings(1, 0);
     for k = 1:numel(inputs)
@@ -337,9 +368,15 @@ function local_requireZone(v, what)
     end
 end
 
+function tf = local_isWorkKey(key)
+%LOCAL_ISWORKKEY True for 1 to 200 printable ASCII characters without a space (codes 33 to 126).
+    c = double(char(key));
+    tf = ~isempty(c) && numel(c) <= 200 && all(c >= 33 & c <= 126);
+end
+
 function local_checkAttributes(attrs)
 %LOCAL_CHECKATTRIBUTES Attributes is one JSON object that does not set what the database sets itself.
-    reserved = ["client_digest", "unchanged_outputs"];
+    reserved = ["client_digest", "unchanged_outputs", "work_key"];
     if isa(attrs, "CarasLabDBJson")
         x = jsondecode(char(attrs.Text));
         if isstruct(x) && isscalar(x) && any(isfield(x, reserved))

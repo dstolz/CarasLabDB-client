@@ -3671,8 +3671,10 @@ classdef CarasLabDB < handle
             %   (no such event), CLB06 (no such artifact, or not an active one),
             %   CLB07 (the file has another checksum), CLB08 (its file there is
             %   recorded as gone) and CLB09 (an event without its detail row);
-            %   the correction of a withdrawn form entry CLB10; and any write of
-            %   a colony record until cut-over CLB11 (see PRETHROW).
+            %   the correction of a withdrawn form entry CLB10; any write of
+            %   a colony record until cut-over CLB11 (see PRETHROW); and
+            %   fn_record_event CLB14 (the work is recorded already, as an
+            %   event the record cannot be a second record of).
             %   The database's reason stays in the message; any other error
             %   reaches the caller as it is.
             code = "";
@@ -3689,6 +3691,9 @@ classdef CarasLabDB < handle
                 code = "CLB10";
             elseif CarasLabDB.pMessageBegins(ME, 'colony records are entered in the master log until cut-over: ')
                 code = "CLB11";
+            elseif CarasLabDB.pMessageBegins(ME, ...
+                    'the work is recorded already as event [0-9a-f-]{36}, and this record cannot join it: ')
+                code = "CLB14";
             elseif contains(msg, "the record cannot be stored: ")
                 code = "CLB02";    % the driver may not carry the SQLSTATE: the messages begin as the function documents
             elseif ~isempty(regexp(char(msg), 'event [0-9a-f-]{36} is in the database already as a different record', 'once'))
@@ -3717,6 +3722,7 @@ classdef CarasLabDB < handle
                 case "CLB09"; id = "CarasLabDB:detailNotFound";
                 case "CLB10"; id = "CarasLabDB:entryWithdrawn";
                 case "CLB11"; id = "CarasLabDB:colonyInMasterLog";
+                case "CLB14"; id = "CarasLabDB:workConflict";
                 otherwise; return
             end
             ME = MException(id, "%s", string(ME.message));

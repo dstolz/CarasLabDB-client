@@ -1535,6 +1535,69 @@ test_that("record_event is safe to send again", {
   expect_equal(counts(), before)
 })
 
+test_that("record_event: two records of one piece of work are one event", {
+  skip_without_db()
+  w <- new_world()
+  db <- w$db
+  raw <- w$artifact(w$recording(), "raw.dat")
+  late <- w$artifact(w$recording(occurred_at = when(9)), "late.dat")
+  work <- paste0("curation:", new_id(), ":2026-07-02T15:30:00.000+00:00")
+  path <- paste0(w$subject, "/s1/sort/")
+  first_id <- new_id()
+  first_file <- new_id()
+  first <- send_record(w, first_id, sha("first record"), work_key = work,
+                       inputs = list(list(artifact_id = raw)), attributes = list(client = "first"),
+                       outputs = list(list(artifact_id = first_file, storage_root_id = w$root,
+                                           relative_path = paste0(path, "clusters.npy"),
+                                           checksum = sha("c1"))))
+  expect_equal(c(first$outcome, first$event_id), c("inserted", first_id))
+  expect_equal(jsonlite::fromJSON(db$get_events(event_id = first_id)$attributes),
+               list(client = "first", work_key = work, client_digest = sha("first record")))
+
+  counts <- function() vapply(c("event", "artifact", "event_input", "artifact_disposition"),
+                              w$count, numeric(1))
+  before <- counts()
+  second_id <- new_id()
+  second <- function(...) {
+    send_record(w, second_id, sha("second record"), work_key = work,
+                attributes = list(client = "second"), notes = "found afterwards",
+                inputs = list(list(artifact_id = raw), list(artifact_id = late)),
+                outputs = list(list(storage_root_id = w$root,
+                                    relative_path = paste0(path, "clusters.npy"),
+                                    checksum = toupper(sha("c1")), replaces = raw),
+                               list(storage_root_id = w$root,
+                                    relative_path = paste0(path, "info.tsv"),
+                                    checksum = sha("i1"))), ...)
+  }
+  out <- second()
+  expect_equal(out, list(event_id = first_id, outcome = "same_work",
+                         output_ids = c(first_file, NA_character_), unchanged = c(TRUE, FALSE),
+                         skipped_inputs = late, skipped_replaces = raw))
+  expect_equal(counts(), before)
+  expect_equal(nrow(db$get_events(event_id = second_id)), 0L)
+  expect_equal(second(), out)
+  expect_equal(send_record(w, first_id, sha("first record"), work_key = work)$outcome, "existing")
+
+  # A record of the work that names another session is refused, with the reason.
+  elsewhere <- db$add_session(subject_id = w$subject, label = "s2", storage_root_id = w$root,
+                              relative_path = paste0(w$subject, "/s2"))
+  refused <- expect_caras(second(session_id = elsewhere), "workConflict")
+  expect_match(conditionMessage(refused), paste0(
+    "the work is recorded already as event ", first_id, ", and this record cannot join it: ",
+    "that event is of session ", w$session, ", this record of session ", elsewhere), fixed = TRUE)
+  expect_match(conditionMessage(refused), "A person decides", fixed = TRUE)
+  expect_equal(counts(), before)
+
+  # A correction of the event is still that work; a retraction refuses it.
+  corrected <- db$supersede_event(first_id, notes = "checked")
+  again <- second()
+  expect_equal(c(again$outcome, again$event_id), c("same_work", corrected))
+  db$retract_event(corrected, "entered in error")
+  refused <- expect_caras(second(), "workConflict")
+  expect_match(conditionMessage(refused), "that event was retracted", fixed = TRUE)
+  expect_equal(nrow(db$get_events(event_id = second_id, active_only = FALSE)), 0L)
+})
+
 test_that("record_event takes its times as date-times of either class", {
   skip_without_db()
   w <- new_world()

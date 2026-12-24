@@ -21,6 +21,7 @@ refused.
 | Its files are another subject's, or an event that was retracted | Decide which is right. The client does not guess |
 | No lab person could be found for it | Your login is not linked to you: ask the database administrator, or give **Your email (optional)** in the Database window and press **Test connection**, then **Release** |
 | Conflict: the same id with other content | The database already has a different record under this id. Raise it with whoever looks after the program |
+| The work is recorded already as an event this record cannot join (`failed`) | Another program recorded that work first, and its event was retracted or is of another session or subject. Compare both. Correct that event and **Retry**, or discard this record |
 | Colony records are entered in the master log until cut-over | [New animals](#new-animals-before-the-change-over) |
 | It has waited more than 14 days for its input files | **Release** to wait again, or discard it if they will never be recorded |
 | `failed`, with the database's reason | Read the reason. Fix its cause, then **Retry** |

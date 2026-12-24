@@ -40,7 +40,12 @@ classdef LabClientTests < matlab.unittest.TestCase
 %   person; records waiting for their files holding up none that are new,
 %   tried again in turn and held after WaitLimit; records sent never read
 %   again; no window opened by the timer; the interface's version
-%   (labclient.Api); labclient.SubjectCache.
+%   (labclient.Api); labclient.SubjectCache; work two programs record
+%   (Bundles.event WorkKey=, Bundles.isWorkKey): a record without a key the
+%   record it always was, a key that is none holding its record, the second
+%   record of a work making no second event and what it names beyond the
+%   first added to that event, a work whose event is another subject's or
+%   retracted failing its record.
 %
 %   See also LABSCRATCHDB, CLIENTAPITESTS.
 
@@ -177,6 +182,30 @@ classdef LabClientTests < matlab.unittest.TestCase
             b = labclient.Bundles.seal(labclient.Bundles.event(Tool=LabClientTests.DatasetTool, EventId=labclient.Bundles.newId(), ...
                 EventType="recording", OccurredAt=LabClientTests.At, ...
                 Detail=struct("modality", "ephys", "n_channels", 64), Dataset=tc.datasetBlock(name, subject), Outputs=it));
+        end
+
+        function [b, fileId] = worked(tc, rel, bytes, opts)
+            %worked  A sealed analysis record of no dataset that wrote the file REL (BYTES), its id FILEID, naming its work.
+            %   WorkKey "" (the default) is a record that names no work.
+            arguments
+                tc
+                rel (1,1) string
+                bytes
+                opts.WorkKey (1,1) string = ""
+                opts.Subject (1,1) string = "SUBJ-1"
+                opts.Tool (1,1) string = LabClientTests.Tool
+                opts.Inputs struct = labclient.Bundles.noItems()
+                opts.Client (1,1) string = "first"
+            end
+            f = tc.file(rel, bytes);
+            fileId = labclient.Bundles.newId();
+            it = labclient.Bundles.item(f, Role="derived", Kind="sorting", ArtifactId=fileId, ...
+                Sha256=labclient.fileSha256(f), Root="nas", Rel=rel);
+            b = labclient.Bundles.seal(labclient.Bundles.event(Tool=opts.Tool, EventId=labclient.Bundles.newId(), ...
+                EventType="analysis", OccurredAt=LabClientTests.At, ...
+                Detail=struct("pipeline_name", "review", "status", "succeeded"), ...
+                Attributes=struct("client", opts.Client), Inputs=opts.Inputs, Outputs=it, ...
+                SubjectId=opts.Subject, WorkKey=opts.WorkKey));
         end
 
         function b = lateInput(tc, ev, rel)
@@ -672,6 +701,68 @@ classdef LabClientTests < matlab.unittest.TestCase
             tc.verifyEqual(labclient.Bundles.toolOf(labclient.Bundles.decode(txt2)), "tool_x");
             tc.verifyError(@() labclient.Bundles.event(Tool=LabClientTests.Tool, EventId=labclient.Bundles.newId(), EventType="behavior", ...
                 OccurredAt=labclient.Bundles.now(), Dataset=ds, SubjectId="SUBJ-2"), "labclient:Bundles:SubjectAndDataset");
+        end
+
+        function aRecordNamesItsWorkOnlyWhenGiven(tc)
+            % Work another program may record too has a key (Bundles.event, WorkKey=). A record
+            % without one is the record it always was: no member, the same text, the same digest.
+            work = "curation:0b7e4c1a:2026-07-02T15:30:00.000+00:00";
+            id = labclient.Bundles.newId();
+            cap = "2026-07-02T14:30:01.000000-04:00";
+            by = struct("host", "RIG2", "os_user", "jdoe", "db_username", "jdoe", "person_id", "", ...
+                "person_email", "");
+            plain = labclient.Bundles.seal(labclient.Bundles.event(Tool=LabClientTests.Tool, EventId=id, ...
+                EventType="analysis", OccurredAt=LabClientTests.At, Detail=struct("pipeline_name", "review"), ...
+                SubjectId="SUBJ-1", CapturedAt=cap, CapturedBy=by));
+            none = labclient.Bundles.seal(labclient.Bundles.event(Tool=LabClientTests.Tool, EventId=id, ...
+                EventType="analysis", OccurredAt=LabClientTests.At, Detail=struct("pipeline_name", "review"), ...
+                SubjectId="SUBJ-1", CapturedAt=cap, CapturedBy=by, WorkKey=""));
+            keyed = labclient.Bundles.seal(labclient.Bundles.event(Tool=LabClientTests.Tool, EventId=id, ...
+                EventType="analysis", OccurredAt=LabClientTests.At, Detail=struct("pipeline_name", "review"), ...
+                SubjectId="SUBJ-1", CapturedAt=cap, CapturedBy=by, WorkKey=work));
+            tc.verifyFalse(isfield(plain.record.event, "work_key"), "no key given: no member");
+            tc.verifyFalse(isfield(none.record.event, "work_key"), "an empty key is no key");
+            tc.verifyEqual(labclient.Bundles.encode(none), labclient.Bundles.encode(plain), ...
+                "a record without a key has the text it always had");
+            tc.verifyEqual(none.digest, plain.digest, "and the digest");
+            tc.verifyFalse(contains(labclient.Bundles.encode(plain), "work_key"));
+
+            tc.verifyEqual(keyed.record.event.work_key, work);
+            tc.verifyEqual(string(fieldnames(keyed.record.event)).', ...
+                [string(fieldnames(plain.record.event)).', "work_key"], "the event's last member");
+            tc.verifyEqual(rmfield(keyed.record.event, "work_key"), plain.record.event, "nothing else of the event differs");
+            tc.verifyNotEqual(keyed.digest, plain.digest, "the key is part of what the record says");
+            tc.verifySubstring(labclient.Bundles.encode(keyed), sprintf('"work_key":"%s"', work));
+            tc.verifyEmpty(labclient.Bundles.problems(keyed));
+
+            % read back from its file it is text, and the record is the same record
+            g = tc.golden();
+            g.record.event.work_key = work;   % as Bundles.event adds it
+            g = labclient.Bundles.seal(g);
+            txt = labclient.Bundles.encode(g);
+            d = labclient.Bundles.decode(txt);
+            tc.verifyClass(d.record.event.work_key, "string");
+            tc.verifyEqual(d.record.event.work_key, work);
+            tc.verifyEqual(labclient.Bundles.encode(d), txt, "decoded and encoded again: the same text");
+            tc.verifyEqual(labclient.Bundles.seal(d).digest, g.digest, "the same digest from the file");
+            tc.verifyNotEqual(g.digest, labclient.Bundles.seal(tc.golden()).digest);
+            % the golden bundle names no work: the format without a key is byte for byte what it was
+            golden = string(fileread(fullfile(fileparts(mfilename("fullpath")), "testdata", "bundle_event_v2.json")));
+            tc.verifyFalse(contains(golden, "work_key"));
+        end
+
+        function aWorkKeyIsPrintableAsciiWithoutASpace(tc)
+            yes = {"a:b", 'curation:run-1', "!~", string(repmat('k', 1, 200)), ...
+                "curation:0b7e4c1a-6c1b-4c1e-9d0e-3a1b2c3d4e01:2026-07-02T15:30:00.000+00:00"};
+            for k = 1:numel(yes)
+                tc.verifyTrue(labclient.Bundles.isWorkKey(yes{k}), "a key, case " + k);
+            end
+            no = {"", '', "two words", " lead", "trail ", string(repmat('k', 1, 201)), "caf" + char(233), ...
+                "tab" + char(9) + "x", "line" + newline, string(missing), 7, ["a" "b"], {'a'}, [], ...
+                struct("k", "a"), true};
+            for k = 1:numel(no)
+                tc.verifyFalse(labclient.Bundles.isWorkKey(no{k}), "no key, case " + k);
+            end
         end
 
         % ---- the outbox ---------------------------------------------------------------------------
@@ -1251,6 +1342,46 @@ classdef LabClientTests < matlab.unittest.TestCase
             tc.verifySubstring(strjoin(why, "; "), "when it happened");
             tc.verifyEqual(labclient.Outbox.stateOf(id2), "held");
             tc.verifyTrue(any(labclient.Outbox.note(id2, "held").flags == labclient.Outbox.NotSendable));
+        end
+
+        function aWorkKeyThatIsNoneHoldsItsRecord(tc)
+            % as any record the database would refuse: kept, held with its reason, never sent
+            id = labclient.Bundles.newId();
+            mk = @(key) labclient.Bundles.seal(labclient.Bundles.event(Tool=LabClientTests.Tool, EventId=id, ...
+                EventType="analysis", OccurredAt=LabClientTests.At, Detail=struct("pipeline_name", "review"), ...
+                SubjectId="SUBJ-1", WorkKey=key));
+            good = mk("curation:run-1");
+            tc.verifyEmpty(labclient.Bundles.problems(good), "a key that is one");
+            bad = mk("two words");
+            p = labclient.Bundles.problems(bad);
+            tc.verifyNumElements(p, 1);
+            tc.verifySubstring(p, "work key");
+            [status, why] = labclient.Outbox.put(bad);
+            tc.verifyEqual(status, "added", "it is kept: nothing a toolbox recorded is dropped");
+            tc.verifySubstring(strjoin(why, "; "), "work key");
+            tc.verifyEqual(labclient.Outbox.stateOf(id), "held");
+            n = labclient.Outbox.note(id, "held");
+            tc.verifySubstring(n.reason, "work key");
+            tc.verifyTrue(any(n.flags == labclient.Outbox.NotSendable));
+            tc.verifyEqual(labclient.Outbox.read(id).record.event.work_key, "two words", "as it was recorded");
+            r = labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(r.sent, 0, "not sent");
+            tc.verifyEmpty(tc.Fake.Events);
+
+            % released by a person, it fails as the database says: the fake refuses what the database refuses
+            labclient.Outbox.move(id, "pending", Reason="released by a person");
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(labclient.Outbox.stateOf(id), "failed");
+            tc.verifySubstring(labclient.Outbox.note(id, "failed").reason, "work_key");
+            tc.verifyEmpty(tc.Fake.Events);
+
+            % the record made again with a key that is one replaces it and is sent
+            [status, why] = labclient.Outbox.put(good);
+            tc.verifyEqual(status, "replaced");
+            tc.verifyEmpty(why);
+            r = labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(r.sent, 1, r.message);
+            tc.verifyEqual(tc.Fake.Events(1).work_key, "curation:run-1");
         end
 
         function aHeldRecordReleasedByAPersonFailsAsTheDatabaseSays(tc)
@@ -2491,6 +2622,210 @@ classdef LabClientTests < matlab.unittest.TestCase
             tc.verifyTrue(any(tc.Fake.Inputs.event_id == b.bundle_id & tc.Fake.Inputs.artifact_id == inId), ...
                 "the edge the lost answer would have queued is in the database");
             tc.verifyEmpty(tc.edgesRecords("pending"), "nothing waits");
+        end
+
+        function workTwoProgramsRecordIsOneEvent(tc)
+            % A program that did a piece of work and one that finds its files afterwards both
+            % record it, each under an id of its own. The work's key says the two records are
+            % one: the second makes no second event, and what it names that the first did not --
+            % a file, an input -- is added to the first one's event, never to an event of its own.
+            labclient.Sync.registerTool("other_tool");
+            work = "curation:" + labclient.Bundles.newId() + ":2026-07-02T15:30:00.000+00:00";
+            % two files of events of their own, to be read: one by both records, one by the second only
+            readBoth = tc.record(tc.file("rig/sort/raw.dat", 1:20), Subject="SUBJ-1");
+            readLater = tc.record(tc.file("rig/sort/late.dat", 21:45), Subject="SUBJ-1", ...
+                At="2026-07-02T11:00:00.000000-04:00");
+            labclient.Outbox.put(readBoth);
+            labclient.Outbox.put(readLater);
+            labclient.Sync.flush(Budget=10);
+            tc.assertEqual(numel(tc.Fake.Events), 2);
+            rawIn = readBoth.record.outputs(1);
+            lateIn = readLater.record.outputs(1);
+
+            [first, firstFile] = tc.worked("rig/sort/clusters.npy", 50:90, WorkKey=work, Inputs=rawIn);
+            labclient.Outbox.put(first);
+            labclient.Sync.flush(Budget=10);
+            tc.assertEqual(labclient.Outbox.stateOf(first.bundle_id), "done");
+            tc.verifyFalse(contains(labclient.Outbox.note(first.bundle_id, "done").reason, "already"), "the first record is sent");
+            tc.assertEqual(numel(tc.Fake.Events), 3);
+            tc.verifyEqual(tc.Fake.Events(3).work_key, work, "the event keeps the key of its work");
+            tc.verifyEqual(tc.Fake.Events(1).work_key, "", "a record that names no work has none");
+
+            % the second record: the file the first registered (under an id of this record's own), a file
+            % the first did not name, the input the first named and one it did not
+            fc = string(fullfile(tc.Top, "rig/sort/clusters.npy"));
+            fi = tc.file("rig/sort/info.tsv", 91:120);
+            secondsCopy = labclient.Bundles.newId();
+            infoFile = labclient.Bundles.newId();
+            again = labclient.Bundles.item(fc, Role="derived", Kind="sorting", ArtifactId=secondsCopy, ...
+                Sha256=labclient.fileSha256(fc), Root="nas", Rel="rig/sort/clusters.npy");
+            info = labclient.Bundles.item(fi, Role="derived", Kind="sorting", ArtifactId=infoFile, ...
+                Sha256=labclient.fileSha256(fi), Root="nas", Rel="rig/sort/info.tsv");
+            second = labclient.Bundles.seal(labclient.Bundles.event(Tool="other_tool", EventId=labclient.Bundles.newId(), ...
+                EventType="analysis", OccurredAt="2026-07-02T10:05:00.000000-04:00", ...
+                Detail=struct("pipeline_name", "another name for it", "status", "succeeded"), ...
+                Attributes=struct("client", "second"), Notes="found afterwards", ...
+                Inputs=[rawIn, lateIn], Outputs=[again, info], SubjectId="SUBJ-1", WorkKey=work));
+            filesBefore = height(tc.Fake.Artifacts);
+            labclient.Outbox.put(second);
+            labclient.Sync.flush(Budget=10);
+            labclient.Sync.flush(Budget=10);   % what the second record left to add, had the first tick not reached it
+
+            tc.verifyEqual(labclient.Outbox.stateOf(second.bundle_id), "done");
+            n = labclient.Outbox.note(second.bundle_id, "done");
+            tc.verifySubstring(n.reason, "this work is in the database already, as event " + first.bundle_id);
+            tc.verifySubstring(n.reason, "1 input(s) sent later");
+            tc.verifySubstring(n.reason, "1 file(s) that record did not name");
+            tc.verifyEqual(numel(tc.Fake.Events), 3, "no second event of the work");
+            tc.verifyFalse(any(string({tc.Fake.Events.event_id}) == second.bundle_id));
+            tc.verifySubstring(tc.Fake.Events(3).attributes, "first", "the first record stands as it was sent");
+            tc.verifyEqual(tc.Fake.Events(3).notes, "");
+            tc.verifyEqual(string(tc.Fake.Events(3).detail.pipeline_name), "review");
+
+            % what it left in the outbox: a files record and an edges record, for the first one's event
+            T = labclient.Outbox.list();
+            F = T(T.type == "files", :);
+            tc.assertEqual(height(F), 1, "one files record");
+            tc.verifyEqual(F.tool, "other_tool", "of the tool whose record it came from");
+            fb = labclient.Outbox.read(F.id);
+            tc.verifyEqual(fb.record.event_id, first.bundle_id, "for the event that records the work");
+            tc.verifyEqual([fb.record.outputs.artifact_id], infoFile, "exactly the file that event did not have");
+            E = T(T.type == "edges", :);
+            tc.assertEqual(height(E), 1, "one edges record");
+            tc.verifyEqual(E.tool, "other_tool");
+            eb = labclient.Outbox.read(E.id);
+            tc.verifyEqual(eb.record.event_id, first.bundle_id, "for the event that records the work");
+            tc.verifyEqual([eb.record.inputs.artifact_id], lateIn.artifact_id, "exactly the input that event had no edge to");
+            tc.verifyEqual(F.state, "done", F.note);
+            tc.verifyEqual(E.state, "done", E.note);
+
+            % and in the database: the file and the edge are the first event's, nothing is there twice
+            A = tc.Fake.Artifacts;
+            tc.verifyEqual(height(A), filesBefore + 1);
+            tc.verifyEqual(A.produced_by_event_id(A.artifact_id == infoFile), first.bundle_id, ...
+                "the file only the second record named is a file of the first one's event");
+            tc.verifyEqual(A.artifact_id(A.relative_path == "rig/sort/clusters.npy"), firstFile, ...
+                "the file the first registered is not registered again");
+            tc.verifyFalse(any(A.artifact_id == secondsCopy));
+            tc.verifyTrue(any(tc.Fake.Inputs.event_id == first.bundle_id & tc.Fake.Inputs.artifact_id == lateIn.artifact_id), ...
+                "the input only the second record named is the first event's input");
+            tc.verifyFalse(any(tc.Fake.Inputs.event_id == second.bundle_id), "no edge of an event that does not exist");
+
+            % sent again there is nothing left to add
+            labclient.Outbox.move(second.bundle_id, "pending");
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(labclient.Outbox.stateOf(second.bundle_id), "done");
+            reason = labclient.Outbox.note(second.bundle_id, "done").reason;
+            tc.verifySubstring(reason, "this work is in the database already, as event " + first.bundle_id);
+            tc.verifyFalse(contains(reason, "sent later") || contains(reason, "did not name"), ...
+                "nothing is left to add: " + reason);
+            T = labclient.Outbox.list();
+            tc.verifyEqual(nnz(T.type == "files"), 1);
+            tc.verifyEqual(nnz(T.type == "edges"), 1);
+            tc.verifyEqual(numel(tc.Fake.Events), 3);
+            tc.verifyEqual(height(tc.Fake.Artifacts), filesBefore + 1);
+        end
+
+        function aSecondRecordOfWorkThatCannotJoinItsEventFails(tc)
+            % The work is in the database as an event this record cannot be a second record of:
+            % another subject's, or one that was retracted. The database refuses it
+            % (CarasLabDB:workConflict) and the record fails with that reason, for a person to
+            % decide; nothing of it is written, nothing is queued for that event, and the records
+            % behind it are sent.
+            work = "curation:" + labclient.Bundles.newId();
+            first = tc.worked("rig/w/clusters.npy", 1:30, WorkKey=work);
+            labclient.Outbox.put(first);
+            labclient.Sync.flush(Budget=10);
+            tc.assertEqual(labclient.Outbox.stateOf(first.bundle_id), "done");
+
+            % the same work, said to be another subject's
+            [other, otherFile] = tc.worked("rig/w/info.tsv", 31:60, WorkKey=work, Subject="SUBJ-2", Client="second");
+            labclient.Outbox.put(other);
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(labclient.Outbox.stateOf(other.bundle_id), "failed");
+            why = labclient.Outbox.note(other.bundle_id, "failed").reason;
+            tc.verifySubstring(why, "the work is recorded already as event " + first.bundle_id + ...
+                ", and this record cannot join it: that event is of subject SUBJ-1, this record of subject SUBJ-2");
+            tc.verifyEqual(numel(tc.Fake.Events), 1, "no second event");
+            tc.verifyFalse(any(tc.Fake.Artifacts.artifact_id == otherFile), "nothing of it is written");
+
+            % the event retracted: the work is not entered again behind the retraction
+            tc.Fake.Retracted(end + 1, 1) = first.bundle_id;
+            [late, lateFile] = tc.worked("rig/w/late.tsv", 61:90, WorkKey=work, Client="third");
+            plain = tc.worked("rig/w/plain.tsv", 91:99);   % names no work: a record of its own, behind the refused one
+            labclient.Outbox.put(late);
+            labclient.Outbox.put(plain);
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(labclient.Outbox.stateOf(late.bundle_id), "failed");
+            why = labclient.Outbox.note(late.bundle_id, "failed").reason;
+            tc.verifySubstring(why, "the work is recorded already as event " + first.bundle_id);
+            tc.verifySubstring(why, "that event was retracted");
+            tc.verifyFalse(any(tc.Fake.Artifacts.artifact_id == lateFile), "nothing of it is written");
+            T = labclient.Outbox.list();
+            tc.verifyFalse(any(ismember(T.type, ["files" "edges"])), "nothing is queued for an event the record did not join");
+            tc.verifyEqual(labclient.Outbox.stateOf(plain.bundle_id), "done", "a refused record holds up none behind it");
+            tc.verifyEqual(numel(tc.Fake.Events), 2);
+            tc.verifyEqual(labclient.Outbox.counts().failed, 2);
+        end
+
+        function theFakeKeepsOneEventPerWorkAsTheDatabaseDoes(tc)
+            % what a toolbox's tests against the fake see of lab.fn_record_event's rule for work two
+            % programs record: asked directly, as labclient.Sync asks
+            be = labclient.DB.connect();
+            req = struct("EventType", "analysis", "EventId", labclient.Bundles.newId(), "Digest", repmat('a', 1, 64), ...
+                "OccurredAt", datetime("now", "TimeZone", "UTC"), "SubjectId", "SUBJ-1", "SessionId", "", "Notes", "", ...
+                "AttributesJson", "{}", "RecordedBy", "", "Detail", struct("status", "succeeded"), ...
+                "Inputs", struct("artifact_id", {}, "role", {}), "Outputs", struct("artifact_id", {}));
+            req.WorkKey = "two words";
+            tc.verifyError(@() be.recordEvent(req), "CarasLabDB:invalidValue", "a key that is none");
+            req.WorkKey = "w:1";
+            req.AttributesJson = '{"work_key":"w:1"}';
+            tc.verifyError(@() be.recordEvent(req), "CarasLabDB:invalidValue", "the key given among the attributes");
+            req.AttributesJson = "{}";
+            tc.verifyEmpty(tc.Fake.Events);
+            tc.verifyEqual(string(be.recordEvent(req).Outcome), "inserted");
+
+            second = req;
+            second.EventId = labclient.Bundles.newId();
+            second.Digest = repmat('b', 1, 64);
+            out = be.recordEvent(second);
+            tc.verifyEqual(string(out.Outcome), "same_work");
+            tc.verifyEqual(string(out.EventId), string(req.EventId), "the event that records the work");
+            tc.verifyEmpty(out.OutputIds);
+            tc.verifyEqual(numel(tc.Fake.Events), 1, "nothing written");
+            tc.verifyEqual(string(be.recordEvent(req).Outcome), "existing", "the first record again is its own event");
+
+            % the key is per type of event; a record that names no work is an event of its own
+            behavior = second;
+            behavior.EventId = labclient.Bundles.newId();
+            behavior.EventType = "behavior";
+            behavior.Detail = struct("task", "t");
+            tc.verifyEqual(string(be.recordEvent(behavior).Outcome), "inserted");
+            for key = ["", string(missing)]
+                nokey = second;
+                nokey.EventId = labclient.Bundles.newId();
+                nokey.WorkKey = key;
+                tc.verifyEqual(string(be.recordEvent(nokey).Outcome), "inserted", "no key: an event of its own");
+            end
+            absent = rmfield(second, "WorkKey");
+            absent.EventId = labclient.Bundles.newId();
+            tc.verifyEqual(string(be.recordEvent(absent).Outcome), "inserted");
+            tc.verifyEqual(numel(tc.Fake.Events), 5);
+
+            % a correction of the event is still that work: the answer names the version in force
+            newer = string(labclient.Bundles.newId());
+            tc.Fake.Superseded = [tc.Fake.Superseded; table(string(req.EventId), newer, ...
+                'VariableNames', {'event_id', 'superseded_by'})];
+            out = be.recordEvent(second);
+            tc.verifyEqual(string(out.Outcome), "same_work");
+            tc.verifyEqual(string(out.EventId), newer);
+            % of another subject, or retracted: refused, and nothing written
+            elsewhere = second;
+            elsewhere.SubjectId = "SUBJ-2";
+            tc.verifyError(@() be.recordEvent(elsewhere), "CarasLabDB:workConflict");
+            tc.Fake.Retracted(end + 1, 1) = newer;
+            tc.verifyError(@() be.recordEvent(second), "CarasLabDB:workConflict");
+            tc.verifyEqual(numel(tc.Fake.Events), 5);
         end
 
         function aRecordWithoutFileIdsSentAgainIsNotACopyOfItself(tc)
