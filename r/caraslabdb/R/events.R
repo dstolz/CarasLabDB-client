@@ -823,6 +823,38 @@ CarasLabDB$set("public", "get_event_detail", function(event_id, active_only = NU
                 list(event_id))
 })
 
+# The events of one type, each joined to its detail row, newest first.
+#
+#   runs <- db$get_events_with_detail("analysis", session_id = sid)
+#   sorts <- runs[runs$pipeline_name == "kilosort4", ]
+#
+# One statement for all of them: get_events gives base rows only and
+# get_event_detail one event. event_type is one of the nine types that have
+# a detail table (CarasLabDB_unknownEventType otherwise). The rows, their
+# order (occurred_at DESC, event_id), active_only (FALSE reads
+# lab.event_version, with superseded_by, is_retracted and is_current), limit
+# and the tag filters are get_events'; the columns are get_event_detail's
+# (every lab.event column, then the detail table's other columns).
+CarasLabDB$set("public", "get_events_with_detail", function(
+    event_type, event_id = NULL, subject_id = NULL, session_id = NULL,
+    active_only = NULL, limit = NULL, tags = NULL, any_tags = NULL, not_tags = NULL) {
+  detail <- private$t(detail_table(event_type))
+  source <- private$t(if (private$active(active_only)) "event_active" else "event_version")
+  bound <- binder()
+  extra <- private$tag_where("event", tags, any_tags, not_tags, bound)
+  where <- private$where(list(event_id = check_uuid(event_id, "event_id"),
+                              subject_id = as_text(subject_id, "subject_id"),
+                              session_id = check_uuid(session_id, "session_id")), bound, extra)
+  # JOIN ... USING emits event_id and event_type once, then the other
+  # lab.event columns, then the other detail columns. No detail table has a
+  # column of the event's name beside those two.
+  sql <- paste0("SELECT * FROM ", source, " e JOIN ", detail,
+                " d USING (event_id, event_type)", where, " ORDER BY occurred_at DESC, event_id")
+  limit <- as_integer(limit, "limit", minimum = 0)
+  if (!is.null(limit) && limit > 0) sql <- paste0(sql, " LIMIT ", number_text(limit))
+  private$fetch(sql, bound$values())
+})
+
 # ---------------------------------------------------------------------------
 # Retraction and the integrity report
 # ---------------------------------------------------------------------------

@@ -80,6 +80,11 @@ Key behaviors baked into the class:
   inserts unless overridden per call.
 - `UseActiveViews` (default `true`) controls whether `get*` methods read
   `*_active` views or full history; overridable per call with `ActiveOnly=`.
+- `getEventsWithDetail(eventType, ...)` (inline) reads the events of one type,
+  each joined to its detail row, in one statement: the rows, order, `Limit=`
+  and tag filters of `getEvents` (`event_active`, or `event_version` with
+  `ActiveOnly=false`), the columns of `getEventDetail`, the detail table from
+  the fixed list of nine (`pDetailTable`), never a caller's text.
 - All SQL is built by hand and values are escaped via the static
   `sqlLiteral` helper (quote-doubling, typed casts for `timestamptz`/`jsonb`,
   a struct / `containers.Map` / `dictionary` through the static `pJson` (own
@@ -737,6 +742,102 @@ what was stored read it back as text in SQL (`weight_g::text`), not through
 the client. `examples/caraslabdb_demo.py` and `examples/caraslabdb_demo.R`
 are the walkthroughs, and each suite runs its own.
 
+## The Python browser (`caraslabdb.gui`) and roots
+
+`python/src/caraslabdb/gui/` is a table of rows of the database in a window,
+for Python programs to show, and `python/src/caraslabdb/roots.py` says where
+the storage roots are on this computer for them (`docs/python-r-clients.md`
+§10, `docs/architecture.md` §8). Neither is in MATLAB or R, and neither adds a
+method to the class `CarasLabDB`, so `tests/check_clients.py` does not count
+them. Rules a change must keep:
+
+- **A program describes, the package shows.** `BrowserSpec` (`app`, `title`,
+  `source`, `columns`, `actions`, `filters`, `tags`, `help_topic`, `row_key`,
+  `lazy_workers`), `Column`, `Action`, `Filter`, `TagEditing`, `Problem` are
+  the whole interface. No program is named, in code, comments, tests or
+  examples, and a need of one program is met by something any could describe.
+  Adding a member with a default is a change programs can take; changing what
+  a member means is not made without need.
+- **No Qt unless a window is asked for.** `import caraslabdb`, and
+  `caraslabdb.gui.model`, `state`, `help`, `tagmodel` and `caraslabdb.roots`,
+  import no Qt (`test_importing_the_package_imports_no_qt`); `Browser`,
+  `BrowserWidget` and `TagDialog` are imported on first use
+  (`gui/__init__.py`). The windows are written against `qtpy` only: API that
+  Qt 5.15 and Qt 6 both have, an enum through `browser.enum(owner, scope,
+  name)` (scoped where the binding wants it), `run_dialog` for `exec`. No Qt
+  binding is a dependency (`gui = ["qtpy>=2.4"]`); the test extra brings
+  PyQt5 and CI runs the windows' tests under PySide6 too.
+- **It reads through the client's methods and holds no SQL**, no table and no
+  column name. The one thing it writes is tags, through `add_tag`,
+  `remove_tag` and `set_tag`, one row at a time (`tagmodel.TagWork`): the
+  database decides, a refusal is shown with the database's own sentence
+  (`database_message`: `diag.message_primary`) and the other rows are still
+  done. No rule of `lab.fn_tag` is repeated: a namespace's policy is shown,
+  and what is checked before sending is only the vocabulary as it was read
+  (a retired tag, a closed vocabulary, a kind it does not fit). A typed tag is
+  spelled by the package's `normalize_tag`; a spelling that would fit is
+  offered (`Judged.offer`) and never applied unseen; a tag that would be new
+  is asked about first. More than `MAX_ROWS` (200) rows are refused with the
+  reason. A connection with no current person is said.
+- **The window's thread never waits for the database.** `source`, `connect`
+  and lazy cells run in `browser.Jobs` (worker threads; answers come back by
+  a signal). Only the newest read is taken (`_load`), a lazy answer for rows
+  read before is dropped (`_generation`), and a window that was shut down
+  takes none. With `lazy_workers=1` the lazy cells share the one thread that
+  reads the rows, so a lazy function may use the client; with more they must
+  not. A dialog over the browser is opened with `open()`, never `exec`.
+- **Nothing a program's function raises reaches the program's event loop**:
+  a failed `source` or `connect` is the status line's ("The rows could not be
+  read", "Database not reachable", with Retry), a failed column function a
+  `Problem`, a failed action a sentence in the status line.
+- **A value that is not known is never shown as one that is.** A lazy cell is
+  `NOT_ASKED`, `PENDING`, its value or a `Problem(reason)`; the first three
+  show as `...` and `not known: <reason>`, never as 0 or as an empty answer,
+  and they match no filter and sort last.
+- **Values are exact** (`model.cell_text`, `_order_key`): a `Decimal` with
+  every digit and no exponent, a float as its shortest round-trip text, a
+  time with the offset it came with; an int, a `Decimal` and a float are
+  compared as decimals (a float by its exact value, so the float 71.9 is not
+  the decimal 71.9), never through a float. A day is compared with a time by
+  the time's own day as shown. Text is folded for A-Z only (`fold`), never
+  with `lower()`. Rows with no value sort last both ways; the sort is stable.
+- **Lazy cells are for the rows in view** (`_rows_in_view`, at most
+  `LAZY_ROWS`), and the view must stay usable with 50,000 rows: no cell
+  widgets, one `QAbstractTableModel` over `model.Table`, typing debounced
+  (`DEBOUNCE_MS`), the folded text of a row kept between keystrokes.
+- **Files of the computer** are in the client folder (`roots.client_folder`:
+  `CARASLABDB_CLIENT_DIR`, else `roots.folder_for(platform, env)`, the port
+  of `labclient.DB.folderFor`, pure; keep the two equal) under `python/`:
+  `roots.json` (`caraslabdb-python-roots/1`), `gui/<app>.json`
+  (`caraslabdb-python-browser/1`) and `help.json`
+  (`caraslabdb-python-help/1`), each written by `write_json_atomically`
+  (temporary file in the same folder, fsync, one rename). A damaged
+  `roots.json` is `rootsFileDamaged`, never read as empty (a save would write
+  over the mapping); a damaged layout is ignored, said in the status line and
+  left alone. No row of the database and no path of the computer is in a
+  layout; a path of the computer is in `roots.json` only.
+- **Roots**: `Roots.locate` gives the longest matching root, a path with
+  forward slashes, ignores case where `case_blind` says so (Windows and
+  macOS) and then spells each part as on disk; a folder whose
+  `.caraslabdb-root.json` names another root is never used as this one, and
+  one without a marker is taken and said. Every platform's rule is tested on
+  any (`folder_for`, `Roots(platform=...)`).
+- **Every window has a Help button, F1 and F1 in its list of shortcuts**
+  (`SHORTCUTS` in `browser.py` and `tags.py`; "Cmd" for "Ctrl" on macOS by
+  `key_text`; never Cmd+H, Cmd+M, Cmd+Q). Its topic is one of
+  `gui/help.py`'s `TOPICS`, a copy of those topics of `wiki/help-topics.json`
+  (an installed package has no wiki folder) that `tests/check_wiki.py` holds
+  equal (`PY_WINDOWS`). `help.url` and `help.open` never raise; only https
+  addresses made from the map are opened; a test never opens a web browser
+  (`help.use_opener`).
+
+Tests: `python/tests/test_roots.py`, `test_gui_model.py` (no Qt),
+`test_gui_browser.py` and `test_gui_tags.py` (the windows, without a display:
+`gui_helpers.py` sets `QT_QPA_PLATFORM=offscreen`, makes the one application
+and waits with `pump`, never with pytest-qt and never without a timeout). The
+made-up client of the tag tests refuses as the database does; one test
+changes tags through the real client when `CARASLABDB_TEST_DB` is set.
+
 ## The wiki (`wiki/`) and the windows' Help
 
 `wiki/` holds the pages of this repository's GitHub wiki, one Markdown file
@@ -764,6 +865,11 @@ GitHub. Rules a change must keep:
   map are opened; a test never opens a browser (`Help.useBrowser`). A topic's
   key is a valid MATLAB name, since `jsondecode` would rewrite another, and
   its heading is letters, digits and spaces.
+- **The windows of `caraslabdb.gui` are held to the same**: a Help button, F1
+  and F1 in the list of shortcuts, a topic of the map (a row of `PY_WINDOWS`
+  in `tests/check_wiki.py`, which also holds `gui/help.py`'s copy of the
+  topics equal to the map), a section of a page, and every text of a window
+  written in bold on a page in `LABELS` with the Python file that has it.
 - Nothing planned or future; examples are gerbils with ids like
   `SUBJ-ID-0123`; no real person, protocol number, host (`dbhost.example`),
   user's folder, password or spreadsheet id: the wiki is public. Bold is for
@@ -806,7 +912,8 @@ variable yourself.
   (`CARASLABDB_MTEST_DB`, `_HOST`, `_PORT`).
 - **Python**: `pip install -e "python[test]"`, then, on a database of its own
   with the server's `schema.sql` and `grants.sql`, as a superuser,
-  `CARASLABDB_TEST_DB=<db> python -m pytest python/tests`.
+  `CARASLABDB_TEST_DB=<db> python -m pytest python/tests`. The tests of the
+  browser's windows open none on the screen (the offscreen platform).
 - **R**: `R CMD INSTALL r/caraslabdb`, then `CARASLABDB_TEST_DB=<db> Rscript
   tests/run_r_client_tests.R`.
 - **Text checks**: `python tests/check_clients.py` (the three clients have the

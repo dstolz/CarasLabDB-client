@@ -102,8 +102,8 @@ classdef CarasLabDB < handle
 %       updateBreederPair, updateLitter, updateProtocol.
 %   Defined in this file: the add/get methods of the reference, project,
 %   subject and session tables; updateProjectMember, removeProjectMember,
-%   removeProjectArtifact; getEvents, getEventDetail, getArtifacts and
-%   the other readers; getTagNamespaces, getTags, updateTagNamespace,
+%   removeProjectArtifact; getEvents, getEventDetail, getEventsWithDetail,
+%   getArtifacts and the other readers; getTagNamespaces, getTags, updateTagNamespace,
 %   retireTag; unsetVariable, getVariableValues, getVariableDefinitions,
 %   updateVariableDefinition, retireVariable; retractEvent,
 %   retractArtifact, getRetractions; checkIntegrity; getScanLayouts,
@@ -1255,6 +1255,50 @@ classdef CarasLabDB < handle
             T = obj.pSelect("SELECT * FROM " + eventSrc + " e JOIN " + ...
                 obj.pT(detailTable) + " d USING (event_id, event_type) " + ...
                 "WHERE event_id = " + litId + ";");
+        end
+
+        function T = getEventsWithDetail(obj, eventType, opts)
+            %GETEVENTSWITHDETAIL The events of one type, each joined to its detail row.
+            %       T = db.getEventsWithDetail("analysis", SessionId=sid);
+            %       sorts = T(T.pipeline_name == "kilosort4", :);
+            %   One statement for all of them: GETEVENTS gives base rows only
+            %   and GETEVENTDETAIL one event. EventType is one of the nine
+            %   types that have a detail table (CarasLabDB:unknownEventType
+            %   otherwise). The rows, their order (occurred_at DESC,
+            %   event_id), ActiveOnly (false reads lab.event_version, with
+            %   superseded_by, is_retracted and is_current), Limit= and the
+            %   tag filters are GETEVENTS'; the columns are GETEVENTDETAIL's
+            %   (every lab.event column, then the detail table's other
+            %   columns).
+            arguments
+                obj (1,1) CarasLabDB
+                eventType (1,1) string
+                opts.EventId (1,1) string = string(missing)
+                opts.SubjectId (1,1) string = string(missing)
+                opts.SessionId (1,1) string = string(missing)
+                opts.ActiveOnly (1,1) logical = obj.UseActiveViews
+                opts.Limit (1,1) double {mustBeInteger, mustBeNonnegative} = 0
+                opts.Tags string = strings(1, 0)       % must carry all of these
+                opts.AnyTags string = strings(1, 0)    % ... and at least one of these
+                opts.NotTags string = strings(1, 0)    % ... and none of these
+            end
+            detailTable = obj.pDetailTable(eventType);   % from the fixed list of nine, never a caller's text
+            src = obj.pT("event_version");
+            if opts.ActiveOnly
+                src = obj.pT("event_active");
+            end
+            f = struct();
+            f = obj.pSet(f, "event_id", opts.EventId);
+            f = obj.pSet(f, "subject_id", opts.SubjectId);
+            f = obj.pSet(f, "session_id", opts.SessionId);
+            % JOIN ... USING emits event_id and event_type once, then the
+            % other lab.event columns, then the other detail columns (no
+            % detail table has a column of the event's name beside those
+            % two). The order is GETEVENTS': total, so a Limit= is stable.
+            T = obj.pSelectFrom(src + " e JOIN " + obj.pT(detailTable) + ...
+                " d USING (event_id, event_type)", f, Limit=opts.Limit, ...
+                OrderBy="occurred_at DESC, event_id", ...
+                Where=obj.pTagWhere("event", opts.Tags, opts.AnyTags, opts.NotTags));
         end
 
         function T = getArtifacts(obj, opts)

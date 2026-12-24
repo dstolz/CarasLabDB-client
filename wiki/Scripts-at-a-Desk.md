@@ -52,19 +52,24 @@ environment variables (`PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`,
 ```matlab
 T = db.getSubjects(SubjectId="SUBJ-ID-0123");
 F = db.getArtifacts(SubjectId="SUBJ-ID-0123", Tags="stage:raw");
+R = db.getEventsWithDetail("analysis", SubjectId="SUBJ-ID-0123");
 ```
 
 ```python
 subjects = db.get_subjects(subject_id="SUBJ-ID-0123")
 files = db.get_artifacts(subject_id="SUBJ-ID-0123", tags="stage:raw")
+runs = db.get_events_with_detail("analysis", subject_id="SUBJ-ID-0123")
 ```
 
 ```r
 subjects <- db$get_subjects(subject_id = "SUBJ-ID-0123")
 files <- db$get_artifacts(subject_id = "SUBJ-ID-0123", tags = "stage:raw")
+runs <- db$get_events_with_detail("analysis", subject_id = "SUBJ-ID-0123")
 ```
 
 `get_*` reads show current rows by default (neither superseded nor retracted).
+The last line gives the events of one type, newest first, each with the
+columns of that type (an analysis run's pipeline name and status).
 
 ## Recording a weight
 

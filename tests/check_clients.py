@@ -98,6 +98,7 @@ _NO_LIMIT = ("0 is MATLAB's \"no limit\" for a (1,1) double, which cannot be emp
              "None / NULL is no limit in Python and R, which take 0 as no limit too")
 DEFAULTS_DIFFER = {
     ("get_events", "limit"): _NO_LIMIT,
+    ("get_events_with_detail", "limit"): _NO_LIMIT,
     ("get_artifacts", "limit"): _NO_LIMIT,
     ("add_husbandry_batch", "occurred_at"):
         'MATLAB\'s default is datetime("now"), the time of the call; None / NULL is '

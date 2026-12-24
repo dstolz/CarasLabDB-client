@@ -1153,6 +1153,96 @@ def test_tags_on_rows(world):
     assert len(db.get_entity_tags("artifact", artifact, history=True)) == before
 
 
+def test_get_events_with_detail_reads_one_type_in_one_statement(world):
+    db = world.db
+    first = world.analysis(pipeline_name="kilosort4", code_version="v4.0.1", occurred_at=when(9),
+                           parameters={"Th": [9, 3], "gain": decimal.Decimal("0.19500")})
+    second = world.analysis(pipeline_name="review", occurred_at=when(10))
+    third = world.analysis(pipeline_name="kilosort4", occurred_at=when(11), status="failed")
+    weighing = db.add_husbandry_event(subject_id=world.subject, occurred_at=when(8),
+                                      measure="weight", weight_g=decimal.Decimal("71.90"))
+    recording = world.recording(occurred_at=when(7))
+    mine = dict(subject_id=world.subject)
+
+    rows = db.get_events_with_detail("analysis", **mine)
+    # Newest first, the base columns and then the detail table's, in one result.
+    assert rows.column("event_id") == [third, second, first]
+    assert rows.column("pipeline_name") == ["kilosort4", "review", "kilosort4"]
+    assert list(rows.columns[:2]) == ["event_id", "event_type"]
+    assert {"subject_id", "session_id", "occurred_at", "recorded_by", "attributes",
+            "pipeline_id", "code_version", "parameters", "status"} <= set(rows.columns)
+    assert not {"superseded_by", "is_current", "is_retracted"} & set(rows.columns)
+    assert len(set(rows.columns)) == len(rows.columns)
+    one = rows[2]
+    assert one == db.get_event_detail(event_id=first)[0]
+    assert one["parameters"] == {"Th": [9, 3], "gain": decimal.Decimal("0.19500")}
+    assert str(one["parameters"]["gain"]) == "0.19500" and one["code_version"] == "v4.0.1"
+    assert (one["session_id"], one["occurred_at"], one["status"]) == (
+        world.session, when(9), "succeeded")
+    # Another type has its own columns, with every digit.
+    weights = db.get_events_with_detail("husbandry", **mine)
+    assert weights.column("event_id") == [weighing]
+    assert str(weights[0]["weight_g"]) == "71.90" and weights[0]["measure"] == "weight"
+    assert db.get_events_with_detail("recording", **mine).column("n_channels") == [64]
+    assert db.get_events_with_detail("surgery", **mine) == []
+
+    # The filters, the limit and the order are get_events'.
+    assert db.get_events_with_detail("analysis", session_id=world.session).column(
+        "event_id") == [third, second, first]
+    assert db.get_events_with_detail("analysis", event_id=second).column("event_id") == [second]
+    assert db.get_events_with_detail("recording", event_id=second) == []
+    assert db.get_events_with_detail("analysis", limit=2, **mine).column("event_id") == [
+        third, second]
+    assert db.get_events_with_detail("analysis", limit=0, **mine).column("event_id") == [
+        third, second, first]
+    assert db.get_events_with_detail("analysis", subject_id=unique("nobody-")) == []
+    assert db.get_events_with_detail("analysis", **mine).column("event_id") == \
+        db.get_events(event_type="analysis", **mine).column("event_id")
+
+    # Tags: the events' own, with the checks every tag filter has.
+    topic = "topic:" + unique("t")
+    db.add_tag("event", first, ["qc:pass", topic])
+    db.add_tag("event", third, topic)
+    db.add_tag("event", recording, topic)
+    tagged = lambda **f: db.get_events_with_detail(  # noqa: E731
+        "analysis", **mine, **f).column("event_id")
+    assert tagged(tags=topic) == [third, first]
+    assert tagged(tags=[topic, "qc:pass"]) == [first]
+    assert tagged(any_tags=["qc:*"], not_tags=topic) == []
+    assert tagged(not_tags=topic) == [second]
+    with raises("tagFilterProblem"):
+        db.get_events_with_detail("analysis", not_tags="qc:fial")
+
+    # A correction: the active rows, or every version with what became of it.
+    corrected = db.supersede_event(first, detail_overrides={"code_version": "v4.0.2"})
+    assert db.get_events_with_detail("analysis", **mine).column("event_id") == [
+        third, second, corrected]
+    history = db.get_events_with_detail("analysis", active_only=False, **mine)
+    assert {"superseded_by", "is_current", "is_retracted"} <= set(history.columns)
+    versions = {r["event_id"]: r for r in history}
+    assert set(versions) == {first, second, third, corrected}
+    assert (versions[first]["superseded_by"], versions[first]["is_current"],
+            versions[first]["code_version"]) == (corrected, False, "v4.0.1")
+    assert (versions[corrected]["is_current"], versions[corrected]["code_version"]) == (
+        True, "v4.0.2")
+    db.retract_event(second, "entered in error")
+    assert db.get_events_with_detail("analysis", **mine).column("event_id") == [third, corrected]
+    assert {r["event_id"]: r["is_retracted"] for r in db.get_events_with_detail(
+        "analysis", active_only=False, **mine)}[second] is True
+    # The stored text, read in SQL: nothing was written by the read.
+    assert world.text("SELECT parameters::text AS v FROM lab.analysis_event WHERE event_id = %s",
+                      [first]) == '{"Th": [9, 3], "gain": 0.19500}'
+
+    # Only the nine types that have a detail table; nothing else becomes a table name.
+    for bad in ("analysis_event", "event; DROP TABLE lab.event", "", None, 7, ["analysis"]):
+        with raises("unknownEventType"):
+            db.get_events_with_detail(bad)
+    with raises("invalidValue"):
+        db.get_events_with_detail("analysis", event_id="not-a-uuid")
+    with raises("invalidValue"):
+        db.get_events_with_detail("analysis", limit=-1)
+
+
 def test_tag_filters(world):
     db = world.db
     recording = world.recording()

@@ -201,6 +201,21 @@ at construction) gives the full history, as in MATLAB.
   `to_frame()` for a pandas DataFrame.
 - **R** returns a data frame.
 
+`get_events` gives the columns every event has, and `get_event_detail` one
+event with the columns of its type. `get_events_with_detail(event_type, ...)`
+(MATLAB `getEventsWithDetail`) gives both for every event of one type in one
+read -- the analysis runs of a session with their `pipeline_name`, say --
+with the filters, the order (newest first), `limit` and the tag filters of
+`get_events`:
+
+```python
+runs = db.get_events_with_detail("analysis", session_id=sid)
+```
+
+```r
+runs <- db$get_events_with_detail("analysis", session_id = sid)
+```
+
 | PostgreSQL | Python | R |
 |---|---|---|
 | `uuid` | `str` | character |
@@ -453,3 +468,109 @@ register the first few files this way and compare the `relative_path` and
 the checksum (`certutil -hashfile <file> SHA256`; `shasum -a 256 <file>` on
 a Mac) with what you expect, as
 the MATLAB class's help asks for its own method.
+
+---
+
+## 10. Storage roots and the browser
+
+Two parts of the Python package are for a program with windows. Neither is in
+the MATLAB class or the R package, and neither adds a method to the client:
+they use the methods above.
+
+**Storage roots (`caraslabdb.roots`).** The database stores a file as a
+storage root and a path below it; the root's folder differs from computer to
+computer. `Roots` keeps that mapping for Python programs, in one file of the
+computer: `python/roots.json` in the client folder (the folder the MATLAB
+package uses: `CARASLABDB_CLIENT_DIR`, else the platform's place for a user's
+application data; `roots.client_folder()`).
+
+```python
+from caraslabdb.roots import Roots
+
+roots = Roots.load()                              # no file: no roots
+roots.set("nas-main", "/mnt/nas-main")            # refused when the folder is another root's
+roots.save()                                      # whole, or not at all
+path = roots.resolve("nas-main", "SUBJ-ID-0123/s1/s1_extract.mat")   # None: not mapped here
+name, relative_path = roots.locate(path)          # None: under no mapped root
+ok, why = roots.check_marker("nas-main")
+```
+
+- A root's folder may hold the marker `.caraslabdb-root.json`, `{"name":
+  "<root>"}` (the server's `design_docs/nas-import.md`, section 3.1). A folder
+  whose marker names another root is never used as this one (`set` raises
+  `rootMarkerMismatch`, `locate` gives None); a folder with no marker is
+  taken, and `set` and `check_marker` say that nothing confirms it.
+- `locate` gives the longest matching root and a path with forward slashes.
+  On Windows and macOS the match ignores letter case and each part is
+  spelled as it is on disk; on Linux case counts.
+- A file that is not a `caraslabdb-python-roots/1` mapping is
+  `rootsFileDamaged`, never read as empty. A path of this computer is written
+  to this file only.
+
+**The browser (`caraslabdb.gui`).** A table of rows of the database in a
+window, for a program to show: filtered, sorted, chosen from. The program
+says what the rows and columns are; the package knows no program. It needs
+the extra and a Qt binding of the program's choice:
+
+```sh
+pip install "caraslabdb[gui]" PyQt5        # or PyQt6, PySide2, PySide6 (through qtpy)
+```
+
+```python
+from caraslabdb import CarasLabDB
+from caraslabdb.gui import Action, Browser, BrowserSpec, Column, Problem, TagEditing
+from caraslabdb.roots import Roots
+
+roots = Roots.load()
+
+def sessions(db):                                  # runs off the window's thread
+    names = {r["root_id"]: r["name"] for r in db.get_storage_roots()}
+    return [dict(s, root=names[s["storage_root_id"]]) for s in db.get_sessions()]
+
+def folder_here(row):                              # a lazy cell: only for rows in view
+    path = roots.resolve(row["root"], row["relative_path"])
+    if path is None:
+        return Problem(f"storage root {row['root']} is not mapped on this computer")
+    return str(path)
+
+spec = BrowserSpec(
+    app="session_browser",                         # names the layout kept on this computer
+    title="Sessions",
+    source=sessions,
+    columns=[Column("subject_id", "Subject"), Column("label", "Session"),
+             Column("started_at", "Started"),
+             Column("folder", "Folder on this computer", lazy=folder_here)],
+    actions=[Action("open", "Open", run=lambda rows: print(rows[0]["label"]), default=True)],
+    tags=TagEditing("session", "session_id"),      # the rows' tags can be changed
+    row_key="session_id")
+
+chosen = Browser(spec, connect=CarasLabDB).run()   # the rows Open was done with; [] when closed
+```
+
+`examples/caraslabdb_browser_demo.py` is a complete program. What the package
+keeps to, whatever the program:
+
+| | |
+|---|---|
+| Reading | Through the client's methods, in the program's `source`. No SQL and no table name is in `caraslabdb.gui` or `caraslabdb.roots` |
+| Writing | Tags only, and only with `tags=`: through `add_tag`, `remove_tag` and `set_tag`, one row at a time. The database decides; a refusal is shown with its own words and the other rows are still done. At most 200 rows at once |
+| The window's thread | Never waits for the database. `source`, `connect` and lazy cells run in worker threads; a closed window takes no late answer; an error of a function the program gave is said in the status line and never raised into the program |
+| A value that is not known | Shown as `...` while it is found out and as `not known: <reason>` (a `Problem`); never as 0 or as an empty answer |
+| Numbers and times | As the database holds them: a `Decimal` with every digit, a time with the offset it came with. Comparisons in filters and sorting are exact: a `Decimal`, an `int` and a `float` are compared as decimals, so the float `71.9` is not the decimal `71.9` |
+| Text | Matched whatever the case of A-Z; no other letter is folded |
+| Rows with no value | Sorted last, whichever way the column is sorted |
+| The layout | Columns shown, their order and width, the sort and the conditions on columns, per `app`, in `python/gui/<app>.json` of the client folder (`caraslabdb-python-browser/1`). A file that cannot be read is left alone and said |
+| Help | A Help button and F1 in each window open the client's wiki (`caraslabdb.gui.help`; `help.settings(enabled=False)` on a computer without internet access) |
+
+`BrowserWidget` is the same browser as a widget, for a window of the
+program's own (`shutdown()` when it is done with). The parts without a window
+(`caraslabdb.gui.model`, `state`, `help`, `tagmodel`) import no Qt, and
+neither does `import caraslabdb`.
+
+Tests: `python/tests/test_roots.py`, `test_gui_model.py`, `test_gui_browser.py`
+and `test_gui_tags.py` run without a display (`QT_QPA_PLATFORM=offscreen`,
+which they set themselves) and without a database, except one test of tag
+editing through the real client. CI runs them under PyQt5 and under PySide6,
+on Linux. Not run on Windows or macOS: there the per-user folder and the
+letter-case rules are checked through the pure functions only
+(`roots.folder_for`, `Roots(platform=...)`), and no window was opened.

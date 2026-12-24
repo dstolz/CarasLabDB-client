@@ -20,7 +20,8 @@ read from it.
 4. [Records that need you](Records-That-Need-You): held records, new animals
 5. [The local file cache](Local-File-Cache)
 6. [Scripts in MATLAB, Python and R](Scripts-at-a-Desk)
-7. [Glossary](Glossary)
+7. [The database browser of Python programs](Python-Browser)
+8. [Glossary](Glossary)
 
 In every window of the client, **Help** (F1) opens the matching section of
 this wiki.

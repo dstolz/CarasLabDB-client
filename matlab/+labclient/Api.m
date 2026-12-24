@@ -180,6 +180,10 @@ classdef Api
     %          then adds to that event the inputs and files it lacks. A
     %          work whose event was retracted, or that is of another
     %          session or subject, is CarasLabDB:workConflict.
+    %     26   CarasLabDB.getEventsWithDetail(eventType, ...): the events of
+    %          one type, each joined to its detail row, in one read (the
+    %          rows, order, Limit= and tag filters of getEvents; the columns
+    %          of getEventDetail).
     %
     %   The version is about what programs call. The format of a record
     %   (labclient.Bundles.Format) and the schema of the database
@@ -190,7 +194,7 @@ classdef Api
     %   See also labclient.Bundles, labclient.Sync, labclient.CarasBackend.
 
     properties (Constant)
-        Version = 25   % see the list above when this changes, and add to it
+        Version = 26   % see the list above when this changes, and add to it
     end
 
     methods (Static)

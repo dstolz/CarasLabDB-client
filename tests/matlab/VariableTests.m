@@ -266,6 +266,7 @@ classdef (SharedTestFixtures = {LabScratchDb}) VariableTests < matlab.unittest.T
                 @() db.defineVariable("depth")
                 @() db.retractEvent(id, "entered twice")
                 @() db.getEvents()
+                @() db.getEventsWithDetail("analysis", SubjectId="S-1", Tags="qc:pass", Limit=5)
                 @() db.getArtifacts(SubjectId="S-1")
                 @() db.getVariables("session", id)
                 @() db.getEntityTags("artifact", id)

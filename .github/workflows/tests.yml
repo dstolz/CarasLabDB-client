@@ -68,6 +68,8 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends postgresql-client octave
+          # what Qt needs to start without a display (the tests of caraslabdb.gui)
+          sudo apt-get install -y -q --no-install-recommends libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
           python -m pip install -e "python[test]" "ruff==0.15.20"
       - name: Lint Python
         run: ruff check python tests tools examples
@@ -90,9 +92,20 @@ jobs:
           createdb lab_pyclient
           psql -X -q -v ON_ERROR_STOP=1 -d lab_pyclient -f "$CARASLABDB_SERVER_DIR/design_docs/schema.sql" -f "$CARASLABDB_SERVER_DIR/design_docs/grants.sql"
           set -o pipefail
-          CARASLABDB_TEST_DB=lab_pyclient python -m pytest -q -rs python/tests | tee pyclient.log
+          CARASLABDB_TEST_DB=lab_pyclient QT_QPA_PLATFORM=offscreen python -m pytest -q -rs python/tests | tee pyclient.log
           if grep -q -i "skipped" pyclient.log; then
             echo "A test of the Python client was skipped."
+            exit 1
+          fi
+      # The windows are written against qtpy: the same tests under a Qt 6
+      # binding (the step above ran them under PyQt5, the test extra's).
+      - name: The Python browser's windows under Qt 6 (PySide6)
+        run: |
+          python -m pip install "PySide6-Essentials>=6.5"
+          set -o pipefail
+          CARASLABDB_TEST_DB=lab_pyclient QT_API=pyside6 QT_QPA_PLATFORM=offscreen python -m pytest -q -rs python/tests/test_roots.py python/tests/test_gui_model.py python/tests/test_gui_browser.py python/tests/test_gui_tags.py | tee pygui6.log
+          if grep -q -i "skipped" pygui6.log; then
+            echo "A test of the Python browser was skipped."
             exit 1
           fi
 
