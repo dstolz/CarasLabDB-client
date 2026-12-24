@@ -367,10 +367,10 @@ classdef DB < handle
 
         function m = offMessage(s)
             if ~s.Enabled
-                m = "The lab database is turned off on this computer (File > Database...).";
+                m = "The lab database is turned off on this computer (see the Database window).";
             else
                 m = "The lab database is not set up: name the server, the database and " + ...
-                    "your login (File > Database...).";
+                    "your login in the Database window.";
             end
         end
 

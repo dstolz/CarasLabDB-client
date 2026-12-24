@@ -84,8 +84,9 @@ labclient.Sync.registerTool("my_program")                    % lower case: a-z, 
 ```
 
 The name is the program's outbox folder and is in every record it writes.
-Choose it once. A program whose records are about dataset folders that keep a
-session file passes three hooks (`help labclient.Sync.registerTool`).
+Choose it once. A program whose records are about dataset folders, each with
+a session file of the program's own, passes three hooks
+(`help labclient.Sync.registerTool`); without them such a record waits, unsent.
 
 ### Step 4: record
 
@@ -112,7 +113,7 @@ end
 
 | What happened | `EventType` | `Detail` |
 |---|---|---|
-| A recording was made | `recording` | acquisition system, modality, sample rate, channels, duration |
+| A recording was made (needs a dataset folder, below) | `recording` | acquisition system, modality, sample rate, channels, duration |
 | A behavior session was run | `behavior` | task, paradigm, trials completed |
 | Data were analyzed | `analysis` | pipeline name, code version, parameters, status |
 | An animal was weighed or watered | `husbandry` | measure, weight in g, water in ml |
@@ -126,6 +127,15 @@ simulation is never recorded.
   and always with its time zone: `labclient.Bundles.timeText(t)` of a zoned
   datetime. A time without one is refused, in a record and by `CarasLabDB`
   alike (`datetime(..., TimeZone="America/New_York")`, or `TimeZone="local"`).
+- **A recording belongs to a session.** A session comes from a dataset folder:
+  a recording is given as a record of its folder (`Dataset=`, by a program
+  registered with the three hooks of step 3), never with `SubjectId=` alone,
+  which is for a record of no dataset (a behavior session, an analysis, a
+  weighing). A recording with no session is refused by the database, and by
+  `labclient.FakeBackend`. One folder is one session, so recordings of
+  different animals need folders of their own. A new session's subject is
+  the one the folder's session file names, else `subject_folder_id` of
+  `Dataset=`.
 - **A file another program recorded already.** A recording or behavior record
   whose raw files are byte for byte those of an event in the database is filed
   as a copy of that event, when it agrees with it: the same time, and the same
@@ -308,6 +318,7 @@ some out; it does not give one of them another name or another meaning.
 | `flush(Budget=seconds)` | Sends now. Does nothing while `labclient.Sync.suspended()` | Nothing was sent, and it says so |
 | `lamp(grid, Row=, Column=, Parent=)` | The client's lamp (`labclient.Lamp`) | A grey button in the same place, see below |
 | `openWindow(Parent=fig)` | The Database window (`labclient.Panel.open`) | Says `why` |
+| `openHelp(topic, Parent=fig)` | Opens the program's own "Lab database" page (`"page"`, the default), or the client's help on the lamp or the Database window (`"lamp"`, `"database_window"`: `labclient.Help.open`) | Opens the program's own page |
 | `record<What>(...)` | One function per kind of event the program records. Returns whether a record was kept | `false` |
 | `isolate()` | For tests: temporary settings, folder and vault, no sender, until its result is cleared (step 8) | An object whose clearing does nothing |
 
@@ -376,10 +387,10 @@ some out; it does not give one of them another name or another meaning.
   own, never writes into the cache folder and never records a path inside it.
 - **Help.** The client's windows have their own (Help, F1: the client's
   wiki, `labclient.Help`; needs `useLabClient(23)`). A program's own Help
-  points to the program's own documentation, its "Lab database" page among
-  it, and to the client's wiki for the lamp and the Database window:
-  `labclient.Help.open("lamp")` and `labclient.Help.open("database_window")`,
-  which never throw.
+  points to the program's own documentation, and has three entries about
+  the database, each calling `openHelp`: `Lab Database Help` (`"page"`, the
+  program's own "Lab database" page), `Help: the lamp` (`"lamp"`) and
+  `Help: the Database window` (`"database_window"`).
 - **Nothing else.** No window of the program's own for the server, the
   password, the storage roots or the waiting records. No dialog when a record
   is kept, held or refused: the lamp shows it, and the Database window is
