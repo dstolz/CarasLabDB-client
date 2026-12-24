@@ -2016,7 +2016,7 @@ def test_record_event_work_key_is_checked_before_anything_is_sent(world):
     event = new_id()
     assert record(world, event, sha("no key"), work_key=None)["outcome"] == "inserted"
     assert "work_key" not in world.db.get_events(event_id=event)[0]["attributes"]
-    longest = "k" * 200
+    longest = (new_id() + "k" * 200)[:200]     # its own: the tests' rows stay in the database
     assert record(world, new_id(), sha("long key"), work_key=longest)["outcome"] == "inserted"
 
 
