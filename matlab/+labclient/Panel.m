@@ -32,7 +32,7 @@ classdef Panel < handle
     %   Help (F1) opens this window's section of the client's wiki
     %   (labclient.Help), as in every window of the package.
     %
-    %   The toolboxes open it from their File > Database... menu and from the Database lamp
+    %   The toolboxes open it from their Lab Database... menu entry and from the Database lamp
     %   in their status bar (labclient.Lamp).
     %
     %   See also labclient.DB, labclient.Settings, labclient.Secrets, labclient.Roots.
