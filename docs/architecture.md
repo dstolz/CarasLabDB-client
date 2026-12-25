@@ -40,6 +40,7 @@ useLabClient.m     the one function a program calls to put the client on the pat
 matlab/            the only folder that goes on the MATLAB path
   @CarasLabDB/  CarasLabDBJson.m  +labclient/
 python/  r/caraslabdb/
+  python/src/caraslabdb/roots.py  gui/    for Python programs with windows (§8)
 docs/  examples/  tests/
 tools/check_integration.py   checks a program's checkout (§6)
 INTEGRATING.md     how to connect a program, for a person or a coding agent
@@ -348,3 +349,35 @@ Rules:
 - On Windows a destination path over 259 characters is refused, with the
   reason: choose a shorter cache folder.
 
+
+## 8. The browser of Python programs
+
+`caraslabdb.gui` is a table of rows of the database in a window, for a Python
+program to show, and `caraslabdb.roots` says where the storage roots are on
+this computer for such a program. They are part of the Python package and of
+no other client; `docs/python-r-clients.md` §10 is their guide.
+
+- **A program describes, the package shows.** A `BrowserSpec` names the rows
+  (a function of the client), the columns and the actions. The package names
+  no program and has no option for one. One module of the program builds the
+  spec (its *door*, as for MATLAB programs); nothing else in the program
+  names the client.
+- **It reads through the client's methods and holds no SQL.** The one thing it
+  writes is tags, through the client's `add_tag`, `remove_tag` and `set_tag`,
+  so through `lab.fn_tag`: the database's rules decide, and none is repeated.
+- **The window's thread never waits for the database.** Rows, the connection
+  and lazy cells are worked out in worker threads. The program works without
+  the database (the window says that it cannot be reached) and without the
+  extra installed (`import caraslabdb` imports no Qt).
+- **Written against `qtpy`**, so a program keeps the Qt binding it has. No
+  binding is a dependency of the package.
+- **Three files of the computer**, all in the client folder of §4 under
+  `python/`, each written whole or not at all, none holding a row of the
+  database: `roots.json` (`caraslabdb-python-roots/1`: root name and folder),
+  `gui/<app>.json` (`caraslabdb-python-browser/1`: a browser's layout) and
+  `help.json` (`caraslabdb-python-help/1`). A change to one of them is a new
+  format number. The MATLAB package keeps its own mapping of roots in its
+  preferences; the two are set separately.
+- **The marker of a storage root** (`.caraslabdb-root.json`, the root's name)
+  is honored as the MATLAB package and the server's tools honor it: a folder
+  that is another root is never used as this one.

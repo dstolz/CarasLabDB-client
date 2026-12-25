@@ -824,6 +824,42 @@ class Events:
             f"SELECT * FROM {source} e JOIN {table} d USING (event_id, event_type) "
             "WHERE event_id = %s::uuid", [event_id])
 
+    def get_events_with_detail(self, event_type: str, *, event_id: str | None = None,
+                               subject_id: str | None = None, session_id: str | None = None,
+                               active_only: bool | None = None, limit: int | None = None,
+                               tags: Any = None, any_tags: Any = None,
+                               not_tags: Any = None) -> Rows:
+        """The events of one type, each joined to its detail row, newest first.
+
+            runs = db.get_events_with_detail("analysis", session_id=sid)
+            sorts = [r for r in runs if r["pipeline_name"] == "kilosort4"]
+
+        One statement for all of them: get_events gives base rows only and
+        get_event_detail one event. event_type is one of the nine types that
+        have a detail table ("unknownEventType" otherwise). The rows, their
+        order (occurred_at DESC, event_id), active_only (False reads
+        lab.event_version, with superseded_by, is_retracted and is_current),
+        limit and the tag filters are get_events'; the columns are
+        get_event_detail's (every lab.event column, then the detail table's
+        other columns).
+        """
+        detail = self._t(V.detail_table(event_type))
+        source = self._t("event_active" if self._active(active_only) else "event_version")
+        clause, params = self._where(
+            {"event_id": V.check_uuid(event_id, "event_id"),
+             "subject_id": V.as_text(subject_id, "subject_id"),
+             "session_id": V.check_uuid(session_id, "session_id")},
+            self._tag_where("event", tags, any_tags, not_tags))
+        # JOIN ... USING emits event_id and event_type once, then the other
+        # lab.event columns, then the other detail columns. No detail table
+        # has a column of the event's name beside those two.
+        sql = (f"SELECT * FROM {source} e JOIN {detail} d USING (event_id, event_type)"
+               f"{clause} ORDER BY occurred_at DESC, event_id")
+        limit = V.as_integer(limit, "limit", minimum=0)
+        if limit:
+            sql += f" LIMIT {limit}"
+        return self._fetch(sql, params)
+
     def _active(self, active_only: bool | None) -> bool:
         return V.flag_or(active_only, self.use_active_views)
 

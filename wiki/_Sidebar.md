@@ -7,6 +7,7 @@
 - [Records that need you](Records-That-Need-You)
 - [The local file cache](Local-File-Cache)
 - [Scripts at a desk](Scripts-at-a-Desk)
+- [The browser of Python programs](Python-Browser)
 - [Glossary](Glossary)
 
 **Connecting a program**

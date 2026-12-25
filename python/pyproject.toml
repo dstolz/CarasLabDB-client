@@ -14,7 +14,13 @@ Source = "https://github.com/dstolz/CarasLabDB-client/tree/main/python"
 
 [project.optional-dependencies]
 pandas = ["pandas>=1.5"]
-test = ["pytest>=7", "pandas>=1.5", "pyarrow>=14"]
+# The browser for a program's windows (caraslabdb.gui). No Qt binding is named:
+# the program brings its own (PyQt5, PyQt6, PySide2 or PySide6).
+gui = ["qtpy>=2.4"]
+# PyQt5 5.15.12 is left out: on Linux its wheel crashes (SIGSEGV / abort) as soon as a
+# QApplication is made, on the offscreen and minimal platforms alike, with the same
+# PyQt5-Qt5 5.15.19 that 5.15.11 runs with (seen 2026-12-25 on Python 3.12 and 3.13).
+test = ["pytest>=7", "pandas>=1.5", "pyarrow>=14", "qtpy>=2.4", "PyQt5>=5.15,!=5.15.12,<5.16"]
 
 [build-system]
 requires = ["setuptools>=68"]

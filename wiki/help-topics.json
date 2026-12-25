@@ -9,6 +9,8 @@
     "record_details": {"page": "Records-That-Need-You", "anchor": "record-details", "label": "Help: record details"},
     "assign_subjects": {"page": "Records-That-Need-You", "anchor": "assign-subjects", "label": "Help: assigning subjects"},
     "local_cache": {"page": "Local-File-Cache", "anchor": "the-local-cache-window", "label": "Help: the Local cache window"},
-    "fetch_folder": {"page": "Local-File-Cache", "anchor": "fetch-a-folder", "label": "Help: fetching a folder"}
+    "fetch_folder": {"page": "Local-File-Cache", "anchor": "fetch-a-folder", "label": "Help: fetching a folder"},
+    "python_browser": {"page": "Python-Browser", "anchor": "the-browser-window", "label": "Help: the browser window"},
+    "python_browser_tags": {"page": "Python-Browser", "anchor": "changing-tags", "label": "Help: changing tags"}
   }
 }

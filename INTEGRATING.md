@@ -480,6 +480,39 @@ remotes::install_github("dstolz/CarasLabDB-client", subdir = "r/caraslabdb")
 `record_event` with an id and a digest of its own, so running it again is
 harmless.
 
+### A window on the database (Python)
+
+A Python program with windows can show rows of the database in the client's
+browser, `caraslabdb.gui` (`docs/python-r-clients.md` §10). The rules of the
+top of this page hold for it too:
+
+1. **One door.** One module of the program imports `caraslabdb` and builds the
+   `BrowserSpec`: the rows (a function of the client that calls its `get_*`
+   methods), the columns, the actions. Nothing else in the program names the
+   client, and the program holds no SQL.
+2. **The program works without the database and without the extra.** Import
+   `caraslabdb.gui` inside the function that opens the browser, and catch
+   `ImportError` there: a program installed without `caraslabdb[gui]` says so
+   and goes on. Give the browser `connect=` (a function that makes the
+   client), not a client made beforehand: it is called off the window's
+   thread, and when the server is out of reach the window says so and offers
+   to try again. Make the client with `connect_timeout=` and
+   `statement_timeout=`: a read that never returns keeps its worker thread,
+   and the program's exit, waiting.
+3. **Nothing is guessed.** A column whose value has to be found out (a file
+   read, a second query) is a `lazy` column; when it cannot be found out it
+   returns a `Problem` with the reason, never 0 and never an empty value.
+   Where a file is on this computer is asked of `caraslabdb.roots`; a root
+   that is not mapped here is a `Problem`, not a guessed path.
+4. **The program's Qt binding stays.** The browser is written against `qtpy`
+   and takes whichever of PyQt5, PyQt6, PySide2 and PySide6 the program uses.
+5. **Tags are the only thing the window changes**, and only when the spec
+   says `tags=`. Everything else a program records, it records as before.
+
+The browser's words, keys and Help are the same in every program; a program
+chooses its `app` name (which keeps the person's layout), its title, columns
+and actions.
+
 ## MATLAB scripts at a desk
 
 A script run by a person while the server is up can use the class directly:

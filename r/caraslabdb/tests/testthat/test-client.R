@@ -1042,6 +1042,95 @@ test_that("tags are put on rows through the database's policy", {
   expect_equal(nrow(db$get_entity_tags("artifact", artifact, history = TRUE)), before)
 })
 
+test_that("get_events_with_detail reads the events of one type with their detail rows", {
+  skip_without_db()
+  w <- new_world()
+  db <- w$db
+  first <- w$analysis(pipeline_name = "kilosort4", code_version = "v4.0.1", occurred_at = when(9),
+                      parameters = json_text('{"Th": [9, 3], "gain": 0.19500}'))
+  second <- w$analysis(pipeline_name = "review", occurred_at = when(10))
+  third <- w$analysis(pipeline_name = "kilosort4", occurred_at = when(11), status = "failed")
+  weighing <- db$add_husbandry_event(subject_id = w$subject, occurred_at = when(8),
+                                     measure = "weight", weight_g = 71.9)
+  recording <- w$recording(occurred_at = when(7))
+
+  rows <- db$get_events_with_detail("analysis", subject_id = w$subject)
+  # Newest first, the base columns and then the detail table's, in one result.
+  expect_equal(rows$event_id, c(third, second, first))
+  expect_equal(rows$pipeline_name, c("kilosort4", "review", "kilosort4"))
+  expect_equal(names(rows)[1:2], c("event_id", "event_type"))
+  expect_true(all(c("subject_id", "session_id", "occurred_at", "recorded_by", "attributes",
+                    "pipeline_id", "code_version", "parameters", "status") %in% names(rows)))
+  expect_false(any(c("superseded_by", "is_current", "is_retracted") %in% names(rows)))
+  expect_false(anyDuplicated(names(rows)) > 0)
+  one <- rows[3, ]
+  rownames(one) <- NULL
+  expect_equal(one, db$get_event_detail(event_id = first))
+  expect_equal(c(one$parameters, one$code_version, one$session_id, one$status),
+               c('{"Th": [9, 3], "gain": 0.19500}', "v4.0.1", w$session, "succeeded"))
+  expect_true(same_instant(one$occurred_at, when(9)))
+  # Another type has its own columns.
+  weights <- db$get_events_with_detail("husbandry", subject_id = w$subject)
+  expect_equal(c(weights$event_id, weights$measure), c(weighing, "weight"))
+  expect_equal(weights$weight_g, 71.9)
+  expect_equal(db$get_events_with_detail("recording", subject_id = w$subject)$n_channels, 64)
+  expect_equal(nrow(db$get_events_with_detail("surgery", subject_id = w$subject)), 0L)
+
+  # The filters, the limit and the order are get_events'.
+  mine <- function(...) db$get_events_with_detail("analysis", subject_id = w$subject, ...)$event_id
+  expect_equal(db$get_events_with_detail("analysis", session_id = w$session)$event_id,
+               c(third, second, first))
+  expect_equal(db$get_events_with_detail("analysis", event_id = c(id = second))$event_id, second)
+  expect_equal(nrow(db$get_events_with_detail("recording", event_id = second)), 0L)
+  expect_equal(mine(limit = 2), c(third, second))
+  expect_equal(mine(limit = 0), c(third, second, first))
+  expect_equal(mine(limit = NA), c(third, second, first))
+  expect_equal(nrow(db$get_events_with_detail("analysis", subject_id = uniq("nobody-"))), 0L)
+  expect_equal(mine(), db$get_events(event_type = "analysis", subject_id = w$subject)$event_id)
+
+  # Tags: the events' own, with the checks every tag filter has.
+  topic <- paste0("topic:", uniq("t"))
+  db$add_tag("event", first, c("qc:pass", topic))
+  db$add_tag("event", third, topic)
+  db$add_tag("event", recording, topic)
+  expect_equal(mine(tags = topic), c(third, first))
+  expect_equal(mine(tags = c(topic, "qc:pass")), first)
+  expect_equal(mine(any_tags = "qc:*", not_tags = topic), character())
+  expect_equal(mine(not_tags = topic), second)
+  expect_caras(db$get_events_with_detail("analysis", not_tags = "qc:fial"), "tagFilterProblem")
+
+  # A correction: the active rows, or every version with what became of it.
+  corrected <- db$supersede_event(first, detail_overrides = list(code_version = "v4.0.2"))
+  expect_equal(mine(), c(third, second, corrected))
+  expect_equal(mine(active_only = NA), c(third, second, corrected))
+  history <- db$get_events_with_detail("analysis", subject_id = w$subject, active_only = FALSE)
+  expect_true(all(c("superseded_by", "is_current", "is_retracted") %in% names(history)))
+  expect_setequal(history$event_id, c(first, second, third, corrected))
+  old <- history[history$event_id == first, ]
+  expect_equal(c(old$superseded_by, old$code_version), c(corrected, "v4.0.1"))
+  expect_false(old$is_current)
+  new <- history[history$event_id == corrected, ]
+  expect_true(new$is_current)
+  expect_equal(new$code_version, "v4.0.2")
+  db$retract_event(second, "entered in error")
+  expect_equal(mine(), c(third, corrected))
+  history <- db$get_events_with_detail("analysis", subject_id = w$subject, active_only = FALSE)
+  expect_true(history$is_retracted[history$event_id == second])
+  # The stored text, read in SQL.
+  expect_equal(w$text("SELECT parameters::text AS v FROM lab.analysis_event WHERE event_id = $1",
+                      first), '{"Th": [9, 3], "gain": 0.19500}')
+  expect_equal(w$text("SELECT weight_g::text AS v FROM lab.husbandry_event WHERE event_id = $1",
+                      weighing), "71.9")
+
+  # Only the nine types that have a detail table; nothing else becomes a table name.
+  for (bad in list("analysis_event", "event; DROP TABLE lab.event", "", NULL, NA, 7,
+                   c("analysis", "recording"))) {
+    expect_caras(db$get_events_with_detail(bad), "unknownEventType")
+  }
+  expect_caras(db$get_events_with_detail("analysis", event_id = "not-a-uuid"), "invalidValue")
+  expect_caras(db$get_events_with_detail("analysis", limit = -1), "invalidValue")
+})
+
 test_that("tag filters mean what lab.fn_tag_match means", {
   skip_without_db()
   w <- new_world()

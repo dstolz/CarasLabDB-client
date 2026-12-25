@@ -255,6 +255,50 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             tc.verifySubstring(conn.Log(3), "storage_root_id = 2");
         end
 
+        function eventsWithDetailAreOneStatementOverTheTypesDetailTable(tc)
+            % The events of one type with their detail rows: one read, the type's table from the
+            % fixed list of nine (never a caller's text), GETEVENTS' filters, order and limit.
+            [db, conn] = ClientApiTests.recordingDb();
+            db.getEventsWithDetail("analysis");
+            db.getEventsWithDetail("husbandry", EventId=ClientApiTests.EventId, SubjectId="it's", ...
+                SessionId=ClientApiTests.InputId, Limit=7, ActiveOnly=false);
+            tc.assertSize(conn.Log, [2 1]);
+            tc.verifyEqual(conn.LogVia, ["fetch"; "fetch"]);
+            tc.verifyFalse(any(conn.LogInTransaction), "a read is sent bare, in no transaction");
+            tc.verifyEqual(conn.Log(1), "SELECT * FROM lab.event_active e JOIN lab.analysis_event d " + ...
+                "USING (event_id, event_type) ORDER BY occurred_at DESC, event_id", ...
+                "the active events, each with its detail row, newest first");
+            tc.verifyTrue(startsWith(conn.Log(2), "SELECT * FROM lab.event_version e JOIN lab.husbandry_event d " + ...
+                "USING (event_id, event_type) WHERE "), "every version of the events of the type: " + conn.Log(2));
+            tc.verifySubstring(conn.Log(2), "event_id = '" + ClientApiTests.EventId + "'");
+            tc.verifySubstring(conn.Log(2), "subject_id = 'it''s'", "a filter is a value, escaped");
+            tc.verifySubstring(conn.Log(2), "session_id = '" + ClientApiTests.InputId + "'");
+            tc.verifyTrue(endsWith(conn.Log(2), " ORDER BY occurred_at DESC, event_id LIMIT 7"), ...
+                "the order is total before the limit: " + conn.Log(2));
+
+            % A tag filter is the clause every getter uses, on the event's id.
+            conn.clearLog();
+            db.getEventsWithDetail("recording", Tags="qc:pass", NotTags="topic:pilot");
+            tc.verifySubstring(conn.Log(end), "lab.event_active e JOIN lab.recording_event d USING (event_id, event_type) " + ...
+                "WHERE event_id IN (SELECT f.entity_id::uuid FROM lab.fn_find_by_tags('event', ");
+            tc.verifySubstring(conn.Log(end), ", false) f) ORDER BY occurred_at DESC, event_id");
+            tc.verifyTrue(any(contains(conn.Log, "fn_tag_filter_problems")), "the filter is checked first, as everywhere");
+            tc.verifyError(@() db.getEventsWithDetail("analysis", NotTags="bad tag"), "CarasLabDB:invalidTag");
+
+            % Only the nine types that have a detail table: nothing else becomes a table name.
+            conn.clearLog();
+            for bad = ["analysis_event", "event; DROP TABLE lab.event", "", "Analysis"]
+                tc.verifyError(@() db.getEventsWithDetail(bad), "CarasLabDB:unknownEventType", ...
+                    "type '" + bad + "'");
+            end
+            tc.verifyEmpty(conn.Log, "nothing was sent for a type that has no detail table");
+            for good = ["birth", "surgery", "recording", "behavior", "husbandry", "endpoint", ...
+                    "histology", "analysis", "observation"]
+                db.getEventsWithDetail(good);
+                tc.verifySubstring(conn.Log(end), "JOIN lab." + good + "_event d USING (event_id, event_type)");
+            end
+        end
+
         function eventInputCanSkipAnExistingEdge(tc)
             [db, conn] = ClientApiTests.recordingDb();
             inserted = db.addEventInput(EventId=ClientApiTests.EventId, ...
@@ -1111,6 +1155,97 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             other{2 * at} = string(repmat('1', 1, 64));
             tc.verifyError(@() db.recordEvent("analysis", other{:}), "CarasLabDB:idConflict");
             tc.verifyEqual(fx.counts(), after);
+        end
+
+        function eventsWithDetailOfOneTypeInOneRead(tc)
+            % getEventsWithDetail against the database: the rows GETEVENTS gives for the type, the
+            % columns GETEVENTDETAIL gives, one statement for all of them.
+            db = tc.requireDb();
+            fx = tc.Fx;
+            w = fx.makeWorld("evd");
+            at = @(h) datetime(2026, 11, 14, h, 0, 0, "TimeZone", "UTC");
+            first = db.addAnalysisEvent(OccurredAt=at(9), SubjectId=w.SubjectId, SessionId=w.SessionId, ...
+                PipelineName="kilosort4", CodeVersion="v4.0.1", Status="succeeded", ...
+                Parameters=CarasLabDB.jsonText('{"Th": [9, 3], "gain": 0.19500}'));
+            second = db.addAnalysisEvent(OccurredAt=at(10), SubjectId=w.SubjectId, SessionId=w.SessionId, ...
+                PipelineName="review", Status="succeeded");
+            third = db.addAnalysisEvent(OccurredAt=at(11), SubjectId=w.SubjectId, SessionId=w.SessionId, ...
+                PipelineName="kilosort4", Status="failed");
+            weighing = db.addHusbandryEvent(OccurredAt=at(8), SubjectId=w.SubjectId, Measure="weight", ...
+                WeightG=single(71.9));
+            col = @(T, name) LabScratchDb.column(T, name);
+
+            T = db.getEventsWithDetail("analysis", SubjectId=w.SubjectId);
+            tc.verifyClass(T, "table");
+            tc.verifyEqual(col(T, "event_id"), [third; second; first], "newest first");
+            tc.verifyEqual(col(T, "pipeline_name"), ["kilosort4"; "review"; "kilosort4"]);
+            names = string(T.Properties.VariableNames);
+            tc.verifyEqual(names(1:2), ["event_id", "event_type"]);
+            tc.verifyTrue(all(ismember(["subject_id", "session_id", "occurred_at", "recorded_by", "attributes", ...
+                "pipeline_id", "code_version", "parameters", "status"], names)), "the event's columns and the detail's");
+            tc.verifyFalse(any(ismember(["superseded_by", "is_current", "is_retracted"], names)));
+            tc.verifyEqual(numel(unique(names)), numel(names), "no column twice");
+            D = db.getEventDetail(EventId=first);
+            tc.verifyEqual(names, string(D.Properties.VariableNames), "the columns getEventDetail gives");
+            tc.verifyEqual(col(T(3, :), "code_version"), col(D, "code_version"));
+            tc.verifyEqual(col(T(3, :), "session_id"), w.SessionId);
+            tc.verifyEqual(col(T, "event_id"), ...
+                col(db.getEvents(EventType="analysis", SubjectId=w.SubjectId), "event_id"), "the rows getEvents gives");
+
+            % Another type has its own columns; the world's recording is one of that type.
+            H = db.getEventsWithDetail("husbandry", SubjectId=w.SubjectId);
+            tc.verifyEqual(col(H, "event_id"), weighing);
+            tc.verifyEqual(col(H, "measure"), "weight");
+            tc.verifyEqual(col(db.getEventsWithDetail("recording", SubjectId=w.SubjectId), "event_id"), w.EventId);
+            tc.verifyEqual(double(db.getEventsWithDetail("recording", SubjectId=w.SubjectId).n_channels(1)), 32);
+            tc.verifyEqual(height(db.getEventsWithDetail("surgery", SubjectId=w.SubjectId)), 0);
+
+            % The filters, the limit and the order are getEvents'.
+            tc.verifyEqual(col(db.getEventsWithDetail("analysis", SessionId=w.SessionId), "event_id"), ...
+                [third; second; first]);
+            tc.verifyEqual(col(db.getEventsWithDetail("analysis", EventId=second), "event_id"), second);
+            tc.verifyEqual(height(db.getEventsWithDetail("recording", EventId=second)), 0, "an event of another type");
+            tc.verifyEqual(col(db.getEventsWithDetail("analysis", SubjectId=w.SubjectId, Limit=2), "event_id"), ...
+                [third; second]);
+            tc.verifyEqual(height(db.getEventsWithDetail("analysis", SubjectId="MT-nobody-" + w.Key)), 0);
+
+            % Tags: the events' own.
+            topic = "topic:evd_" + fx.next();
+            db.addTag("event", first, ["qc:pass", topic]);
+            db.addTag("event", third, topic);
+            db.addTag("event", w.EventId, topic);
+            tagged = @(varargin) col(db.getEventsWithDetail("analysis", "SubjectId", w.SubjectId, varargin{:}), "event_id");
+            tc.verifyEqual(tagged("Tags", topic), [third; first]);
+            tc.verifyEqual(tagged("Tags", [topic, "qc:pass"]), first);
+            tc.verifyEqual(tagged("NotTags", topic), second);
+            tc.verifyEmpty(tagged("AnyTags", "qc:*", "NotTags", topic));
+            tc.verifyError(@() db.getEventsWithDetail("analysis", NotTags="qc:fial"), "CarasLabDB:tagFilterProblem");
+
+            % A correction: the active rows, or every version with what became of it.
+            corrected = db.supersedeEvent(first, DetailOverrides=struct("code_version", "v4.0.2"));
+            tc.verifyEqual(tagged(), [third; second; corrected]);
+            A = db.getEventsWithDetail("analysis", SubjectId=w.SubjectId, ActiveOnly=false);
+            tc.verifyTrue(all(ismember(["superseded_by", "is_current", "is_retracted"], ...
+                string(A.Properties.VariableNames))));
+            tc.verifyEqual(sort(col(A, "event_id")), sort([first; second; third; corrected]));
+            old = A(col(A, "event_id") == first, :);
+            tc.verifyEqual(col(old, "superseded_by"), corrected);
+            tc.verifyFalse(logical(old.is_current(1)));
+            tc.verifyEqual(col(old, "code_version"), "v4.0.1", "the version as it was recorded");
+            new = A(col(A, "event_id") == corrected, :);
+            tc.verifyTrue(logical(new.is_current(1)));
+            tc.verifyEqual(col(new, "code_version"), "v4.0.2");
+            db.retractEvent(second, "entered in error");
+            tc.verifyEqual(tagged(), [third; corrected]);
+            A = db.getEventsWithDetail("analysis", SubjectId=w.SubjectId, ActiveOnly=false);
+            tc.verifyTrue(logical(A.is_retracted(col(A, "event_id") == second)));
+
+            % What is stored, as the text the database prints: the read changed nothing.
+            tc.verifyEqual(string(fx.scalar("SELECT parameters::text FROM lab.analysis_event WHERE event_id = " + ...
+                LabScratchDb.quote(first))), "{""Th"": [9, 3], ""gain"": 0.19500}");
+            tc.verifyEqual(string(fx.scalar("SELECT weight_g::text FROM lab.husbandry_event WHERE event_id = " + ...
+                LabScratchDb.quote(weighing))), "71.9");
+            tc.verifyError(@() db.getEventsWithDetail("analysis_event"), "CarasLabDB:unknownEventType");
         end
 
         function recordEventOfWorkAnotherRecordRecorded(tc)

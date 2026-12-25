@@ -16,6 +16,11 @@ windows of +labclient open (labclient.Help). Checked, without a network:
     and spaces, once on its page); its base_url is labclient.Help.Base;
   * every window of +labclient (a uifigure) has its Help button, F1 in its key
     handler and in its list of shortcuts, each naming a topic of the map;
+  * every window of the Python package's browser (caraslabdb.gui) has its Help
+    button, F1 and, for the two with a list of shortcuts, F1 in that list,
+    each naming a topic of the map; the package's own copy of those topics
+    (gui/help.py: an installed package has no wiki folder) says what the map
+    says;
   * every page is in _Sidebar.md and Home.md and begins with its one
     first-level heading;
   * every phrase in bold is a text of a window, in LABELS with the file and the
@@ -30,6 +35,7 @@ windows of +labclient open (labclient.Help). Checked, without a network:
 
 Standard library only. Exit 0 when all is well, 1 with one line per problem.
 """
+import ast
 import json
 import pathlib
 import re
@@ -45,6 +51,10 @@ PANEL = PKG + "Panel.m"
 CACHE = PKG + "CachePanel.m"
 ASSIGN = PKG + "SubjectAssignDialog.m"
 FORMAT = "caraslabdb-help-topics/1"
+PYGUI = "python/src/caraslabdb/gui/"
+BROWSER = PYGUI + "browser.py"
+TAGS = PYGUI + "tags.py"
+PYHELP = PYGUI + "help.py"
 
 # The windows: the file, the uifigure's Tag, the topic its Help opens.
 WINDOWS = [
@@ -55,6 +65,15 @@ WINDOWS = [
     (ASSIGN, "SubjectAssignDialog", "assign_subjects"),
 ]
 
+# The windows of the Python package's browser that have a list of shortcuts:
+# the file, the class, the topic its Help opens. HELP_BUTTONS: how many
+# windows each file has in all (the small dialogs have Help and F1, no list).
+PY_WINDOWS = [
+    (BROWSER, "BrowserWidget", "python_browser"),
+    (TAGS, "TagDialog", "python_browser_tags"),
+]
+HELP_BUTTONS = {BROWSER: 3, TAGS: 1}
+
 # Pages of the two other wikis that this one links to ("" is the wiki itself).
 OTHER_WIKIS = {
     "https://github.com/dstolz/CarasLabDB/wiki": {"", "Master-Log-for-Members"},
@@ -64,6 +83,10 @@ OTHER_WIKIS = {
 
 def _button(path, label):
     return (label, path, f'"Text", "{label}"')
+
+
+def _pybutton(path, label):
+    return (label, path, f'self._button("{label}"')
 
 
 # (phrase in bold, file, text the file must hold)
@@ -103,6 +126,13 @@ LABELS = [
     _button(ASSIGN, "Create subject"), _button(ASSIGN, "Assign to existing"),
     _button(ASSIGN, "Project"), _button(ASSIGN, "Species"), _button(ASSIGN, "Sex"),
     _button(ASSIGN, "Next subject"), _button(ASSIGN, "OK"), _button(ASSIGN, "Cancel"),
+    # the Python package's browser
+    _pybutton(BROWSER, "Refresh"), _pybutton(BROWSER, "Tags..."), _pybutton(BROWSER, "Columns..."),
+    _pybutton(BROWSER, "Help"), _pybutton(BROWSER, "Close"), _pybutton(BROWSER, "Retry"),
+    _pybutton(BROWSER, "Clear filters"),
+    # its window for tags
+    _pybutton(TAGS, "Add to all"), _pybutton(TAGS, "Remove"), _pybutton(TAGS, "Add"),
+    _pybutton(TAGS, "Use the tag offered"),
 ]
 
 # Emphasis and ordinary words.
@@ -166,7 +196,7 @@ def read_all():
             for p in sorted((REPO / "wiki").glob("*.md"))}
     topics = json.loads(read("wiki/help-topics.json"))
     sources = {p.relative_to(REPO).as_posix(): p.read_text(encoding="utf-8").replace("\r\n", "\n")
-               for p in (REPO / "matlab").rglob("*.m")}
+               for p in list((REPO / "matlab").rglob("*.m")) + list((REPO / PYGUI).glob("*.py"))}
     return wiki, topics, sources
 
 
@@ -253,6 +283,43 @@ def problems(wiki, topics, sources):
                 bad.append(f"{path}: F1 does not open {topic}")
             if not re.search(rf'"ButtonPushedFcn", @\(~, ~\) labclient\.Help\.open\("{topic}"', code):
                 bad.append(f"{path}: the Help button does not open {topic}")
+
+    # the windows of the Python package's browser
+    kept = sources.get(PYHELP, "")
+    if f'BASE = "{base}"' not in kept:
+        bad.append(f"{PYHELP}: BASE is not labclient.Help.Base")
+    found_topics = re.search(r"(?ms)^TOPICS: [^=]*= (\{.*?^\})", kept)
+    try:
+        copied = ast.literal_eval(found_topics[1]) if found_topics else None
+    except (ValueError, SyntaxError):
+        copied = None
+    if not isinstance(copied, dict) or not copied:
+        bad.append(f"{PYHELP}: TOPICS is not a table of topics")
+        copied = {}
+    for key, value in sorted(copied.items()):
+        t = topics.get("topics", {}).get(key)
+        if t is None:
+            bad.append(f"{PYHELP}: the topic {key} is not in help-topics.json")
+        elif value != (t.get("page"), t.get("anchor")):
+            bad.append(f"{PYHELP}: the topic {key} is not the map's page and heading")
+    for path, wanted in sorted(HELP_BUTTONS.items()):
+        code = sources.get(path, "")
+        buttons = len(re.findall(r'self\._button\("Help"|help_button\(self, ', code))
+        if buttons != wanted:
+            bad.append(f"{path}: not every window has its Help button")
+        classes = len(re.findall(r"(?m)^class \w+\(QtWidgets\.(?:QDialog|QWidget)\):", code))
+        if classes != wanted + (1 if path == BROWSER else 0):     # Browser holds a BrowserWidget
+            bad.append(f"{path}: the windows are not those of HELP_BUTTONS here")
+    for path, cls, topic in PY_WINDOWS:
+        code = sources.get(path, "")
+        if not re.search(rf"(?m)^class {cls}\(", code):
+            bad.append(f"{path}: no window {cls}")
+        if f'HELP_TOPIC = "{topic}"' not in code or topic not in copied:
+            bad.append(f"{path}: the Help of {cls} does not open {topic}")
+        if not re.search(r'"F1", self\.open_help', code):
+            bad.append(f"{path}: F1 does not open the help of {cls}")
+        if '("F1", "Help")' not in code:
+            bad.append(f"{path}: the list of shortcuts of {cls} has no F1")
 
     # links
     listed = {"_Sidebar": set(), "Home": set()}
@@ -367,6 +434,27 @@ def self_test():
     faulty("not every list of shortcuts has F1", file=ASSIGN, old="'F1       Help", new="'F2       Help")
     faulty("are not those of WINDOWS", file=PANEL, old="methods (Static)", new="methods (Static)\n uifigure();")
     faulty("is not in help-topics.json", file=PANEL, old='open("record_details"', new='open("nothing"')
+    faulty("is not the map's page and heading", file=PYHELP, old='"the-browser-window"',
+           new='"another-heading"')
+    faulty("is not in help-topics.json", file=PYHELP, old='"python_browser_tags": (',
+           new='"python_nothing": (')
+    faulty("BASE is not labclient.Help.Base", file=PYHELP, old='BASE = "https://github.com/',
+           new='BASE = "https://example.com/')
+    faulty("not every window has its Help button", file=TAGS, old='self._button("Help"',
+           new='self._button("Hilfe"')
+    faulty("not every window has its Help button", file=BROWSER,
+           old="self.help_button = help_button(self, HELP_TOPIC)\n        self.ok_button",
+           new="self.ok_button")
+    faulty("are not those of HELP_BUTTONS", file=BROWSER, old="class Browser(QtWidgets.QDialog):",
+           new="class Extra(QtWidgets.QDialog):\n    pass\n\n\nclass Browser(QtWidgets.QDialog):")
+    faulty("F1 does not open the help of BrowserWidget", file=BROWSER,
+           old='self._shortcut("F1", self.open_help)', new='self._shortcut("F2", self.open_help)')
+    faulty("the list of shortcuts of TagDialog has no F1", file=TAGS, old='("F1", "Help"),',
+           new='("F2", "Help"),')
+    faulty("does not open python_browser_tags", file=TAGS, old='HELP_TOPIC = "python_browser_tags"',
+           new='HELP_TOPIC = "python_browser"')
+    faulty("is no longer in", file=BROWSER, old='self._button("Clear filters"',
+           new='self._button("Show all"')
     faulty("an IPv4 address", add="\n10.1.2.3\n")
     faulty("an e-mail address", add="\nsomeone@lab.example.org\n")
     faulty("a Google document", add="\ndocs.google.com/x\n")
@@ -390,7 +478,8 @@ def main():
         print(line)
     if bad:
         return 1
-    print(f"check_wiki: OK ({len(wiki) - 2} pages, {len(topics['topics'])} topics, {len(WINDOWS)} windows)")
+    print(f"check_wiki: OK ({len(wiki) - 2} pages, {len(topics['topics'])} topics, "
+          f"{len(WINDOWS) + sum(HELP_BUTTONS.values())} windows)")
     return 0
 
 

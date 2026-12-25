@@ -28,6 +28,14 @@ takes, and what differs from the MATLAB class — is
 script that walks through the main paths is
 [examples/caraslabdb_demo.py](../examples/caraslabdb_demo.py).
 
+For a program with windows there is a browser of the database's rows,
+`caraslabdb.gui`, and `caraslabdb.roots`, which says where the storage roots
+are on this computer. Install the extra and a Qt binding of your choice
+(`pip install -e "python[gui]" PyQt5`, or PyQt6, PySide2, PySide6); section 10
+of the guide describes both, and
+[examples/caraslabdb_browser_demo.py](../examples/caraslabdb_browser_demo.py)
+is a complete program. `import caraslabdb` imports no Qt.
+
 Tests (`python/tests`): `python -m pytest python/tests` runs the ones that
 need no database; set `CARASLABDB_TEST_DB` to a scratch database that has
 `schema.sql` and `grants.sql` of the server repository ([CarasLabDB](https://github.com/dstolz/CarasLabDB)) applied to run the
